@@ -44,6 +44,28 @@
 #ifdef HAVE_TOUCHSCREEN
 #include "touchscreen.h"
 static int mouse_coords = 0;
+/* Keep SDL touch samples for SloppyOS, as button-devinput.c does on hardware. */
+#define TOUCH_TRAIL 64
+static int trail_pos[TOUCH_TRAIL];
+static bool trail_down[TOUCH_TRAIL];
+static volatile unsigned trail_n;
+static void trail_push(bool down)
+{
+    unsigned i = trail_n % TOUCH_TRAIL;
+    trail_pos[i] = mouse_coords;
+    trail_down[i] = down;
+    trail_n++;
+}
+unsigned button_touch_trail_end(void) { return trail_n; }
+int button_touch_trail(unsigned *at, int *pos)
+{
+    unsigned n = trail_n;
+    if (n - *at > TOUCH_TRAIL) *at = n - TOUCH_TRAIL;
+    if (*at == n) return -1;
+    unsigned i = (*at)++ % TOUCH_TRAIL;
+    *pos = trail_pos[i];
+    return trail_down[i];
+}
 #endif
 /* how long until repeat kicks in */
 #define REPEAT_START      6
@@ -108,6 +130,7 @@ static void touchscreen_event(int x, int y)
 
     if(x >= 0 && y >= 0 && x < SIM_LCD_WIDTH && y < SIM_LCD_HEIGHT) {
         mouse_coords = (x << 16) | y;
+        trail_push(true);
         button_event(BUTTON_TOUCHSCREEN, true);
 #ifdef SIMULATOR
         if (getenv("RBSIM_CTL"))
@@ -173,7 +196,10 @@ static void mouse_event(SDL_MouseButtonEvent *event, bool button_up)
 #endif
 #ifdef HAVE_TOUCHSCREEN
                 else
+                {
+                    trail_push(false);
                     button_event(BUTTON_TOUCHSCREEN, false);
+                }
 #endif
             break;
         }

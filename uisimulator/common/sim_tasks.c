@@ -172,9 +172,11 @@ void sim_trigger_lo(bool inserted)
 #endif
 
 static bool is_usb_inserted;
+volatile bool sim_card_away;
 void sim_trigger_usb(bool inserted)
 {
     int usbmode = -1;
+    sim_card_away = inserted;
     if (inserted)
     {
         send_event(SYS_EVENT_USB_INSERTED, &usbmode);
