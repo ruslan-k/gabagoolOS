@@ -10,6 +10,9 @@
  * as published by the Free Software Foundation; either version 2
  * of the License, or (at your option) any later version.
  ****************************************************************************/
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE /* tm_gmtoff is a GNU/BSD extension used by sloppy_wifi.inc */
+#endif
 #include "config.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -20,6 +23,7 @@
 #include <time.h>
 #include <math.h>
 #include <pthread.h>                    /* sl_log's lock: worker threads log too, in the harness as on the R1 */
+#include <sys/resource.h>               /* bl_extra() calls getrusage() in simulator builds too */
 #include <unistd.h>
 #include <errno.h>                      /* the card's errors (sloppy_card_error) */
 #if defined(HIBY_R1) && !defined(SIMULATOR)
