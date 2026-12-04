@@ -46,10 +46,16 @@ static void display_rect(int x, int y, int w, int h,
                          const fb_data *src, size_t stride)
 {
     if (!display) return;
-    if (m6_display_update(display, x, y, w, h, src, stride) < 0 ||
-        m6_display_present(display) < 0)
+    if (m6_display_update(display, x, y, w, h, src, stride) < 0)
     {
-        perror("M6 display update");
+        fprintf(stderr, "M6 display rect x=%d y=%d w=%d h=%d stride=%zu: ",
+                x, y, w, h, stride);
+        perror("update");
+        exit(EXIT_FAILURE);
+    }
+    if (m6_display_present(display) < 0)
+    {
+        perror("M6 display present");
         exit(EXIT_FAILURE);
     }
     if (!first_present)
