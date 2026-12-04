@@ -9889,24 +9889,30 @@ static void sloppy_run(void)
             if (TIME_AFTER(current_tick, next_lib_check))
             {
                 static bool scan_started;
+                static unsigned int rebuild_before;
                 static long db_wait_until;
                 next_lib_check = current_tick + HZ / 2;
                 if (!db_wait_until) db_wait_until = current_tick + 6 * HZ;
-#ifdef HAVE_SLOPPY_UI
-                fprintf(stderr, "tc: NO_DB clk=%ld wait=%ld fullinit=%d usable=%d started=%d\n",
-                        (long)current_tick, db_wait_until, (int)tagcache_is_fully_initialized(),
-                        (int)tagcache_is_usable(), (int)scan_started);
-#endif
+
                 nolib_update();
-                if (!scan_started && !tagcache_is_usable() &&
+                bool tc_usable = tagcache_is_usable();
+                /* an empty but valid db also needs the first scan */
+                bool tc_empty = tc_usable && tagcache_get_stat()->total_entries == 0;
+                if (!scan_started && (!tc_usable || tc_empty) &&
                     (tagcache_is_fully_initialized() || TIME_AFTER(current_tick, db_wait_until)))
                 {
                     scan_started = true;
+                    rebuild_before = tagcache_rebuilds_done;
                     sl_log("no music database: starting the first scan");
                     if (!nolib) nolib_build();
                     tagcache_rebuild();
                 }
-                if (tagcache_is_usable())
+#ifdef HAVE_SLOPPY_UI
+                fprintf(stderr, "tc: NO_DB clk=%ld usable=%d empty=%d started=%d done=%u\n",
+                        (long)current_tick, (int)tc_usable, (int)tc_empty,
+                        (int)scan_started, tagcache_rebuilds_done);
+#endif
+                if (tagcache_is_usable() && (!scan_started || tagcache_rebuilds_done != rebuild_before))
                 {
                     lib_epoch++;
                     lib_state = lib_begin();

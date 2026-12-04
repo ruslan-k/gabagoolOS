@@ -227,6 +227,7 @@ bool tagcache_committing(void);   /* a commit under way: the card must stay */
 bool tagcache_update(void);
 extern volatile int tagcache_updates_done;      /* counts finished updates */
 extern volatile int tagcache_entries_deleted;   /* counts entries taken out */
+extern volatile unsigned int tagcache_rebuilds_done;
 bool tagcache_rebuild(void);
 int tagcache_get_max_commit_step(void);
 #endif

@@ -180,6 +180,7 @@ static void db_log(const char *prefix, const char *msg);
 #ifndef __PCTOOL__
 /* Tag Cache thread. */
 static struct event_queue tagcache_queue SHAREDBSS_ATTR;
+volatile unsigned int tagcache_rebuilds_done;
 static long tagcache_stack[(DEFAULT_STACK_SIZE + 0x4000)/sizeof(long)];
 static const char tagcache_thread_name[] = "tagcache";
 #endif
@@ -5661,6 +5662,7 @@ static void tagcache_thread(void)
 #ifdef HAVE_SLOPPY_UI
                 fprintf(stderr, "tc: Q_REBUILD received\n");
 #endif
+                tagcache_rebuilds_done++;
                 remove_files();
                 remove_db_file(TAGCACHE_FILE_TEMP);
                 tagcache_build();
