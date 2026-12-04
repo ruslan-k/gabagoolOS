@@ -6,11 +6,13 @@
  * main() ever runs. The kernel side works fine through the raw ALSA ABI on
  * /dev/snd/pcmC0D0p, so talk to that and keep the player free of sound libs.
  *
- * The kernel packs snd_pcm_hw_params differently from the vanilla 3.18 uapi:
- * it accepts exactly 604 bytes (INFO takes 288). Hand-built constraint sets are
- * rejected with EINVAL, so the setup comes from SNDRV_PCM_IOCTL_HW_REFINE and
- * only the format and access masks are narrowed before HW_PARAMS. Without
- * SW_PARAMS the stream never auto-starts and every write fails with EBADFD.
+ * The AArch32 compat kernel accepts snd_pcm_hw_params at 604 bytes.
+ * Hand-built constraint sets are rejected with EINVAL, so the setup comes from
+ * SNDRV_PCM_IOCTL_HW_REFINE and only format, access and buffer size are
+ * narrowed before HW_PARAMS. The stream is RW_INTERLEAVED with the geometry the
+ * stock Android stack uses (period 4096, buffer 16384, start_threshold 3
+ * periods, avail_min 1) and writes go through WRITEI; that stack is the only
+ * configuration verified audible on this board.
  ****************************************************************************/
 #include "autoconf.h"
 
@@ -22,12 +24,29 @@
 #include <stdlib.h>
 #include <pthread.h>
 #include <time.h>
+#include <stdint.h>
+#include <sys/mman.h>
 #include <sys/ioctl.h>
+#include <sys/syscall.h>
 
 #include "system.h"
 #include "debug.h"
 #include "kernel.h"
 #include "panic.h"
+
+/* This kernel logs an entire register dump for each unsupported time64 syscall.
+ * shortcut: ARM time32 ends in 2038; use a time64-capable kernel before then. */
+_Static_assert(sizeof(long) == 4 && sizeof(time_t) == 8 &&
+               SYS_clock_gettime == 263, "M6 kernel clock ABI");
+int __clock_gettime64(clockid_t clock_id, struct timespec *ts)
+{
+    int32_t old[2];
+    if (syscall(SYS_clock_gettime, clock_id, old) < 0)
+        return -1;
+    ts->tv_sec = old[0];
+    ts->tv_nsec = old[1];
+    return 0;
+}
 
 #include "pcm.h"
 #include "pcm-internal.h"
@@ -42,11 +61,13 @@
 #endif
 
 #define M6_CHANNELS 2
-#define M6_OUT_RATE 48000
+#define M6_FRAME_BYTES 4
+/* Stock Android opens this device at period 4096 / buffer 16384 and sounds. */
+#define M6_PERIOD_FRAMES 4096
+#define M6_BUFFER_FRAMES 16384
 
 /* Subset of the Linux 3.18 sound/asound.h ABI. The kernel encodes this
- * structure's size into the ioctl request, so every field must match exactly:
- * 800 bytes, not the 228 that a hand-written layout produced (that gave ENOTTY). */
+ * structure's size into the ioctl request, so every field must match exactly. */
 #define M6_MASK_BITS 256
 #define M6_MASK_WORDS (M6_MASK_BITS / 32)
 
@@ -83,14 +104,33 @@ struct m6_xferi {
     const void *buf;
     unsigned long frames;
 };
+struct m6_sync_ptr {
+    uint32_t flags;
+    union { struct { int32_t state, pad; uint32_t hw_ptr; } status; uint8_t raw[64]; } s;
+    union { struct { uint32_t appl_ptr, avail_min; } control; uint8_t raw[64]; } c;
+};
+struct m6_channel_info { uint32_t channel, offset, first, step; };
+_Static_assert(sizeof(struct m6_hw_params) == 604 &&
+               sizeof(struct m6_sw_params) == 104 &&
+               sizeof(struct m6_sync_ptr) == 132 &&
+               sizeof(struct m6_channel_info) == 16, "M6 AArch32 PCM ABI");
 
 #define M6_IOCTL_HW_REFINE     _IOWR('A', 0x10, struct m6_hw_params)
 #define M6_IOCTL_HW_PARAMS     _IOWR('A', 0x11, struct m6_hw_params)
 #define M6_IOCTL_SW_PARAMS     _IOWR('A', 0x13, struct m6_sw_params)
+#define M6_IOCTL_HW_FREE       _IO('A', 0x12)
+#define M6_IOCTL_SYNC_PTR      _IOWR('A', 0x23, struct m6_sync_ptr)
+#define M6_IOCTL_CHANNEL_INFO  _IOR('A', 0x32, struct m6_channel_info)
+#define M6_IOCTL_WRITEI        _IOWR('A', 0x50, struct m6_xferi)
 #define M6_IOCTL_PREPARE       _IO('A', 0x40)
 #define M6_IOCTL_START         _IO('A', 0x42)
-#define M6_IOCTL_DRAIN         _IO('A', 0x44)
-#define M6_IOCTL_WRITEI_FRAMES _IOW('A', 0x50, struct m6_xferi)
+#define M6_IOCTL_DROP          _IO('A', 0x43)
+#define M6_SYNC_HWSYNC         1u
+#define M6_SYNC_READ_APPL      2u
+#define M6_SYNC_READ_AVAIL     4u
+#define M6_STATE_PREPARED      2
+#define M6_STATE_RUNNING       3
+#define M6_STATE_XRUN          4
 
 #define M6_MASK_ACCESS      0   /* verified against the kernel: word 1 of the reply */
 #define M6_MASK_FORMAT      1   /* word 9 of the reply */
@@ -98,10 +138,11 @@ struct m6_xferi {
 #define M6_MASK_RATE        3   /* param 11 - SAMPLE_BITS 8 */
 #define M6_MASK_PERIOD_SIZE 5   /* param 13 - SAMPLE_BITS 8 */
 #define M6_MASK_PERIODS     7   /* param 15 - SAMPLE_BITS 8 */
-#define M6_MASK_BUFFER_SIZE 10  /* param 18 - SAMPLE_BITS 8 */
+#define M6_MASK_BUFFER_SIZE 9   /* BUFFER_SIZE param 17 - SAMPLE_BITS 8; 10 is bytes */
 #define M6_FIRST_INTERVAL   0   /* the two constants above are already array indices */
 #define M6_FMT_S16_LE       2
-#define M6_ACCESS_RW_INTERLEAVED 3
+#define M6_ACCESS_MMAP_INTERLEAVED 0
+#define M6_ACCESS_RW_INTERLEAVED   1   /* stock Android uses this */
 
 static void m6_mask_set(struct m6_mask *m, unsigned int bit)
 {
@@ -109,10 +150,15 @@ static void m6_mask_set(struct m6_mask *m, unsigned int bit)
 }
 
 static int dsp_fd = -1;
-static unsigned int stream_rate = M6_OUT_RATE;  /* what the device actually runs at */
+static unsigned int stream_rate;
 static unsigned int period_frames;
-static unsigned long frames_since_start;
+static unsigned int buffer_frames, boundary;
+
+static const uint8_t *pending_addr;
+static size_t pending_size;
+static bool active, started, draining, first_chunk, in_callback;
 static pthread_mutex_t pcm_mtx;
+static pthread_cond_t pcm_cond = PTHREAD_COND_INITIALIZER;
 static unsigned int xruns;
 static unsigned long frames_written;
 static const char *playback_dev = M6_PCM_DEVICE;
@@ -125,8 +171,7 @@ static void sleep_ms(long ms)
 
 static int m6_open(const char *path)
 {
-    int fd = open(path, O_WRONLY | O_CLOEXEC);
-    fprintf(stderr, "M6 pcm: open %s fd=%d errno=%d\n", path, fd, errno);
+    int fd = open(path, O_RDWR | O_NONBLOCK | O_CLOEXEC);
     if (fd < 0)
         return -1;
 
@@ -142,12 +187,13 @@ static int m6_open(const char *path)
         p.intervals[i].openmin = p.intervals[i].openmax = 0;
         p.intervals[i].integer = p.intervals[i].empty = 0;
     }
+    p.flags = p.cmask = p.info = p.msbits = p.rate_num = p.rate_den = p.fifo_size = 0;
+    memset(p.reserved, 0, sizeof p.reserved);
 
     if (ioctl(fd, M6_IOCTL_HW_REFINE, &p) < 0)
     {
         fprintf(stderr, "M6 pcm: HW_REFINE failed: %d\n", errno);
-        close(fd);
-        return -1;
+        goto fail;
     }
     fprintf(stderr, "M6 pcm: refine fmt=%08x acc=%08x ch=%u-%u rate=%u-%u psize=%u-%u\n",
             p.masks[M6_MASK_FORMAT].bits[0], p.masks[M6_MASK_ACCESS].bits[0],
@@ -163,100 +209,182 @@ static int m6_open(const char *path)
     memset(p.masks[M6_MASK_ACCESS].bits, 0, sizeof p.masks[M6_MASK_ACCESS].bits);
     m6_mask_set(&p.masks[M6_MASK_FORMAT], M6_FMT_S16_LE);
     m6_mask_set(&p.masks[M6_MASK_ACCESS], M6_ACCESS_RW_INTERLEAVED);
+    /* The tested 4096-frame buffer is shorter than measured UI stalls. */
+    p.intervals[M6_MASK_PERIOD_SIZE].min = M6_PERIOD_FRAMES;
+    p.intervals[M6_MASK_PERIOD_SIZE].max = M6_PERIOD_FRAMES;
+    p.intervals[M6_MASK_BUFFER_SIZE].min = M6_BUFFER_FRAMES;
+    p.intervals[M6_MASK_BUFFER_SIZE].max = M6_BUFFER_FRAMES;
+    p.intervals[M6_MASK_BUFFER_SIZE + 1].min = M6_BUFFER_FRAMES * M6_FRAME_BYTES;
+    p.intervals[M6_MASK_BUFFER_SIZE + 1].max = M6_BUFFER_FRAMES * M6_FRAME_BYTES;
 
     if (ioctl(fd, M6_IOCTL_HW_PARAMS, &p) < 0)
     {
         fprintf(stderr, "M6 pcm: HW_PARAMS failed: %d\n", errno);
-        close(fd);
-        return -1;
+        goto fail;
     }
 
-    stream_rate = p.intervals[M6_MASK_RATE - M6_FIRST_INTERVAL].min;
-    period_frames = p.intervals[M6_MASK_PERIOD_SIZE - M6_FIRST_INTERVAL].min;
-    unsigned long buffer_frames = p.intervals[M6_MASK_BUFFER_SIZE - M6_FIRST_INTERVAL].min;
-    if (!stream_rate || !period_frames || !buffer_frames)
+    stream_rate = p.intervals[M6_MASK_RATE].min;
+    period_frames = p.intervals[M6_MASK_PERIOD_SIZE].min;
+    buffer_frames = p.intervals[M6_MASK_BUFFER_SIZE].min;
+    if ((p.info & 3) != 3 || p.masks[M6_MASK_ACCESS].bits[0] != M6_ACCESS_RW_INTERLEAVED ||
+        p.intervals[M6_MASK_CHANNELS].min != 2 ||
+        p.intervals[M6_MASK_CHANNELS].max != 2 ||
+        !stream_rate || stream_rate != pcm_sampr || !period_frames ||
+        buffer_frames < 4 * period_frames || buffer_frames > 65536 ||
+        p.intervals[10].min != buffer_frames * M6_FRAME_BYTES)
     {
-        fprintf(stderr, "M6 pcm: unusable setup rate=%u period=%u buffer=%lu\n",
-                stream_rate, period_frames, buffer_frames);
-        close(fd);
-        return -1;
+        fprintf(stderr, "M6 pcm: unsupported layout rate=%u requested=%lu period=%u buffer=%u bytes=%u\n",
+                stream_rate, pcm_sampr, period_frames, buffer_frames, p.intervals[10].min);
+        goto fail;
     }
-
-    /* Without these the kernel never starts the stream on its own. */
-    struct m6_sw_params sw;
-    memset(&sw, 0, sizeof sw);
-    sw.start_threshold = buffer_frames / 2;
-    sw.stop_threshold = buffer_frames;
-    sw.avail_min = period_frames;
-    sw.xfer_align = period_frames;
-    sw.boundary = buffer_frames * 4;
+    for (unsigned int i = 0; i < M6_CHANNELS; i++)
+    {
+        struct m6_channel_info ch = { .channel = i };
+        if (ioctl(fd, M6_IOCTL_CHANNEL_INFO, &ch) < 0 ||
+            ch.offset || ch.first != i * 16 || ch.step != 32)
+        {
+            fprintf(stderr, "M6 pcm: unsupported channel layout\n");
+            goto fail;
+        }
+    }
+    struct m6_sw_params sw = {0};
+    sw.period_step = 1;
+    sw.start_threshold = 3 * period_frames;   /* stock: 12288 = 3 * 4096 */
+    sw.stop_threshold = 0xffffffffu;
+    sw.avail_min = 1;
+    sw.xfer_align = 1;
     if (ioctl(fd, M6_IOCTL_SW_PARAMS, &sw) < 0)
-        fprintf(stderr, "M6 pcm: SW_PARAMS failed: %d\n", errno);
+        goto fail;
+    boundary = sw.boundary;
+    if (!boundary || boundary < buffer_frames || boundary % buffer_frames)
+        goto fail;
+    if (ioctl(fd, M6_IOCTL_SW_PARAMS, &sw) < 0 || sw.boundary != boundary)
+        goto fail;
 
-    if (ioctl(fd, M6_IOCTL_PREPARE, 0) < 0)
-        logf("M6 pcm: PREPARE failed: %s", strerror(errno));
-
-    fprintf(stderr, "M6 pcm: ready rate=%u period=%u buffer=%lu\n",
-            stream_rate, period_frames, buffer_frames);
-
+    fprintf(stderr, "M6 pcm: rw ready rate=%u period=%u buffer=%u boundary=%u\n",
+            stream_rate, period_frames, buffer_frames, boundary);
     return fd;
+fail:
+    close(fd);
+    return -1;
 }
 
-static double now_secs(void)
+static int m6_sync(struct m6_sync_ptr *s, unsigned int flags)
 {
-    struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    return ts.tv_sec + ts.tv_nsec / 1e9;
+    s->flags = flags;
+    return ioctl(dsp_fd, M6_IOCTL_SYNC_PTR, s);
+}
+
+static int m6_queued(const struct m6_sync_ptr *s, unsigned int *queued)
+{
+    uint32_t hw = s->s.status.hw_ptr, appl = s->c.control.appl_ptr;
+    if (hw >= boundary || appl >= boundary)
+        return -1;
+    uint32_t q = ((uint64_t)appl + boundary - hw) % boundary;
+    if (q > buffer_frames)
+        return -1;
+    *queued = q;
+    return 0;
 }
 
 static void *writer_thread(void *arg)
 {
-    const void *addr;
-    size_t size;
-    bool pacing = false;      /* false = next write restarts the clock */
-    double wall_start = 0;
     (void)arg;
-
-    while (pcm_playing)
+    for (;;)
     {
         pcm_play_lock();
-        bool more = pcm_play_dma_complete_callback(PCM_DMAST_OK, &addr, &size);
+        while (!active && !draining)
+            pthread_cond_wait(&pcm_cond, &pcm_mtx);
+
+        struct m6_sync_ptr s = {0};
+        unsigned int queued = 0;
+        if (m6_sync(&s, M6_SYNC_HWSYNC | M6_SYNC_READ_APPL | M6_SYNC_READ_AVAIL) < 0 ||
+            m6_queued(&s, &queued) < 0 ||
+            (s.s.status.state != M6_STATE_PREPARED &&
+             s.s.status.state != M6_STATE_RUNNING))
+        {
+            if (!draining) xruns++;
+            fprintf(stderr, "M6 pcm: stream error state=%d errno=%d draining=%d active=%d pending=%zu frames=%lu\n",
+                    s.s.status.state, errno, draining, active, pending_size, frames_written);
+            if (active) pcm_play_stop_int();
+            draining = false;
+            ioctl(dsp_fd, M6_IOCTL_DROP, 0);
+            pcm_play_unlock();
+            continue;
+        }
+
+        if (draining)
+        {
+            /* let the device play out what is already queued, then drop */
+            if (!queued)
+            {
+                draining = false;
+                started = false;
+                ioctl(dsp_fd, M6_IOCTL_DROP, 0);
+            }
+            pcm_play_unlock();
+            if (queued) sleep_ms(1);
+            continue;
+        }
+
+        unsigned int target = buffer_frames * 3 / 4;
+        bool copied = false;
+        if (queued < target)
+        {
+            if (!pending_size)
+            {
+                const void *addr = NULL;
+                size_t size = 0;
+                in_callback = true;
+                bool more = pcm_play_dma_complete_callback(PCM_DMAST_OK, &addr, &size);
+                in_callback = false;
+                if (!more)
+                    fprintf(stderr, "M6 pcm: source ended queued=%u started=%d draining=%d errno=%d\n",
+                            queued, started, draining, errno);
+                if (more && active && addr && size && !(size % M6_FRAME_BYTES))
+                {
+                    pending_addr = addr;
+                    pending_size = size;
+                }
+                else if (more && active)
+                    pcm_play_stop_int();
+            }
+            if (active && pending_size)
+            {
+                unsigned int n = pending_size / M6_FRAME_BYTES;
+                unsigned int avail = target - queued;
+                if (n > avail) n = avail;
+                struct m6_xferi x = { .buf = pending_addr, .frames = n };
+                errno = 0;
+                int wr = ioctl(dsp_fd, M6_IOCTL_WRITEI, &x);
+                if (wr < 0 && errno != EAGAIN && errno != EINTR)
+                {
+                    fprintf(stderr, "M6 pcm: WRITEI failed errno=%d\n", errno);
+                    xruns++;
+                    pcm_play_stop_int();
+                }
+                else if (wr == 0 && x.result > 0)
+                {
+                    unsigned int done = (unsigned int)x.result;
+                    frames_written += done;
+                    pending_addr += (size_t)done * M6_FRAME_BYTES;
+                    pending_size -= (size_t)done * M6_FRAME_BYTES;
+                    queued += done;
+                    copied = true;
+                    if (!pending_size)
+                    {
+                        if (first_chunk)
+                            first_chunk = false;
+                        else
+                            pcm_play_dma_status_callback(PCM_DMAST_STARTED);
+                    }
+                }
+            }
+        }
+        if (active && !started && frames_written >= 3 * period_frames)
+            started = true;   /* start_threshold does the real start */
         pcm_play_unlock();
-
-        if (!more || size == 0)
-        {
-            sleep_ms(1);
-            pacing = false;
-            continue;
-        }
-
-        struct m6_xferi x;
-        x.buf = addr;
-        x.frames = size / (M6_CHANNELS * 2);
-
-        if (ioctl(dsp_fd, M6_IOCTL_WRITEI_FRAMES, &x) < 0)
-        {
-            xruns++;
-            /* an underrun leaves the stream suspended; restart it */
-            ioctl(dsp_fd, M6_IOCTL_PREPARE, 0);
-            sleep_ms(5);
-            pacing = false;
-            continue;
-        }
-        frames_written += x.result;
-
-        /* The device runs its own clock; feed it at playback pace so the
-         * 32-frame hardware period does not overflow into an underrun. */
-        if (!pacing)
-        {
-            wall_start = now_secs();
-            frames_since_start = 0;
-            pacing = true;
-        }
-        frames_since_start += x.result;
-        double ahead = frames_since_start / (double)stream_rate - (now_secs() - wall_start);
-        if (ahead > 0.004)
-            sleep_ms((long)(ahead * 1000));
+        if (!copied || queued >= target) sleep_ms(1);
     }
     return NULL;
 }
@@ -276,6 +404,7 @@ void pcm_play_dma_init(void)
     pthread_mutexattr_init(&attr);
     pthread_mutexattr_settype(&attr, PTHREAD_MUTEX_RECURSIVE);
     pthread_mutex_init(&pcm_mtx, &attr);
+    pthread_mutexattr_destroy(&attr);
 
     /* pcm-alsa used to take ALSA names here ("hw:0,0"); this path speaks to
      * a device node only, so anything else falls back to the default. */
@@ -296,6 +425,7 @@ void pcm_play_dma_init(void)
     else
     {
         logf("M6 pcm: writer thread failed");
+        ioctl(dsp_fd, M6_IOCTL_HW_FREE, 0);
         close(dsp_fd);
         dsp_fd = -1;
     }
@@ -308,12 +438,47 @@ void pcm_dma_apply_settings(void) { }
 
 void pcm_play_dma_start(const void *addr, size_t size)
 {
-    /* The software-volume path already moved this into its double buffer. */
-    (void)addr;
-    (void)size;
+    pcm_play_lock();
+    fprintf(stderr, "M6 pcm: dma_start addr=%p size=%zu rate=%lu fd=%d\n",
+            addr, size, pcm_sampr, dsp_fd);
+    if (dsp_fd < 0 || !addr || !size || (size % M6_FRAME_BYTES))
+    {
+        pcm_play_unlock();
+        return;
+    }
+    ioctl(dsp_fd, M6_IOCTL_DROP, 0);
+    if (ioctl(dsp_fd, M6_IOCTL_PREPARE, 0) < 0)
+    {
+        fprintf(stderr, "M6 pcm: PREPARE failed: %d\n", errno);
+        pcm_play_unlock();
+        return;
+    }
+    pending_addr = addr;
+    pending_size = size;
+    active = first_chunk = true;
+    draining = started = false;
+    pthread_cond_signal(&pcm_cond);
+    pcm_play_unlock();
 }
 
-void pcm_play_dma_stop(void) { }
+void pcm_play_dma_stop(void)
+{
+    pcm_play_lock();
+    fprintf(stderr, "M6 pcm: dma_stop callback=%d active=%d started=%d draining=%d\n",
+            in_callback, active, started, draining);
+    active = false;
+    pending_addr = NULL;
+    pending_size = 0;
+    if (in_callback)
+        draining = true;
+    else
+    {
+        draining = started = false;
+        if (dsp_fd >= 0) ioctl(dsp_fd, M6_IOCTL_DROP, 0);
+    }
+    pthread_cond_signal(&pcm_cond);
+    pcm_play_unlock();
+}
 
 void pcm_play_dma_postinit(void)
 {
@@ -324,5 +489,5 @@ void pcm_play_dma_postinit(void)
 #endif
 }
 
-unsigned int pcm_alsa_get_rate(void) { return frames_written ? M6_OUT_RATE : 0; }
+unsigned int pcm_alsa_get_rate(void) { return frames_written ? stream_rate : 0; }
 unsigned int pcm_alsa_get_xruns(void) { return xruns; }
