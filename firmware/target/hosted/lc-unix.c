@@ -21,9 +21,11 @@
 
 #include <string.h> /* size_t */
 #include <dlfcn.h>
+#include <stdio.h>
 #include "file.h"
 #include "debug.h"
 #include "load_code.h"
+#include "rbpaths.h"
 
 void *lc_open(const char *filename, unsigned char *buf, size_t buf_size)
 {
@@ -32,12 +34,28 @@ void *lc_open(const char *filename, unsigned char *buf, size_t buf_size)
     char path[MAX_PATH];
 
     const char *fpath = handle_special_dirs(filename, 0, path, sizeof(path));
+#ifdef FIIO_M6_LINUX
+    /* The microSD is noexec; load codecs from the internal executable root. */
+    static const char codec_prefix[] = CODECS_DIR "/";
+    if (!strncmp(filename, codec_prefix, sizeof(codec_prefix) - 1))
+    {
+        const char *name = filename + sizeof(codec_prefix) - 1;
+        if (!*name || strchr(name, '/') || strstr(name, "..") ||
+            snprintf(path, sizeof(path), "/opt/gabagool/codecs/%s", name) >= (int)sizeof(path))
+            return NULL;
+        fpath = path;
+    }
+#endif
 
     void *handle = dlopen(fpath, RTLD_NOW);
     if (handle == NULL)
     {
+        const char *error = dlerror();
+#ifdef FIIO_M6_LINUX
+        fprintf(stderr, "M6 lc_open(%s): %s\n", fpath, error);
+#endif
         DEBUGF("failed to load %s\n", filename);
-        DEBUGF("lc_open(%s): %s\n", filename, dlerror());
+        DEBUGF("lc_open(%s): %s\n", filename, error);
     }
     return handle;
 }
