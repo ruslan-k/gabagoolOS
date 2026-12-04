@@ -26,11 +26,15 @@ BOOT_ID="$(cat /proc/sys/kernel/random/boot_id 2>/dev/null)"
 [ -n "$BOOT_ID" ] || exit 0
 echo "$BOOT_ID $(date) uid=$(id -u)" >> "$STATE/boot-history.txt"
 
-# One attempt per boot: a marker from a previous boot means that boot never reached ready.
+# A ready player can be powered off without a shell exit; its prior boot is healthy.
 if [ -f "$STATE/starting" ] && [ "$(cat "$STATE/starting")" != "$BOOT_ID" ]; then
-    touch "$BASE/disabled"
-    echo "previous boot did not reach ready; autostart disabled" >> "$LOG"
-    exit 0
+    if [ -f "$STATE/ready" ] && [ "$(cat "$STATE/ready")" = "$(cat "$STATE/starting")" ]; then
+        rm -f "$STATE/starting" "$STATE/ready"
+    else
+        touch "$BASE/disabled"
+        echo "previous boot did not reach ready; autostart disabled" >> "$LOG"
+        exit 0
+    fi
 fi
 if [ ! -x "$BASE/start-player.sh" ]; then
     touch "$BASE/disabled"
