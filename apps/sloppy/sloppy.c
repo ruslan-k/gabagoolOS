@@ -9314,7 +9314,11 @@ static void bl_probe(void)
     for (unsigned i = 0; i < sizeof f / sizeof *f; i++)
     {
         char v[96] = "";
-        FILE *fp = fopen(f[i], "r");
+        /* O_NONBLOCK: /sys/power/wakeup_count blocks pm_get_wakeup_count()
+         * until a suspend completes, freezing the whole UI on kernels that
+         * never suspend. This is a diagnostic log, it must not hang. */
+        int fd = open(f[i], O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+        FILE *fp = fd < 0 ? NULL : fdopen(fd, "r");
         if (fp)
         {
             size_t got = fread(v, 1, sizeof v - 1, fp);
