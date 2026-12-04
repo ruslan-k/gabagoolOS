@@ -5662,10 +5662,14 @@ static void tagcache_thread(void)
 #ifdef HAVE_SLOPPY_UI
                 fprintf(stderr, "tc: Q_REBUILD received\n");
 #endif
-                tagcache_rebuilds_done++;
                 remove_files();
                 remove_db_file(TAGCACHE_FILE_TEMP);
                 tagcache_build();
+                /* A full build already walked the whole tree. */
+                if (tc_stat.ready && !tc_stat.commit_delayed)
+                    check_done = true;
+                /* The request finished, not merely started. */
+                tagcache_rebuilds_done++;
                 break;
 
             case Q_UPDATE:
