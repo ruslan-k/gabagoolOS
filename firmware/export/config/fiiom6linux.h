@@ -73,5 +73,8 @@
 #define BOOTFILE "rockbox." BOOTFILE_EXT
 /* Keep Gabagool data separate from the existing Android/.rockbox state. */
 #define BOOTDIR "/.gabagoolos-m6"
+/* The hosted settings default is "/", which would walk the whole chroot
+ * (/proc, /sys, the card) on the first scan; the music lives under $HOME. */
+#define DEFAULT_TAGCACHE_SCAN_PATHS "/Music"
 
 #endif

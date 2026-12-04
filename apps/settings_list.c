@@ -448,7 +448,8 @@ static const char graphic_numeric[] = "graphic,numeric";
 
 #if (CONFIG_PLATFORM & PLATFORM_ANDROID)
 #define DEFAULT_TAGCACHE_SCAN_PATHS "/sdcard"
-#else
+#elif !defined(DEFAULT_TAGCACHE_SCAN_PATHS)
+/* targets that keep music in one place (fiiom6linux: $HOME/Music) override it */
 #define DEFAULT_TAGCACHE_SCAN_PATHS "/"
 #endif
 

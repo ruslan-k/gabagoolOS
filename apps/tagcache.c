@@ -5523,6 +5523,9 @@ void tagcache_build(void)
     int res = split_string(str, ':', vect, MAX_STATIC_ROOTS);
     vect[res] = NULL;
 
+#ifdef HAVE_SLOPPY_UI
+    fprintf(stderr, "tagcache: scanning '%s' (%d roots)\n", str, res);
+#endif
     do_tagcache_build((const char**)vect);
 }
 #endif /* __PCTOOL__ */
@@ -5579,6 +5582,9 @@ static void tagcache_thread(void)
     struct queue_event ev;
     bool check_done = false;
     cpu_boost(true);
+#ifdef HAVE_SLOPPY_UI
+    fprintf(stderr, "tc: thread entered\n");
+#endif
     /* If the previous cache build/update was interrupted, commit
      * the changes first in foreground. */
     if (db_file_exists(TAGCACHE_FILE_TEMP))
@@ -5621,10 +5627,22 @@ static void tagcache_thread(void)
     tc_stat.initialized = true;
 
     /* Don't delay bootup with the header check but do it on background. */
+#ifdef HAVE_SLOPPY_UI
+    fprintf(stderr, "tc: ready=%d, entering loop\n", (int)tc_stat.ready);
+#endif
     if (!tc_stat.ready)
     {
+#ifdef HAVE_SLOPPY_UI
+        fprintf(stderr, "tc: not ready, sleeping 1s\n");
+#endif
         sleep(HZ);
+#ifdef HAVE_SLOPPY_UI
+        fprintf(stderr, "tc: commit_finalize start\n");
+#endif
         tagcache_commit_finalize();
+#ifdef HAVE_SLOPPY_UI
+        fprintf(stderr, "tc: commit_finalize done\n");
+#endif
     }
 
     while (1)
@@ -5640,6 +5658,9 @@ static void tagcache_thread(void)
                 break;
 
             case Q_REBUILD:
+#ifdef HAVE_SLOPPY_UI
+                fprintf(stderr, "tc: Q_REBUILD received\n");
+#endif
                 remove_files();
                 remove_db_file(TAGCACHE_FILE_TEMP);
                 tagcache_build();

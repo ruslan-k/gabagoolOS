@@ -9892,6 +9892,11 @@ static void sloppy_run(void)
                 static long db_wait_until;
                 next_lib_check = current_tick + HZ / 2;
                 if (!db_wait_until) db_wait_until = current_tick + 6 * HZ;
+#ifdef HAVE_SLOPPY_UI
+                fprintf(stderr, "tc: NO_DB clk=%ld wait=%ld fullinit=%d usable=%d started=%d\n",
+                        (long)current_tick, db_wait_until, (int)tagcache_is_fully_initialized(),
+                        (int)tagcache_is_usable(), (int)scan_started);
+#endif
                 nolib_update();
                 if (!scan_started && !tagcache_is_usable() &&
                     (tagcache_is_fully_initialized() || TIME_AFTER(current_tick, db_wait_until)))

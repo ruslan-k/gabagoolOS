@@ -40,6 +40,9 @@
 #if (CONFIG_PLATFORM & PLATFORM_HOSTED)
 #include <errno.h>
 #endif
+#ifdef HAVE_SLOPPY_UI
+#include <stdio.h> /* temporary: thread creation trace */
+#endif
 /* Define THREAD_EXTRA_CHECKS as 1 to enable additional state checks */
 #ifdef DEBUG
 #define THREAD_EXTRA_CHECKS 1 /* Always 1 for DEBUG */
@@ -1242,6 +1245,10 @@ unsigned int create_thread(void (*function)(void),
     unsigned int stack_words = stack_size / sizeof (uintptr_t);
     if (stack_words == 0)
         return 0;
+
+#ifdef HAVE_SLOPPY_UI
+    fprintf(stderr, "thread: %s created\n", name ? name : "?");
+#endif
 
     /* Munge the stack to make it easy to spot stack overflows */
     for (unsigned int i = 0; i < stack_words; i++)
