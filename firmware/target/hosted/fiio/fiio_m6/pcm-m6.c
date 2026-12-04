@@ -121,10 +121,12 @@ _Static_assert(sizeof(struct m6_hw_params) == 604 &&
 #define M6_IOCTL_HW_FREE       _IO('A', 0x12)
 #define M6_IOCTL_SYNC_PTR      _IOWR('A', 0x23, struct m6_sync_ptr)
 #define M6_IOCTL_CHANNEL_INFO  _IOR('A', 0x32, struct m6_channel_info)
-#define M6_IOCTL_WRITEI        _IOWR('A', 0x50, struct m6_xferi)
+#define M6_IOCTL_WRITEI        _IOW('A', 0x50, struct m6_xferi)
 #define M6_IOCTL_PREPARE       _IO('A', 0x40)
 #define M6_IOCTL_START         _IO('A', 0x42)
 #define M6_IOCTL_DROP          _IO('A', 0x43)
+_Static_assert(sizeof(struct m6_xferi) == 12 &&
+               M6_IOCTL_WRITEI == 0x400c4150, "M6 ARM32 WRITEI ABI");
 #define M6_SYNC_HWSYNC         1u
 #define M6_SYNC_READ_APPL      2u
 #define M6_SYNC_READ_AVAIL     4u
@@ -142,7 +144,7 @@ _Static_assert(sizeof(struct m6_hw_params) == 604 &&
 #define M6_FIRST_INTERVAL   0   /* the two constants above are already array indices */
 #define M6_FMT_S16_LE       2
 #define M6_ACCESS_MMAP_INTERLEAVED 0
-#define M6_ACCESS_RW_INTERLEAVED   1   /* stock Android uses this */
+#define M6_ACCESS_RW_INTERLEAVED   3   /* Linux 3.18 asound.h, mask bit 0x8 */
 
 static void m6_mask_set(struct m6_mask *m, unsigned int bit)
 {
@@ -150,6 +152,9 @@ static void m6_mask_set(struct m6_mask *m, unsigned int bit)
 }
 
 static int dsp_fd = -1;
+/* The driver's only 2-channel access mode is MMAP_INTERLEAVED (acc bit 0). */
+static void *ring = MAP_FAILED;
+static size_t ring_length;
 static unsigned int stream_rate;
 static unsigned int period_frames;
 static unsigned int buffer_frames, boundary;
@@ -208,7 +213,7 @@ static int m6_open(const char *path)
     memset(p.masks[M6_MASK_FORMAT].bits, 0, sizeof p.masks[M6_MASK_FORMAT].bits);
     memset(p.masks[M6_MASK_ACCESS].bits, 0, sizeof p.masks[M6_MASK_ACCESS].bits);
     m6_mask_set(&p.masks[M6_MASK_FORMAT], M6_FMT_S16_LE);
-    m6_mask_set(&p.masks[M6_MASK_ACCESS], M6_ACCESS_RW_INTERLEAVED);
+    m6_mask_set(&p.masks[M6_MASK_ACCESS], M6_ACCESS_MMAP_INTERLEAVED);
     /* The tested 4096-frame buffer is shorter than measured UI stalls. */
     p.intervals[M6_MASK_PERIOD_SIZE].min = M6_PERIOD_FRAMES;
     p.intervals[M6_MASK_PERIOD_SIZE].max = M6_PERIOD_FRAMES;
@@ -226,7 +231,7 @@ static int m6_open(const char *path)
     stream_rate = p.intervals[M6_MASK_RATE].min;
     period_frames = p.intervals[M6_MASK_PERIOD_SIZE].min;
     buffer_frames = p.intervals[M6_MASK_BUFFER_SIZE].min;
-    if ((p.info & 3) != 3 || p.masks[M6_MASK_ACCESS].bits[0] != M6_ACCESS_RW_INTERLEAVED ||
+    if ((p.info & 3) != 3 || p.masks[M6_MASK_ACCESS].bits[0] != 1 ||  /* MMAP_INTERLEAVED */
         p.intervals[M6_MASK_CHANNELS].min != 2 ||
         p.intervals[M6_MASK_CHANNELS].max != 2 ||
         !stream_rate || stream_rate != pcm_sampr || !period_frames ||
@@ -261,10 +266,26 @@ static int m6_open(const char *path)
     if (ioctl(fd, M6_IOCTL_SW_PARAMS, &sw) < 0 || sw.boundary != boundary)
         goto fail;
 
-    fprintf(stderr, "M6 pcm: rw ready rate=%u period=%u buffer=%u boundary=%u\n",
+    long page = sysconf(_SC_PAGESIZE);
+    if (page <= 0)
+        goto fail;
+    ring_length = ((size_t)buffer_frames * M6_FRAME_BYTES + page - 1) / page * page;
+    ring = mmap(NULL, ring_length, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    if (ring == MAP_FAILED)
+    {
+        fprintf(stderr, "M6 pcm: mmap failed: %d\n", errno);
+        goto fail;
+    }
+
+    fprintf(stderr, "M6 pcm: mmap ready rate=%u period=%u buffer=%u boundary=%u\n",
             stream_rate, period_frames, buffer_frames, boundary);
     return fd;
 fail:
+    if (ring != MAP_FAILED)
+    {
+        munmap(ring, ring_length);
+        ring = MAP_FAILED;
+    }
     close(fd);
     return -1;
 }
@@ -354,22 +375,24 @@ static void *writer_thread(void *arg)
                 unsigned int n = pending_size / M6_FRAME_BYTES;
                 unsigned int avail = target - queued;
                 if (n > avail) n = avail;
-                struct m6_xferi x = { .buf = pending_addr, .frames = n };
-                errno = 0;
-                int wr = ioctl(dsp_fd, M6_IOCTL_WRITEI, &x);
-                if (wr < 0 && errno != EAGAIN && errno != EINTR)
+                unsigned int pos = s.c.control.appl_ptr % buffer_frames;
+                if (n > buffer_frames - pos)
+                    n = buffer_frames - pos;
+                memcpy((uint8_t *)ring + (size_t)pos * M6_FRAME_BYTES,
+                       pending_addr, (size_t)n * M6_FRAME_BYTES);
+                __atomic_thread_fence(__ATOMIC_RELEASE);
+                s.c.control.appl_ptr = ((uint64_t)s.c.control.appl_ptr + n) % boundary;
+                if (m6_sync(&s, M6_SYNC_READ_AVAIL) < 0)
                 {
-                    fprintf(stderr, "M6 pcm: WRITEI failed errno=%d\n", errno);
                     xruns++;
                     pcm_play_stop_int();
                 }
-                else if (wr == 0 && x.result > 0)
+                else
                 {
-                    unsigned int done = (unsigned int)x.result;
-                    frames_written += done;
-                    pending_addr += (size_t)done * M6_FRAME_BYTES;
-                    pending_size -= (size_t)done * M6_FRAME_BYTES;
-                    queued += done;
+                    frames_written += n;
+                    pending_addr += (size_t)n * M6_FRAME_BYTES;
+                    pending_size -= (size_t)n * M6_FRAME_BYTES;
+                    queued += n;
                     copied = true;
                     if (!pending_size)
                     {
@@ -382,7 +405,18 @@ static void *writer_thread(void *arg)
             }
         }
         if (active && !started && frames_written >= 3 * period_frames)
-            started = true;   /* start_threshold does the real start */
+        {
+            if (ioctl(dsp_fd, M6_IOCTL_START, 0) == 0)
+            {
+                started = true;
+                fprintf(stderr, "M6 pcm: START queued=%u\n", queued);
+            }
+            else
+            {
+                fprintf(stderr, "M6 pcm: START failed: %d\n", errno);
+                started = true;   /* stop retrying; the stream reports its error */
+            }
+        }
         pcm_play_unlock();
         if (!copied || queued >= target) sleep_ms(1);
     }
@@ -413,6 +447,7 @@ void pcm_play_dma_init(void)
         dev = M6_PCM_DEVICE;
 
     dsp_fd = m6_open(dev);
+    fprintf(stderr, "M6 pcm: open \"%s\" -> fd=%d errno=%d\n", dev, dsp_fd, errno);
     if (dsp_fd < 0)
     {
         logf("M6 pcm: cannot open %s: %s", dev, strerror(errno));
@@ -439,8 +474,8 @@ void pcm_dma_apply_settings(void) { }
 void pcm_play_dma_start(const void *addr, size_t size)
 {
     pcm_play_lock();
-    fprintf(stderr, "M6 pcm: dma_start addr=%p size=%zu rate=%lu fd=%d\n",
-            addr, size, pcm_sampr, dsp_fd);
+    fprintf(stderr, "M6 pcm: dma_start addr=%p size=%zu rate=%lu fd=%d dev=%s\n",
+            addr, size, pcm_sampr, dsp_fd, playback_dev);
     if (dsp_fd < 0 || !addr || !size || (size % M6_FRAME_BYTES))
     {
         pcm_play_unlock();

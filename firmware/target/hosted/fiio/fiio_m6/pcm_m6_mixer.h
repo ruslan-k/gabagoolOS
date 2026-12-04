@@ -10,7 +10,7 @@
 struct m6_mixer_item
 {
     const char *name;
-    const char *value;   /* enum item name, or "0"/"1" for booleans */
+    const char *value;   /* enum name, boolean On/Off, or integer value */
 };
 
 void m6_mixer_apply(const struct m6_mixer_item *items, unsigned int count);

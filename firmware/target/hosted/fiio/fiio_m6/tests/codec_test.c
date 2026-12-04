@@ -7,20 +7,26 @@
 #include "audiohw.h"
 #include "pcm-alsa.h"
 #include "pcm_sw_volume.h"
+#include "pcm_m6_mixer.h"
 
 static int l, r, calls;
 static const char *device;
 void pcm_alsa_set_playback_device(const char *name) { device = name; }
 void pcm_set_master_volume(int left, int right) { l=left; r=right; calls++; }
+void m6_mixer_apply(const struct m6_mixer_item *items, unsigned int count)
+{
+    assert(count && !strcmp(items[0].name, "Master Playback Volume") &&
+           !strcmp(items[0].value, "15"));
+}
 
 int main(void)
 {
     audiohw_preinit();
     assert(device && !strcmp(device, "hw:0,0") && calls == 0);
     audiohw_set_volume(-100, -200);
-    assert(calls == 0);
+    assert(calls == 1 && l == -100 && r == -200);
     audiohw_postinit();
-    assert(calls == 2 && l == PCM_MUTE_LEVEL && r == PCM_MUTE_LEVEL);
+    assert(calls == 2 && l == -100 && r == -200);
     audiohw_mute(false);
     assert(l == -100 && r == -200);
     audiohw_set_volume(50, -800);
