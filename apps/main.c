@@ -34,6 +34,13 @@
 #endif
 #include "system.h"
 
+/* temporary boot marker: evidence that main() started */
+__attribute__((noinline)) void gaba_mark(int fd, const char *s)
+{
+    int i = 0; while (s[i]) i++;
+    long w = write(fd, s, i); (void)w;
+}
+
 #include "version.h"
 #include "gcc_extensions.h"
 #include "storage.h"
@@ -197,6 +204,7 @@ int main(void)
         flash_run_boot(FLASH_RUN_SRC, FLASH_RUN_DIR);
 #endif
     CHART(">init");
+    gaba_mark(2, "GABA_MARK:main_enter\n");
     init();
     CHART("<init");
 #ifndef HAVE_SLOPPY_UI   /* keep the splash up instead of flashing black */

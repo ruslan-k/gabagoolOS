@@ -1968,9 +1968,11 @@ static void vol_edit_pick(int i)
 }
 
 /* output level on the R1's own headphone jack */
+#ifndef FIIO_M6_LINUX
 static void out_gain(int i) { global_settings.sloppy_gain = i; setvol(); }
 static void out_digital_max(int on) { global_settings.sloppy_digital_max = on; setvol(); }
 static void out_dsd_gain(int on) { global_settings.sloppy_dsd_gain = on; }
+#endif
 static void out_dither(int on) { global_settings.dithering_enabled = on; dsp_dither_enable(on); }
 
 /* The CS43131's own digital filter, set through the driver's "Digital
@@ -1980,6 +1982,8 @@ static int dac_filters(void)
 {
 #ifdef SIMULATOR
     return 5;
+#elif defined(FIIO_M6_LINUX)
+    return 0; /* M6 has no verified DAC filter control. */
 #else
     return hiby_dac_filter_count();
 #endif
@@ -1995,6 +1999,8 @@ static bool dac_has_nos(void)
 {
 #ifdef SIMULATOR
     return true;
+#elif defined(FIIO_M6_LINUX)
+    return false;
 #else
     return hiby_dac_has_nos();
 #endif
@@ -2002,7 +2008,7 @@ static bool dac_has_nos(void)
 static void dac_nos(int on)
 {
     global_settings.sloppy_dac_nos = on;
-#ifndef SIMULATOR
+#if !defined(SIMULATOR) && !defined(FIIO_M6_LINUX)
     hiby_dac_set_nos(on);
 #endif
     if (dac_filter_row) lv_obj_update_flag(dac_filter_row, LV_OBJ_FLAG_HIDDEN, on);
@@ -2020,8 +2026,12 @@ static void signal_path_text(char *b, int n)
     struct mp3entry *id3 = (audio_status() & AUDIO_STATUS_PLAY) ? audio_current_track() : NULL;
     if (!id3 || !id3->frequency)
     {
+#ifdef FIIO_M6_LINUX
+        strlcpy(b, "Nothing playing. The active ALSA device determines the output rate.", n);
+#else
         strlcpy(b, "Nothing playing. Each song opens the DAC at its own sample rate, "
                    "from 44.1 up to 192 kHz, so nothing is converted on the way.", n);
+#endif
         return;
     }
     char src[20], out[20];
@@ -2050,8 +2060,12 @@ static void signal_path_text(char *b, int n)
         else strlcpy(b + len, sl_tr("Then over Bluetooth."), n - len);
     }
     else
+#ifdef FIIO_M6_LINUX
+        strlcpy(b + len, sl_tr("Then through the M6 audio route to the headphone jack."), n - len);
+#else
         strlcpy(b + len, sl_tr("Then 16-bit into the CS43131, which sets the volume "
                                "itself and drives the headphone jack."), n - len);
+#endif
 }
 static void signal_path_tick(lv_timer_t *t)
 {
@@ -2078,6 +2092,9 @@ static void sound_page(void)
     /* what is changed most first; how the sound gets to the DAC last */
     lv_obj_t *c;
     c = opt_card(body, "Volume", NULL);
+#ifdef FIIO_M6_LINUX
+    vol_edit_out = SL_OUT_JACK;
+#else
     vol_edit_out = global_status.sloppy_volume_on_bt;
 #ifdef HAVE_HOST_USB_AUDIO
     static const char *const out_names[] = { "Headphone jack", "Bluetooth", "USB DAC" };
@@ -2086,10 +2103,13 @@ static void sound_page(void)
 #endif
     if (vol_edit_out < 0 || vol_edit_out >= (int)ARRAYLEN(out_names)) vol_edit_out = SL_OUT_JACK;
     opt_chips(c, out_names, ARRAYLEN(out_names), vol_edit_out, vol_edit_pick);
+#endif
     vol_limit_row = opt_slider(c, "Maximum volume", 10, 100, sl_out_limit_pct(vol_edit_out), &vol_limit_o);
     vol_step_row = opt_slider(c, "Volume button step", 1, 10, vol_edit_step(), &vol_step_o);
     lv_obj_add_event_cb(vol_limit_row, vol_rows_deleted, LV_EVENT_DELETE, NULL);
-#ifdef HAVE_HOST_USB_AUDIO
+#ifdef FIIO_M6_LINUX
+    opt_note(body, "M6 headphone jack; the boot audio route owns the DAC and Rockbox adjusts PCM volume.");
+#elif defined(HAVE_HOST_USB_AUDIO)
     opt_note(body, "Each output keeps its own level, maximum and button step, and the player changes over as Bluetooth headphones come and go. As a USB DAC it starts at least 30 dB below full scale.");
 #else
     opt_note(body, "Each output keeps its own maximum and button step, and the player changes over as Bluetooth headphones come and go.");
@@ -2101,11 +2121,13 @@ static void sound_page(void)
     lv_obj_add_event_cb(vol_boot_row, vol_boot_row_deleted, LV_EVENT_DELETE, NULL);
     lv_obj_update_flag(vol_boot_row, LV_OBJ_FLAG_HIDDEN, !fixed);
 
+#ifndef FIIO_M6_LINUX
     c = opt_card(body, "Output", NULL);
     static const char *const gain_names[] = { "Low gain", "High gain" };
     opt_chips(c, gain_names, 2, global_settings.sloppy_gain ? 1 : 0, out_gain);
     opt_switch(c, "Maximum digital volume", global_settings.sloppy_digital_max, out_digital_max);
     opt_switch(c, "DSD gain compensation (+6 dB)", global_settings.sloppy_dsd_gain, out_dsd_gain);
+#endif
 
     c = opt_card(body, "Tone", NULL);
     tone_snd_row = set_row(c, LV_SYMBOL_AUDIO, 0xf0602f, "Tone tuning", tone_row_text(), 0x2001f);
@@ -2154,7 +2176,11 @@ static void sound_page(void)
     }
 
     /* the DAC: NOS and its filter (each when the driver has it) and dither, together */
+#ifdef FIIO_M6_LINUX
+    c = opt_card(body, "Audio processing", NULL);
+#else
     c = opt_card(body, "DAC", NULL);
+#endif
     bool nos = dac_has_nos();
     if (nos) set_switch(c, "NOS", "Turns off the DAC's oversampling filter", global_settings.sloppy_dac_nos, dac_nos);
 #ifdef AUDIOHW_HAVE_FILTER_ROLL_OFF

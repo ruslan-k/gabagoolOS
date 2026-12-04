@@ -1,0 +1,158 @@
+/* SPDX-License-Identifier: GPL-3.0-only
+ * Derived from player/src/hardware/display/m6_decon.c at a58ddc0b0a363408150b06b0f62150d08f34a52d.
+ * Experimental LVGL-independent M6 display transport; not yet device-tested.
+ * Single owner/thread only. Do not use under stock Android or concurrently with
+ * the existing Compas display owner. Keep the original driver unchanged.
+ */
+#define _GNU_SOURCE
+#include "m6_display.h"
+#include "m6_decon_abi.h"
+#include "m6_pixels.h"
+#include <errno.h>
+#include <fcntl.h>
+#include <linux/fb.h>
+#include <poll.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/mman.h>
+#include <sys/syscall.h>
+#include <time.h>
+#include <unistd.h>
+
+#define W 480
+#define H 800
+#define BYTES (W*H*4)
+struct surface { int fd, handle, fence; uint8_t *pixels; struct m6_dirty dirty; };
+struct m6_display {
+    int ion, fb, active, failed;
+    unsigned frames, retired;
+    uint8_t *shadow;
+    struct surface s[2];
+};
+
+static int retire(struct surface *s) {
+    if (s->fence < 0) return 0;
+    char path[64], name[128];
+    snprintf(path,sizeof path,"/proc/self/fd/%d",s->fence);
+    ssize_t n=readlink(path,name,sizeof name-1);
+    if(n<0) return -1;
+    name[n]=0;
+    if(!strstr(name,"sync_fence") && !strstr(name,"sync-file")) return -1;
+    struct pollfd p={.fd=s->fence,.events=POLLIN};
+    int r; do {r=poll(&p,1,2000);} while(r<0 && errno==EINTR);
+    if(r<=0 || !(p.revents&POLLIN) || (p.revents&(POLLERR|POLLNVAL))) {
+        fprintf(stderr,"M6 retire failed fd=%d poll=%d revents=%x\n",s->fence,r,p.revents);
+        return -1;
+    }
+    close(s->fence);s->fence=-1;
+    return 0;
+}
+
+int m6_display_close(struct m6_display *d) {
+    if(!d)return 0;
+    if(d->frames) {
+        struct m6_win_config_data off;memset(&off,0,sizeof off);off.fence=off.fd_odma=-1;
+        if(ioctl(d->fb,M6_IOCTL_WIN_CONFIG,&off)<0) {perror("M6 disable");d->failed=1;}
+        if(off.fence>=0) {struct surface tmp={.fence=off.fence};if(retire(&tmp)<0){close(off.fence);d->failed=1;}}
+    }
+    for(int i=0;i<2;i++) {
+        int pending=d->s[i].fence>=0;
+        if(retire(&d->s[i])<0 && d->s[i].fence>=0) {close(d->s[i].fence);d->failed=1;}
+        else if(pending)++d->retired;
+        if(d->s[i].pixels!=MAP_FAILED && munmap(d->s[i].pixels,BYTES)<0)d->failed=1;
+        if(d->s[i].fd>=0)close(d->s[i].fd);
+        if(d->s[i].handle) {
+            struct m6_ion_handle h={.handle=d->s[i].handle};
+            if(ioctl(d->ion,M6_ION_IOC_FREE,&h)<0){perror("M6 ION FREE");d->failed=1;}
+        }
+    }
+    if(d->fb>=0)close(d->fb);
+    if(d->ion>=0)close(d->ion);
+    fprintf(stderr,"M6_DISPLAY_CLOSED frames=%u retired=%u failed=%d\n",d->frames,d->retired,d->failed);
+    int result=d->failed?-1:0;
+    free(d->shadow);free(d);
+    return result;
+}
+static int present(struct m6_display *d) {
+    int index=d->active<0?0:1-d->active;
+    struct surface *s=&d->s[index];
+    if(s->fence>=0) {errno=EBUSY;return -1;}
+    struct m6_dirty *r=&s->dirty;
+    if(r->x2>=0) for(int y=r->y1;y<=r->y2;y++) {
+        size_t offset=(y*W+r->x1)*4;
+        memcpy(s->pixels+offset,d->shadow+offset,(r->x2-r->x1+1)*4);
+    }
+    r->x2=-1;
+    struct m6_ion_fd sync={.handle=s->handle,.fd=s->fd};
+    if(ioctl(d->ion,M6_ION_IOC_SYNC,&sync)<0)return -1;
+    struct m6_win_config_data config;memset(&config,0,sizeof config);
+    config.fence=config.fd_odma=-1;
+    struct m6_win_config *c=&config.config[0];
+    c->state=M6_WIN_BUFFER;c->fd_idma[0]=s->fd;c->fd_idma[1]=c->fd_idma[2]=-1;
+    c->fence_fd=-1;c->plane_alpha=255;c->blending=M6_BLENDING_NONE;
+    c->idma_type=1;c->format=M6_FMT_RGBA_8888;
+    c->src=(struct m6_frame){0,0,W,H,W,H};c->dst=c->src;
+    if(ioctl(d->fb,M6_IOCTL_WIN_CONFIG,&config)<0)return -1;
+    ++d->frames;
+    if(config.fence<0){errno=EIO;return -1;}
+    s->fence=config.fence;
+    if(d->active>=0) {
+        if(retire(&d->s[d->active])<0)return -1;
+        ++d->retired;
+    }
+    d->active=index;
+    if(d->frames==1 || d->frames%100==0)fprintf(stderr,"M6_PRESENT frames=%u\n",d->frames);
+    return 0;
+}
+
+struct m6_display *m6_display_open(void) {
+    struct m6_display *d=calloc(1,sizeof *d);if(!d)return NULL;
+    d->ion=d->fb=d->active=-1;
+    for(int i=0;i<2;i++) {d->s[i].fd=d->s[i].fence=-1;d->s[i].pixels=MAP_FAILED;d->s[i].dirty=(struct m6_dirty){0,0,W-1,H-1};}
+    d->shadow=calloc(1,BYTES);
+    if(!d->shadow)goto fail;
+    for(int i=3;i<BYTES;i+=4)d->shadow[i]=255;
+    d->ion=open("/dev/ion",O_RDWR|O_CLOEXEC);if(d->ion<0)goto fail;
+    for(int i=0;i<2;i++) {
+        struct m6_ion_alloc a={.len=BYTES,.heap_id_mask=1};
+        if(ioctl(d->ion,M6_ION_IOC_ALLOC,&a)<0)goto fail;
+        d->s[i].handle=a.handle;
+        struct m6_ion_fd shared={.handle=a.handle,.fd=-1};
+        if(ioctl(d->ion,M6_ION_IOC_SHARE,&shared)<0)goto fail;
+        d->s[i].fd=shared.fd;
+        d->s[i].pixels=mmap(NULL,BYTES,PROT_READ|PROT_WRITE,MAP_SHARED,shared.fd,0);
+        if(d->s[i].pixels==MAP_FAILED)goto fail;
+    }
+    d->fb=open("/dev/graphics/fb0",O_RDWR|O_CLOEXEC);if(d->fb<0)goto fail;
+    if(ioctl(d->fb,FBIOBLANK,FB_BLANK_UNBLANK)<0)goto fail;
+    fprintf(stderr,"M6_DISPLAY_READY 480x800 RGB565->RGBA ION=2\n");
+    return d;
+fail:
+    perror("M6 display init");d->failed=1;m6_display_close(d);return NULL;
+}
+
+int m6_display_update(struct m6_display *d, unsigned x, unsigned y,
+                      unsigned width, unsigned height, const uint16_t *pixels,
+                      size_t stride_pixels) {
+    if(!d || !pixels || !width || !height || x>=W || y>=H ||
+       width>W-x || height>H-y || stride_pixels<width ||
+       (height>1 && stride_pixels>(SIZE_MAX/sizeof(uint16_t)-width)/(height-1))) {
+        errno=EINVAL;return -1;
+    }
+    if(d->failed){errno=EIO;return -1;}
+    for(unsigned row=0;row<height;row++)
+        for(unsigned col=0;col<width;col++)
+            m6_rgb565_rgba(pixels[row*stride_pixels+col],
+                           d->shadow+((y+row)*W+x+col)*4);
+    for(int i=0;i<2;i++)
+        m6_dirty_add(&d->s[i].dirty,x,y,x+width-1,y+height-1);
+    return 0;
+}
+
+int m6_display_present(struct m6_display *d) {
+    if(!d){errno=EINVAL;return -1;}
+    if(d->failed){errno=EIO;return -1;}
+    if(present(d)<0){d->failed=1;return -1;}
+    return 0;
+}

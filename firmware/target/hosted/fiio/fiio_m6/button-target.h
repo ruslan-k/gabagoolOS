@@ -1,0 +1,43 @@
+/***************************************************************************
+ * FiiO M6 Linux touchscreen virtual buttons
+ *
+ * SloppyOS draws no on-screen button bar, so these exist only to satisfy the
+ * shared touchscreen button API; the same bits are used by the shared
+ * touchscreen code for the classic 3x3 regions.
+ ****************************************************************************/
+#ifndef _BUTTON_TARGET_H_
+#define _BUTTON_TARGET_H_
+
+#include <stdbool.h>
+#include "config.h"
+
+/* Main unit's buttons (physical: power, vol+/-, prev, play/pause, next) */
+#define BUTTON_POWER                0x00000001
+#define BUTTON_RIGHT                0x00000004 /* next */
+#define BUTTON_LEFT                 0x00000008 /* play/pause */
+#define BUTTON_UP                   0x00000010 /* volume up */
+#define BUTTON_DOWN                 0x00000020 /* volume down */
+#define BUTTON_TOUCH                0x00000040
+#define BUTTON_PREV                 0x00000100
+#define BUTTON_NEXT                 0x00000200
+#define BUTTON_PLAY                 0x00000400
+#define BUTTON_MAIN                 ((BUTTON_POWER|BUTTON_RIGHT|BUTTON_LEFT|BUTTON_UP|BUTTON_DOWN)|(BUTTON_PREV|BUTTON_NEXT|BUTTON_PLAY))
+
+/* Touchscreen virtual buttons */
+#define BUTTON_TOPLEFT      0x00001000
+#define BUTTON_TOPMIDDLE    0x00002000
+#define BUTTON_TOPRIGHT     0x00004000
+#define BUTTON_MIDLEFT      0x00008000
+#define BUTTON_CENTER       0x00010000
+#define BUTTON_MIDRIGHT     0x00020000
+#define BUTTON_BOTTOMLEFT   0x00040000
+#define BUTTON_BOTTOMMIDDLE 0x00080000
+#define BUTTON_BOTTOMRIGHT  0x00100000
+
+/* Software power-off: ~15 s hold is a wedged-UI backstop. */
+#define POWEROFF_BUTTON BUTTON_POWER
+#define POWEROFF_COUNT 290
+
+int button_map_with_id(int keycode, int id);
+
+#endif /* _BUTTON_TARGET_H_ */

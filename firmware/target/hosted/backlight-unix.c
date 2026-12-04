@@ -38,6 +38,11 @@ static const char * const sysfs_bl_brightness =
 
 static const char * const sysfs_bl_power =
     "/sys/class/backlight/backlight/bl_power";
+#elif defined(BACKLIGHT_FIIO_M6)
+static const char * const sysfs_bl_brightness =
+    "/sys/class/backlight/pwm_backlight/brightness";
+static const char * const sysfs_bl_power =
+    "/sys/class/backlight/pwm_backlight/bl_power";
 #elif defined(BACKLIGHT_HIBY)
 static const char * const sysfs_bl_brightness =
     "/sys/class/backlight/backlight_pwm0/brightness";
@@ -103,11 +108,16 @@ void backlight_hw_on(void)
 
 void backlight_hw_off(void)
 {
-    if (last_bl != BACKLIGHT_POWER_REDUCED) {
+#ifdef BACKLIGHT_FIIO_M6
+    const int off = BACKLIGHT_POWER_OFF;
+#else
+    const int off = BACKLIGHT_POWER_REDUCED;
+#endif
+    if (last_bl != off) {
 #ifdef BL_DARK_FIRST
         sysfs_set_int(sysfs_bl_brightness, 0);
 #endif
-        last_bl = BACKLIGHT_POWER_REDUCED;
+        last_bl = off;
         sysfs_set_int(sysfs_bl_power, last_bl);
 #ifdef HAVE_LCD_ENABLE
         lcd_enable(false);

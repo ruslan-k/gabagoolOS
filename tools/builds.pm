@@ -474,6 +474,10 @@ $releasenotes="/wiki/ReleaseNotes400";
         manualok => 0,     # Remove when manual is written
         status => 3,
     },
+    'fiiom6linux' => {
+        name => 'FiiO M6 (Linux, experimental)',
+        status => 1,
+    },
     'fiiom3klinux' => {
         name => 'FiiO M3K (Linux)',
         status => 1,

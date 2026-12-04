@@ -239,6 +239,8 @@ struct sound_settings_info
 #include "xduoolinux_codec.h"
 #elif defined(HAVE_FIIO_LINUX_CODEC)
 #include "fiiolinux_codec.h"
+#elif defined(HAVE_FIIO_M6_CODEC)
+#include "fiiom6_codec.h"
 #elif defined(HAVE_EROSQ_LINUX_CODEC)
 #include "erosqlinux_codec.h"
 #elif defined(HAVE_TLV320AIC3104)

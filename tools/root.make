@@ -83,7 +83,7 @@ ifeq (,$(findstring checkwps,$(APP_TYPE)))
       ifeq (,$(findstring bootloader,$(APPSDIR)))
         include $(ROOTDIR)/lib/skin_parser/skin_parser.make
         include $(ROOTDIR)/lib/tlsf/libtlsf.make
-        ifneq (,$(findstring hibyr1,$(MODELNAME)))
+        ifneq (,$(or $(findstring hibyr1,$(MODELNAME)),$(findstring fiiom6linux,$(MODELNAME))))
           include $(ROOTDIR)/lib/lvgl/lvgl.make
         endif
       endif

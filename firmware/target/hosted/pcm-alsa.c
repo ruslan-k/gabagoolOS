@@ -97,7 +97,10 @@ static unsigned int xruns = 0;
 
 static snd_async_handler_t *ahandler = NULL;
 static pthread_mutex_t pcm_mtx;
-static long signal_stack[SIGSTKSZ/sizeof(long)];
+/* glibc 2.34+ makes SIGSTKSZ a runtime expression, so size the alt stack
+ * with a plain constant (the minimum is 8 KiB on every hosted target). */
+#define PCM_SIGNAL_STACK_BYTES 16384
+static long signal_stack[PCM_SIGNAL_STACK_BYTES/sizeof(long)];
 
 static const char *playback_dev = DEFAULT_PLAYBACK_DEVICE;
 

@@ -288,6 +288,7 @@
 #define LCD_SHANLING_Q1   70 /* as used by the Shanling Q1 */
 #define LCD_EROSQ         71 /* as used by the ErosQ (native) */
 #define LCD_ECHO_R1       72 /* ILI9342, as used by the Echo R1 */
+#define LCD_FIIO_M6       73 /* Exynos DECON RGB565 */
 
 /* LCD_PIXELFORMAT */
 #define HORIZONTAL_PACKING 1
@@ -602,6 +603,8 @@ Lyre prototype 1 */
 #include "config/xduoox3ii.h"
 #elif defined(XDUOO_X20)
 #include "config/xduoox20.h"
+#elif defined(FIIO_M6_LINUX)
+#include "config/fiiom6linux.h"
 #elif defined(FIIO_M3K_LINUX)
 #include "config/fiiom3klinux.h"
 #elif defined(FIIO_M3K)

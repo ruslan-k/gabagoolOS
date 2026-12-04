@@ -59,6 +59,14 @@
 #include "usb-hiby-gadget.h"
 #include "card-guard.h"
 #define CARD_WRITE_GUARD(p) do { if (card_guard_refuses(p, usb_card_away(), PIVOT_ROOT)) FILE_ERROR_RETURN(EROFS, -1); } while (0)
+#elif defined(FIIO_M6_LINUX) && defined(PIVOT_ROOT)
+#include "m6-card.h"
+/* Do not write into the p43 mountpoint when the microSD is unmounted. */
+#define CARD_WRITE_GUARD(p) do { \
+    const size_t n = sizeof(PIVOT_ROOT) - 1; \
+    if (!m6_card_ready() || strncmp((p), PIVOT_ROOT, n) || \
+        ((p)[n] && (p)[n] != '/')) FILE_ERROR_RETURN(EROFS, -1); \
+} while (0)
 #else
 #define CARD_WRITE_GUARD(p) do { } while (0)
 #endif

@@ -42,9 +42,11 @@
 
 #include "decoder.h"
 
+/* Only the classic-ARM build calls lpc_decode_arm(); a hosted ARM app has
+ * CPU_ARM but no arm.h on its include path. */
 #if defined(CPU_COLDFIRE)
 #include "coldfire.h"
-#elif defined(CPU_ARM)
+#elif defined(CPU_ARM_CLASSIC)
 #include "arm.h"
 #endif
 

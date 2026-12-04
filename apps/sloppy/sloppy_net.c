@@ -32,6 +32,10 @@
 #include "sloppy_net.h"
 #include "sloppy_ota.h"
 #include "sloppy_png.h"
+#if defined(FIIO_M6_LINUX) && !defined(SIMULATOR)
+#include "config.h"
+#include "m6-card.h"
+#endif
 
 /* sloppy.c's log (sloppy.h, which this plain-POSIX file doesn't include):
  * the radio's HTTPS setup says there what it found */
@@ -78,6 +82,8 @@ static const char *net_root(void)
     extern const char *sim_root_dir;
     extern volatile bool sim_card_away;
     return sim_card_away ? NET_NO_CARD : sim_root_dir;
+#elif defined(FIIO_M6_LINUX)
+    return m6_card_ready() ? PIVOT_ROOT : NET_NO_CARD;
 #else
     extern bool usb_card_away(void);      /* usb-hiby-gadget.c */
     return usb_card_away() ? NET_NO_CARD : "/data/mnt/sd_0";
@@ -298,10 +304,18 @@ int sl_net_aic_state(void)
 }
 bool sl_net_wireless_unsupported(void)
 {
+#ifdef FIIO_M6_LINUX
+    return true; /* M6 SCSC/BT services are owned by Linux, not HiBy scripts. */
+#else
     return sl_net_wireless_aic() && sl_net_aic_state() != 1;
+#endif
 }
 void sl_net_wireless_probe(char *out, size_t n)
 {
+#ifdef FIIO_M6_LINUX
+    snprintf(out, n, "M6 SCSC wireless: Linux service only; player radio controls disabled");
+    return;
+#endif
     int id = sl_net_soc_id();
     char drivers[160] = "";
 #ifndef NET_DEMO
@@ -546,6 +560,11 @@ static bool aic_wifi_power(bool on)
 
 bool sl_net_wifi_power(bool on)
 {
+#ifdef FIIO_M6_LINUX
+    (void)on;
+    wifi_last_error = "M6 Wi-Fi is managed by Linux; player radio control disabled";
+    return false;
+#endif
     wifi_last_error = NULL;
     net_start_error[0] = '\0';
     wifi_detail[0] = '\0';

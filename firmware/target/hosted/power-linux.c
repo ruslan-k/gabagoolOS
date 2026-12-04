@@ -161,6 +161,11 @@ unsigned int power_input_status(void)
     GET_CACHED(result);
     int present = 0;
     sysfs_get_int(POWER_STATUS_PATH, &present);
+#ifdef FIIO_M6_LINUX
+    int usb = 0;
+    sysfs_get_int("/sys/class/power_supply/usb/online", &usb);
+    present |= usb;
+#endif
 
 #ifdef FIIO_M3K_LINUX
     usb_enable(present ? true : false);

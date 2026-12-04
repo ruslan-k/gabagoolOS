@@ -1,0 +1,225 @@
+/***************************************************************************
+ * FiiO M6 (Exynos 7270 / S2MPW01 / FT5x06), Linux evdev input
+ *
+ * Three real input nodes, all built in:
+ *   event0 s2mpw01-power-keys: KEY_POWER
+ *   event1 ft5x0x-ts:          BTN_TOUCH + mt ABS position, 480x800 direct
+ *   event2 gpio_keys:          volume/wake/next/play/previous
+ *
+ * SloppyOS is the only UI; the trail API below is what it turns into taps.
+ ****************************************************************************/
+#include "config.h"
+#include <linux/input.h>
+#include <stdint.h>
+#include <fcntl.h>
+#include <poll.h>
+#include <unistd.h>
+#include <stdio.h>
+#include <stdbool.h>
+#include <sys/ioctl.h>
+
+#include "button.h"
+#include "button-target.h"
+#include "touchscreen.h"
+#include "sysfs.h"
+#include "mv.h"
+
+#define NR_POLL_DESC 3
+#define TOUCH_TRAIL 64
+
+/* The M6's 32-bit kernel emits 16-byte evdev records; musl's time64
+ * struct input_event is larger, so read the kernel wire format directly. */
+struct m6_input_event {
+    int32_t sec, usec;
+    uint16_t type, code;
+    int32_t value;
+};
+_Static_assert(sizeof(struct m6_input_event) == 16, "M6 evdev ABI");
+
+static struct pollfd poll_fds[NR_POLL_DESC];
+static int button_bitmap;
+static bool touch_down;
+static bool touch_enabled = true;
+static int last_x, last_y;
+static struct input_absinfo abs_x, abs_y;
+
+static int trail_pos[TOUCH_TRAIL];
+static bool trail_down[TOUCH_TRAIL];
+static volatile unsigned trail_n;
+
+static int scale_abs(int raw, const struct input_absinfo *abs, int max)
+{
+    long span = (long)abs->maximum - abs->minimum;
+    long v = span > 0 ? ((long)raw - abs->minimum) * (max - 1) / span : raw;
+    if (v < 0) v = 0;
+    if (v > max - 1) v = max - 1;
+    return (int)v;
+}
+
+/* Same record format as button-devinput.c: an LCD pixel packed x<<16|y. */
+static void trail_push(bool down)
+{
+    unsigned i = trail_n % TOUCH_TRAIL;
+    trail_pos[i] = (last_x << 16) | last_y;
+    trail_down[i] = down;
+    trail_n++;
+}
+
+unsigned button_touch_trail_end(void)
+{
+    return trail_n;
+}
+
+int button_touch_trail(unsigned *at, int *pos)
+{
+    unsigned n = trail_n;
+    if (n - *at > TOUCH_TRAIL)
+        *at = n - TOUCH_TRAIL;
+    if (*at == n)
+        return -1;
+    unsigned i = (*at)++ % TOUCH_TRAIL;
+    *pos = trail_pos[i];
+    return trail_down[i];
+}
+
+static int phys_map(int code)
+{
+    switch (code)
+    {
+    case KEY_VOLUMEUP:      return BUTTON_UP;
+    case KEY_VOLUMEDOWN:    return BUTTON_DOWN;
+    case KEY_PLAYPAUSE:     return BUTTON_LEFT;
+    case KEY_NEXTSONG:      return BUTTON_RIGHT;
+    case KEY_PREVIOUSSONG:  return BUTTON_PREV;
+    case KEY_POWER:         return BUTTON_POWER;
+    case KEY_WAKEUP:        return BUTTON_POWER;
+    default:                return 0;
+    }
+}
+
+int button_map_with_id(int keycode, int id)
+{
+    (void)id;
+    return phys_map(keycode);
+}
+
+void touchscreen_enable_device(bool en)
+{
+    if (!en && touch_down)
+        trail_push(false);
+    touch_enabled = en;
+    if (!en)
+    {
+        touch_down = false;
+        button_bitmap &= ~BUTTON_TOUCHSCREEN;
+    }
+}
+
+void button_init_device(void)
+{
+    for (int i = 0; i < NR_POLL_DESC; i++)
+    {
+        char path[32];
+        snprintf(path, sizeof(path), "/dev/input/event%d", i);
+        poll_fds[i].fd = open(path, O_RDONLY | O_CLOEXEC | O_NONBLOCK);
+        poll_fds[i].events = POLLIN;
+        poll_fds[i].revents = 0;
+    }
+    /* An absent node keeps fd -1 and never reports. */
+    if (poll_fds[1].fd >= 0)
+    {
+        ioctl(poll_fds[1].fd, EVIOCGABS(ABS_MT_POSITION_X), &abs_x);
+        ioctl(poll_fds[1].fd, EVIOCGABS(ABS_MT_POSITION_Y), &abs_y);
+    }
+}
+
+void button_close_device(void)
+{
+    for (int i = 0; i < NR_POLL_DESC; i++)
+    {
+        if (poll_fds[i].fd >= 0)
+            close(poll_fds[i].fd);
+        poll_fds[i].fd = -1;
+    }
+    button_bitmap = 0;
+    touch_down = false;
+}
+
+#ifdef HAVE_BUTTON_DATA
+int button_read_device(int *data)
+{
+#else
+int button_read_device(void)
+{
+#endif
+    struct m6_input_event event;
+
+    while (poll(poll_fds, NR_POLL_DESC, 0) > 0)
+    {
+        for (int i = 0; i < NR_POLL_DESC; i++)
+        {
+            if (poll_fds[i].fd < 0)
+                continue;
+            if (poll_fds[i].revents & (POLLERR | POLLHUP | POLLNVAL))
+            {
+                close(poll_fds[i].fd);
+                poll_fds[i].fd = -1;
+                continue;
+            }
+            if (!(poll_fds[i].revents & POLLIN))
+                continue;
+            while (read(poll_fds[i].fd, &event, sizeof(event)) == (int)sizeof(event))
+            {
+                if (event.type == EV_KEY)
+                {
+                    if (event.code == BTN_TOUCH)
+                    {
+                        if (!touch_enabled)
+                            continue;
+                        bool down = event.value != 0;
+                        if (!down && touch_down)
+                            trail_push(false);
+                        if (down != touch_down)
+                        {
+                            touch_down = down;
+                            button_bitmap = down ? (button_bitmap | BUTTON_TOUCHSCREEN)
+                                                 : (button_bitmap & ~BUTTON_TOUCHSCREEN);
+                        }
+                        continue;
+                    }
+                    int map = phys_map(event.code);
+                    if (!map)
+                        continue;
+                    bool pressed = event.value != 0;
+                    if (pressed)
+                        button_bitmap |= map;
+                    else
+                        button_bitmap &= ~map;
+                }
+                else if (event.type == EV_ABS && i == 1 && touch_enabled)
+                {
+                    if (event.code == ABS_MT_POSITION_X)
+                        last_x = scale_abs(event.value, &abs_x, LCD_WIDTH);
+                    else if (event.code == ABS_MT_POSITION_Y)
+                        last_y = scale_abs(event.value, &abs_y, LCD_HEIGHT);
+                }
+                else if (event.type == EV_SYN && touch_enabled && touch_down &&
+                         event.code == SYN_REPORT)
+                {
+                    trail_push(true);       /* frame's position is complete */
+                }
+            }
+        }
+    }
+#ifdef HAVE_BUTTON_DATA
+    if (data) *data = (last_x << 16) | last_y;
+#endif
+    return button_bitmap;
+}
+
+bool headphones_inserted(void)
+{
+    int status = 0;
+    sysfs_get_int("/sys/class/switch/h2w/state", &status);
+    return status != 0;
+}

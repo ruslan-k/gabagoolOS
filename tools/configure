@@ -657,6 +657,21 @@ arm1176jzlinuxcc () {
  prefixtools "arm-rockbox-linux-gnueabi-"
 }
 
+armm6linuxcc () {
+ GCCOPTS=`echo $CCOPTS | sed -e s/-ffreestanding// -e s/-nostdlib//`
+ # arch is preset for M6, so the auto-detected GCC>=8 UAL flag is skipped.
+ GCCOPTS="$GCCOPTS -mcpu=cortex-a53 -mfloat-abi=hard -marm -mno-unaligned-access -masm-syntax-unified -D_GNU_SOURCE=1 -D_REENTRANT"
+ GCCOPTIMIZE=''
+ # No libasound: the musl loader on this firmware dies mapping it (SEGV_ACCERR)
+ # before main(). PCM goes straight to the device node instead.
+ LDOPTS="-lpthread -lm -ldl -lrt $LDOPTS"
+ GLOBAL_LDOPTS="$GLOBAL_LDOPTS -Wl,-z,defs -Wl,-z,noexecstack"
+ SHARED_LDFLAGS="-shared"
+ SHARED_CFLAGS=''
+ endian="little"
+ prefixtools "arm-buildroot-linux-musleabihf-"
+}
+
 ypr0cc () {
  arm1176jzlinuxcc
  app_type="ypr0"
@@ -4069,6 +4084,35 @@ fi
     t_cpu="hosted"
     t_manufacturer="xduoo"
     t_model="xduoo_x20"
+    sysfontbl="16-Terminus"
+    ;;
+
+   305|fiiom6linux)
+    application="yes"
+    app_type="fiio"
+    target_id=125
+    modelname="fiiom6linux"
+    target="FIIO_M6_LINUX"
+    memory=32
+    tool="cp "
+    boottool="cp "
+    bmp2rb_mono="$rootdir/tools/bmp2rb -f 0"
+    bmp2rb_native="$rootdir/tools/bmp2rb -f 4"
+    output="rockbox.m6"
+    bootoutput="bootloader.m6"
+    appextra="recorder:gui:hosted"
+    plugins="yes"
+    t_cpu="hosted"
+    t_manufacturer="fiio"
+    t_model="fiio_m6"
+    rbdir="/.gabagoolos-m6"
+    armm6linuxcc
+    # The arch probe above prints nothing useful for this cross toolchain, so
+    # state the value it would have printed (Cortex-A53 = ARMv8, A profile).
+    arch="arm"
+    ARCH=arm
+    arch_version="8"
+    arch_profile="application"
     sysfontbl="16-Terminus"
     ;;
 

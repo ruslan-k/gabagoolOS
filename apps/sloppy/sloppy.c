@@ -9342,8 +9342,13 @@ static int bl_extra(char *b, int n)
     int wifi = !global_settings.sloppy_wifi ? 0 : wf_resting ? 1 : wf_st.connected ? 3 : 2;
     int bt = !sl_bt_state.enabled ? 0 : !sl_bt_state.connected ? 1 : sl_bt_streaming() ? 3 : 2;
     long khz = devhud_read_long("/sys/devices/system/cpu/cpu0/cpufreq/scaling_cur_freq");
+#ifdef FIIO_M6_LINUX
+    int lcd_on = 1; /* no lcd_active() power-management hook on this target */
+#else
+    int lcd_on = lcd_active();
+#endif
     return snprintf(b, n, ",%lu,%ld,%ld,%d,%d,%d,%d,%ld\n", (unsigned long)loops, cpu_ms, wakes, wifi, bt,
-                    global_settings.brightness, lcd_active(), khz > 0 ? khz / 1000 : 0);
+                    global_settings.brightness, lcd_on, khz > 0 ? khz / 1000 : 0);
 }
 
 static void periodic(lv_timer_t *t)

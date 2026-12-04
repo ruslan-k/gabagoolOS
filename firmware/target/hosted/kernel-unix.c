@@ -181,10 +181,10 @@ void tick_start(unsigned int interval_in_ms)
     kernel_thread_known = true;
     timer_t timerid;
     struct itimerspec ts;
-    sigevent_t sigev;
+    struct sigevent sigev;
 
     /* initializing in the declaration causes some weird warnings */
-    memset(&sigev, 0, sizeof(sigevent_t));
+    memset(&sigev, 0, sizeof(struct sigevent));
     sigev.sigev_notify = SIGEV_THREAD,
     sigev.sigev_notify_function = timer_signal;
 
@@ -225,7 +225,7 @@ bool timer_register(int reg_prio, void (*unregister_callback)(void),
 {
     int ret = 0;
     struct itimerspec ts;
-    sigevent_t sigev;
+    struct sigevent sigev;
     long in_us = cycles_to_microseconds(cycles);
 
     if (reg_prio <= timer_prio || in_us <= 0)
@@ -239,7 +239,7 @@ bool timer_register(int reg_prio, void (*unregister_callback)(void),
             timer_delete(timer_tid);
     }
 
-    memset(&sigev, 0, sizeof(sigevent_t));
+    memset(&sigev, 0, sizeof(struct sigevent));
     sigev.sigev_notify = SIGEV_THREAD,
     sigev.sigev_notify_function = timer_cb;
     sigev.sigev_value.sival_ptr = timer_callback; /* store cb to check later */
