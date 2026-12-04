@@ -4105,6 +4105,9 @@ fi
     t_cpu="hosted"
     t_manufacturer="fiio"
     t_model="fiio_m6"
+    # Relative: handle_special_dirs() prefixes it with $HOME, which the
+    # launcher sets to the writable data root. An absolute path here would be
+    # concatenated as well and point at /data/mnt/sd_0/data/mnt/rb.
     rbdir="/.gabagoolos-m6"
     armm6linuxcc
     # The arch probe above prints nothing useful for this cross toolchain, so
