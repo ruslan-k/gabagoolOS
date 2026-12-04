@@ -14,10 +14,10 @@ void audiohw_preinit(void)
     pcm_alsa_set_playback_device("hw:0,0");
 }
 
-/* The three toggles the stock Android stack flips when it starts sounding.
- * Measured idle -> playing: XFS 32fs -> 64fs, both bypasses On -> Off,
- * DAC_AMP_POWER_TEST Off -> On. Without them this board stays silent. */
+/* Controls observed changing between stock Android idle and playback.
+ * Their individual contribution to headphone audibility is unverified. */
 static const struct m6_mixer_item stock_route[] = {
+    { "Master Playback Volume", "15" }, /* ES9018: 0 = loud, 255 = mute */
     { "AudioMixer CH1 XFS",    "64fs" },
     { "bypass IIR",            "Off" },
     { "Bypass FIR",            "Off" },

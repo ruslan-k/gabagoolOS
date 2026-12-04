@@ -5,7 +5,9 @@
  * counters before the pids pointer. */
 #include <errno.h>
 #include <fcntl.h>
+#include <stddef.h>
 #include <stdint.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/ioctl.h>
 #include <unistd.h>
@@ -43,9 +45,12 @@ struct m6_ctl_list {
 struct m6_ctl_value {
     struct m6_ctl_id id;
     uint32_t indirect;
-    union { int32_t integer[128]; uint8_t data[512]; } value;
+    union { int32_t integer[128]; int64_t integer64[64]; uint8_t data[512]; } value;
     uint8_t reserved[128];
 };
+_Static_assert(sizeof(struct m6_ctl_value) == 712 &&
+               offsetof(struct m6_ctl_value, value) == 72,
+               "M6 control value ARM EABI alignment");
 
 #define M6_CTL_LIST   _IOWR('U', 0x10, struct m6_ctl_list)
 #define M6_CTL_INFO   _IOWR('U', 0x11, struct m6_ctl_info)
@@ -72,13 +77,14 @@ static uint32_t find_numid(int fd, const char *name)
     return 0;
 }
 
-static int write_value(int fd, uint32_t numid, int32_t value)
+static int write_value(int fd, uint32_t numid, int32_t value, uint32_t count)
 {
     struct m6_ctl_value v;
 
     memset(&v, 0, sizeof v);
     v.id.numid = numid;
-    v.value.integer[0] = value;
+    for (uint32_t i = 0; i < count && i < 128; i++)
+        v.value.integer[i] = value;
     return ioctl(fd, M6_CTL_WRITE, &v);
 }
 
@@ -140,13 +146,27 @@ void m6_mixer_apply(const struct m6_mixer_item *items, unsigned int count)
         {
             if (!strcmp(items[i].value, "On") || !strcmp(items[i].value, "1"))
                 raw = info.type == M6_CTL_TYPE_INTEGER ? info.value.integer.max : 1;
-            else
+            else if (!strcmp(items[i].value, "Off") || !strcmp(items[i].value, "0"))
                 raw = 0;
+            else if (info.type == M6_CTL_TYPE_INTEGER)
+            {
+                char *end;
+                long n = strtol(items[i].value, &end, 10);
+                if (end == items[i].value || *end || n < info.value.integer.min ||
+                    n > info.value.integer.max)
+                {
+                    logf("M6 mixer: invalid value for '%s'", items[i].name);
+                    continue;
+                }
+                raw = (int32_t)n;
+            }
+            else
+                continue;
         }
         else
             continue;
 
-        if (write_value(fd, numid, raw) < 0)
+        if (write_value(fd, numid, raw, info.count) < 0)
             logf("M6 mixer: write '%s' failed: %d", items[i].name, errno);
     }
 
