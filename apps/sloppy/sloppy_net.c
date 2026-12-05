@@ -932,11 +932,16 @@ bool sl_net_wifi_connect_ex(const char *ssid, const char *psk, bool hidden)
         snprintf(old_id, sizeof old_id, "%d", saved);
         wpa_ok("remove_network", old_id, NULL, NULL);
     }
-    wpa_ok("enable_network", "all", NULL, NULL);
-    wpa_ok("set", "update_config", "1", NULL);
+    /* only the profile just chosen: "all" would switch on every saved network
+     * and let them race for the adapter */
+    wpa_ok("enable_network", id, NULL, NULL);
     /* A join that is not saved is gone at the next power-on, so say so rather
-     * than report a success the user will lose. */
-    if (!wpa_ok("save_config", NULL, NULL, NULL))
+     * than report a success the user will lose. Writing is opened for the save
+     * alone: the control socket is reachable by the player's group. */
+    wpa_ok("set", "update_config", "1", NULL);
+    bool kept = wpa_ok("save_config", NULL, NULL, NULL);
+    wpa_ok("set", "update_config", "0", NULL);
+    if (!kept)
     {
         sl_log("join: ssid=%s saved=0, the profile will not survive a restart", ssid);
         wifi_last_error = "Joined, but the profile could not be saved";
@@ -958,7 +963,9 @@ bool sl_net_wifi_forget(const char *ssid)
     snprintf(id, sizeof id, "%d", saved);
     if (!wpa_ok("remove_network", id, NULL, NULL)) return false;
     wpa_ok("set", "update_config", "1", NULL);
-    return wpa_ok("save_config", NULL, NULL, NULL);
+    bool kept = wpa_ok("save_config", NULL, NULL, NULL);
+    wpa_ok("set", "update_config", "0", NULL);
+    return kept;
 }
 
 /* The system clock moved by secs, and the hardware clock with it. For a
