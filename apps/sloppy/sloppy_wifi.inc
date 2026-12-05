@@ -288,6 +288,9 @@ static bool wf_fetch(const char *url, size_t cap, void (*done)(bool ok, const ch
 static bool wf_begin(int job)
 {
     if (wf_busy) return false;
+#ifndef FIIO_M6_LINUX
+    if (sl_net_wireless_unsupported()) return false;   /* an AIC8800 unit: no radio to ask */
+#endif
 #if defined(FIIO_M6_LINUX)
     uint64_t begin_at = sl_perf_now_us();
     if (job == WF_JOB_SCAN || job == WF_JOB_CONNECT)
