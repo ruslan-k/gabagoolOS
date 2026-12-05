@@ -8333,10 +8333,7 @@ static void m6_cmd_poll(void)
     else if (!strcmp(w, "bt-scan"))
     {
 #if defined(FIIO_M6_LINUX)
-        /* the request file is what wakes the root service; without it nothing scans */
-        bool asked = sl_bt_scan_start();
-        sl_log("bt-scan request: %s", asked ? "written" : "failed");
-        sl_bt_begin(SL_BT_JOB_SCAN_FINISH, asked ? "Scanning for devices…" : "Could not start the scan");
+        sl_bt_scan_cb(NULL); /* use the same request and countdown as the page button */
 #else
         sl_bt_scanning = true;
         sl_bt_begin(SL_BT_JOB_SCAN_FINISH, "Scanning for devices…");

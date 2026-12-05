@@ -47,7 +47,7 @@ static int sl_bt_devices(struct hiby_bt_device *d, int max)
      * so a fresh result is routinely older than any short TTL. */
     enum m6_bt_read_result r = m6_bt_read(M6_BT_SNAPSHOT_PATH, &p);
     sl_log("bt snapshot: reader=%d count=%u", (int)r, p.count);
-    if (r != M6_BT_OK) return 0;
+    if (r != M6_BT_OK) return -1; /* snapshot absent during inquiry is not an empty scan */
     int n = (int)p.count < max ? (int)p.count : max;
     for (int i = 0; i < n; i++) { memset(&d[i], 0, sizeof d[i]); strlcpy(d[i].mac, p.mac[i], sizeof d[i].mac); strlcpy(d[i].name, p.mac[i], sizeof d[i].name); }
     return n;
@@ -519,6 +519,12 @@ static void *sl_bt_worker(void *unused)
         sl_bt_status(&result.state);
     if (result.job != SL_BT_JOB_SCAN && result.job != SL_BT_JOB_SCAN_FINISH)
         result.count = sl_bt_devices(result.devices, HIBY_BT_MAX_DEVICES);
+#if defined(FIIO_M6_LINUX)
+    if (result.count < 0) {
+        result.count = sl_bt_count;
+        memcpy(result.devices, sl_bt_found, (size_t)sl_bt_count * sizeof sl_bt_found[0]);
+    }
+#endif
     if (result.job != SL_BT_JOB_SCAN && result.job != SL_BT_JOB_SCAN_FINISH &&
         result.state.connected)
         result.codec_count = sl_bt_codecs(result.state.mac, result.codecs, 8);
@@ -802,10 +808,9 @@ static void sl_bt_begin(int job, const char *message)
     if (job == SL_BT_JOB_SCAN_FINISH)
     {
         struct hiby_bt_device found[HIBY_BT_MAX_DEVICES];
-        /* Read the snapshot whatever asked for the finish: a command-channel scan
-         * never sets sl_bt_request, and an older n>0 guard kept its result hidden. */
+        /* A missing in-progress snapshot preserves the list; a valid empty one clears it. */
         int n = sl_bt_scan_finish(found, HIBY_BT_MAX_DEVICES);
-        if (n > 0) { memcpy(sl_bt_found, found, (size_t)n * sizeof *found); sl_bt_count = n; }
+        if (n >= 0) { memcpy(sl_bt_found, found, (size_t)n * sizeof *found); sl_bt_count = n; }
         sl_log("bt scan finish: %d device(s)", n);
         sl_bt_request = 0;
         sl_bt_job = SL_BT_JOB_NONE;
@@ -1492,7 +1497,11 @@ static void sl_bt_rebuild(void)
                                        looking ? "Reconnecting · tap to connect now" :
                                        failed ? sl_bt_err_short(sl_bt_err_code) :
                                        sl_bt_found[i].paired ? "Paired · tap to connect" :
+#if defined(FIIO_M6_LINUX)
+                                       "Last found · pairing unavailable", NULL, (void *)(intptr_t)i);
+#else
                                        "Nearby · tap to pair", sl_bt_device_cb, (void *)(intptr_t)i);
+#endif
         /* its own page: rename, disconnect, forget */
         if (sl_bt_found[i].paired) set_row_button(row, 3, LV_SYMBOL_SETTINGS, sl_bt_device_page_cb, (void *)(intptr_t)i);
     }
