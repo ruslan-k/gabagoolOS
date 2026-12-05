@@ -51,7 +51,9 @@
  * Actual evdev codes and polarity are mapped by button-m6.c. */
 #define CONFIG_KEYPAD HIBY_R1_PAD
 #define HAVE_VOLUME_IN_LIST
-#define CONFIG_BATTERY_MEASURE PERCENTAGE_MEASURE
+/* percent alone cannot tell a full cell from one at the shutoff point; the
+ * empty-battery guard needs a voltage, and the gauge itself can give it */
+#define CONFIG_BATTERY_MEASURE (PERCENTAGE_MEASURE|VOLTAGE_MEASURE)
 #define CONFIG_CHARGING CHARGING_MONITOR
 #define HAVE_POWEROFF_WHILE_CHARGING
 #define HAVE_SW_POWEROFF
