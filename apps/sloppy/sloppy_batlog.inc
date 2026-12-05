@@ -36,13 +36,14 @@ static uint32_t bl_writes;               /* lines written this session, for the 
 /* The card took a pass to itself: opening, appending and closing on the SD
  * held the main loop for 105 ms, once a minute, right where the drawing
  * happens. The line is composed here and a thread of its own does the I/O,
- * as the library and podcast jobs do. No lock between them: the line is
- * handed over by one atomic exchange, so the loop never waits on the writer. */
+ * as the library and podcast jobs do. One mailbox with three states, so a
+ * slot is never handed over while it is still being read: EMPTY, READY (the
+ * loop wants it written), or BUSY (the writer owns both slots). */
+enum { BL_EMPTY, BL_READY, BL_BUSY };
 static pthread_cond_t bl_cond = PTHREAD_COND_INITIALIZER;
 static pthread_mutex_t bl_lock = PTHREAD_MUTEX_INITIALIZER;
-static char bl_line[2][160];
-static volatile int bl_slot = -1;        /* the slot holding the line, -1 none */
-static int bl_next;                      /* the slot the next line goes into */
+static char bl_line[2][176];
+static int bl_state = BL_EMPTY;          /* under bl_lock, and read atomically by the loop */
 static bool bl_up;
 static pthread_t bl_thread;
 
@@ -53,14 +54,23 @@ static void bl_do_write(char *b, int n)
     if (fd < 0) return;
     off_t size = lseek(fd, 0, SEEK_END);
     if (size == 0) write(fd, BL_HEAD, sizeof BL_HEAD - 1);
-    bool full = size > BL_MAX_BYTES;
-    if (!full && write(fd, b, n) == n) bl_writes++;
+    if (size <= BL_MAX_BYTES && write(fd, b, n) == n) __atomic_add_fetch(&bl_writes, 1, __ATOMIC_RELAXED);
     close(fd);
-    if (full)
+    /* A rotation is one line in the new file; no recursion, a full card
+     * must not turn into a loop that never ends. */
+    if (size > BL_MAX_BYTES)
     {
         remove(BL_PREV);
-        rename(BL_FILE, BL_PREV);
-        bl_do_write(b, n);               /* this minute, in the new file */
+        if (rename(BL_FILE, BL_PREV) == 0)
+        {
+            fd = open(BL_FILE, O_WRONLY | O_APPEND | O_CREAT, 0666);
+            if (fd >= 0)
+            {
+                write(fd, BL_HEAD, sizeof BL_HEAD - 1);
+                if (write(fd, b, n) == n) __atomic_add_fetch(&bl_writes, 1, __ATOMIC_RELAXED);
+                close(fd);
+            }
+        }
     }
 }
 static void *bl_loop(void *arg)
@@ -69,31 +79,21 @@ static void *bl_loop(void *arg)
     pthread_mutex_lock(&bl_lock);
     for (;;)
     {
-        while (bl_slot < 0) pthread_cond_wait(&bl_cond, &bl_lock);
+        while (bl_state != BL_READY) pthread_cond_wait(&bl_cond, &bl_lock);
+        bl_state = BL_BUSY;              /* both slots are the writer's now */
         pthread_mutex_unlock(&bl_lock);
-        int s = __atomic_exchange_n(&bl_slot, -1, __ATOMIC_ACQ_REL);
-        bl_do_write(bl_line[s], (int)strlen(bl_line[s]));
+        bl_do_write(bl_line[0], (int)strlen(bl_line[0]));
+        if (bl_line[1][0]) bl_do_write(bl_line[1], (int)strlen(bl_line[1]));
         pthread_mutex_lock(&bl_lock);
+        bl_line[0][0] = bl_line[1][0] = 0;
+        bl_state = BL_EMPTY;
     }
     return NULL;
 }
-static void bl_write(void)
+/* the line is sent as it stands, so the sender never touches a slot the
+ * writer owns; a pending line is merged in rather than dropped */
+static void bl_send(void)
 {
-    if (log_held) return;                /* USB mode: the card is the computer's */
-    if (bl_slot >= 0) return;            /* the last line is still going out */
-    int level = battery_level();
-    if (level < 0) return;               /* not measured yet */
-#if CONFIG_CHARGING
-    bool charging = charger_inserted();
-#else
-    bool charging = false;
-#endif
-    int s = bl_next;
-    bl_next ^= 1;
-    char *b = bl_line[s];
-    int n = snprintf(b, 160, "%ld,%d,%d,%d,%d,%d", (long)time(NULL), level, battery_voltage(),
-                     charging, !wallpaper_screen_dark, is_playing());
-    n += bl_extra(b + n, 160 - n);
     if (!bl_up)
     {
         pthread_attr_t a;
@@ -101,12 +101,33 @@ static void bl_write(void)
         pthread_attr_setstacksize(&a, 96 * 1024);
         bl_up = pthread_create(&bl_thread, &a, bl_loop, NULL) == 0;
         pthread_attr_destroy(&a);
-        if (!bl_up) return;
+        if (!bl_up) { bl_line[0][0] = 0; return; }
     }
     pthread_mutex_lock(&bl_lock);
-    __atomic_store_n(&bl_slot, s, __ATOMIC_RELEASE);
+    if (bl_state == BL_READY && bl_line[0][0] == 0) memcpy(bl_line[0], bl_line[1], sizeof bl_line[0]);
+    else if (bl_state == BL_READY) bl_line[0][0] = 0;
+    bl_line[1][0] = 0;
+    bl_state = BL_READY;
     pthread_cond_signal(&bl_cond);
     pthread_mutex_unlock(&bl_lock);
+}
+static void bl_write(void)
+{
+    if (log_held) return;                /* USB mode: the card is the computer's */
+    int st = __atomic_load_n(&bl_state, __ATOMIC_ACQUIRE);
+    if (st == BL_BUSY) return;           /* the last line is still going out */
+    int level = battery_level();
+    if (level < 0) return;               /* not measured yet */
+#if CONFIG_CHARGING
+    bool charging = charger_inserted();
+#else
+    bool charging = false;
+#endif
+    char *b = bl_line[1];
+    int n = snprintf(b, sizeof bl_line[1], "%ld,%d,%d,%d,%d,%d", (long)time(NULL), level, battery_voltage(),
+                     charging, !wallpaper_screen_dark, is_playing());
+    n += bl_extra(b + n, (int)sizeof bl_line[1] - n);
+    bl_send();
 }
 static void bl_tick(void)
 {
