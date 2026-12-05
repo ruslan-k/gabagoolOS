@@ -17,6 +17,14 @@ void m6_mixer_apply(const struct m6_mixer_item *items, unsigned int count)
 {
     assert(count && !strcmp(items[0].name, "Master Playback Volume") &&
            !strcmp(items[0].value, "15"));
+    unsigned int ch1_count = 0;
+    for (unsigned int i = 0; i < count; i++)
+        if (!strcmp(items[i].name, "AudioMixer CH1 Mixer En"))
+        {
+            assert(!strcmp(items[i].value, "On"));
+            ch1_count++;
+        }
+    assert(ch1_count == 1);
 }
 
 int main(void)

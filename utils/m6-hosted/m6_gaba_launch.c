@@ -80,7 +80,8 @@ int main(int argc,char **argv) {
      * must be the real vfat mount: binding usr/data makes statfs() report
      * ext4 and system_init() refuses to start. */
     if(inject) {
-        const char *src[] = { "/mnt/media_rw/external_sd", "/storage/sdcard1",
+        const char *src[] = { "/run/m6-sd", /* native p43 Linux carrier */
+                              "/mnt/media_rw/external_sd", "/storage/sdcard1",
                               ROOT"/usr/data" };
         char p[512];
         int bound = 0;

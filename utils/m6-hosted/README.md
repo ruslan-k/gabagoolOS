@@ -1,5 +1,7 @@
 # FiiO M6 hosted GabagoolOS
 
+> Historical Android-hosted experiment; **not** the current native startup path. For the installed internal-Linux build and its recovery ZIP, use the [M6 installation/rollback guide](../m6-native/INSTALL.md). The older status notes below describe that experiment only.
+
 This is a Linux player under stock Android, **not** a replacement kernel. Android mounts the encrypted `/data` and SD card; Magisk runs `service.sh` from `/data/adb/service.d/90-gabagool.sh`. Do not flash boot/recovery slots.
 
 Build the static ARM launcher with the existing Buildroot compiler:

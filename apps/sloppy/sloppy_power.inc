@@ -478,6 +478,10 @@ static void sl_power_tick(void)
     /* reading lyrics along with a song: the screen stays on (a lock by
      * hand still darkens it) */
     if (sl_power.mode == SL_POWER_ACTIVE && (sl_reading_lyrics() || arc_playing())) sl_power.activity_at = sl_ms();   /* and a game being played */
+    /* music playing: the screen stays on, as GabagoolOS is the shell here and
+     * nothing else would wake it back up */
+    if (sl_power.mode == SL_POWER_ACTIVE && (audio_status() & AUDIO_STATUS_PLAY) && !(audio_status() & AUDIO_STATUS_PAUSE))
+        sl_power.activity_at = sl_ms();
     if (sl_power.mode == SL_POWER_ACTIVE && car_keeps_lit()) sl_power.activity_at = sl_ms();   /* car mode on the car's power */
     static bool forced;
     if (!sl_power.power_down) forced = false;   /* armed again for the next hold */

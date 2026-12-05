@@ -15,6 +15,8 @@
 [Questions](#you-got-questions) &nbsp;·&nbsp;
 [r/GabagoolOS](https://www.reddit.com/r/GabagoolOS/)
 
+> **FiiO M6 users:** this fork's [native Linux installation and rollback guide](utils/m6-native/INSTALL.md) is separate from the HiBy R1 download and installation instructions below. The M6 candidate requires a pre-provisioned internal Linux root; it is not a stock-device installer.
+
 The HiBy R1 is a lovely little music player. Tiny, colourful, sounds great.
 The software? Not so much. So we made new software for it.
 
