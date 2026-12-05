@@ -1,0 +1,7 @@
+# Native GabagoolOS one-shot: internal ext4 root, no Android framework.
+::sysinit:/bin/sh /etc/m6-early-boot.sh
+::respawn:/usr/sbin/m6-adbd
+::respawn:/usr/sbin/m6-dropbear
+::respawn:/bin/sh /etc/m6-hw-probe.sh
+::ctrlaltdel:/sbin/reboot
+::respawn:/etc/m6-gabagool.sh

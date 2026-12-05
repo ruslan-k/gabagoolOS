@@ -1,4 +1,4 @@
-/* M6 ALSA hardware route belongs to the boot script; keep volume digital.
+/* M6 ALSA route is initialized here; keep volume digital.
  * The verified hw:0,0 path accepts 16-bit stereo PCM on this device. */
 #include "config.h"
 #include "audiohw.h"
@@ -14,10 +14,11 @@ void audiohw_preinit(void)
     pcm_alsa_set_playback_device("hw:0,0");
 }
 
-/* Controls observed changing between stock Android idle and playback.
- * Their individual contribution to headphone audibility is unverified. */
+/* CH1 gate was isolated by an audible native A/B; remaining stock controls
+ * were observed across Android idle/playback but are not individually proven. */
 static const struct m6_mixer_item stock_route[] = {
     { "Master Playback Volume", "15" }, /* ES9018: 0 = loud, 255 = mute */
+    { "AudioMixer CH1 Mixer En", "On" }, /* Ear-confirmed native A/B: opens headphone path. */
     { "AudioMixer CH1 XFS",    "64fs" },
     { "bypass IIR",            "Off" },
     { "Bypass FIR",            "Off" },

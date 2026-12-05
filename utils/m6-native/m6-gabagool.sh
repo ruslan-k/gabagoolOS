@@ -1,0 +1,53 @@
+#!/bin/sh
+# The selector requires a fresh ready marker; no Android services are started.
+set -eu
+export PATH=/bin:/sbin:/usr/bin:/usr/sbin
+[ "$(cat /etc/m6-bootstrap-verified 2>/dev/null)" = M6_BOOTSTRAP_VERIFIED_V1 ] || exit 1
+BOOT=$(cat /proc/sys/kernel/random/boot_id)
+LOG="/.m6-gabagool-native-$BOOT-$$.log"
+READY=/.m6-gabagool-ready
+exec >>"$LOG" 2>&1
+rm -f "$READY" /run/m6-boot-accepted
+echo "GABA_NATIVE_BEGIN boot=$BOOT"
+
+i=0
+while [ "$i" -lt 30 ]; do
+    if [ -r /sys/class/block/mmcblk1/device/type ] &&
+       [ "$(cat /sys/class/block/mmcblk1/device/type)" = SD ] &&
+       [ "$(cat /sys/class/block/mmcblk1p1/dev 2>/dev/null)" = 179:33 ]; then break; fi
+    sleep 1; i=$((i + 1))
+done
+[ "$i" -lt 30 ] || { echo GABA_NATIVE_NO_SD; exit 1; }
+[ -b /dev/m6-sd-partition ] || mknod -m 600 /dev/m6-sd-partition b 179 33
+mkdir -p /run/m6-sd
+if ! grep -q ' /run/m6-sd vfat ' /proc/mounts; then
+    mount -t vfat -o rw,nosuid,nodev,noexec,utf8,uid=1023,gid=1023,fmask=0007,dmask=0007 /dev/m6-sd-partition /run/m6-sd
+fi
+[ -r /run/m6-sd/Music/Floor1.mp3 ] && [ -d /run/m6-sd/.gabagoolos-m6 ] || {
+    echo GABA_NATIVE_MEDIA_MISSING; exit 1;
+}
+echo GABA_NATIVE_SD_READY
+/usr/sbin/m6-gaba-launch --self-test || { echo GABA_NATIVE_SANDBOX_FAIL; exit 1; }
+echo GABA_NATIVE_SANDBOX_OK
+/usr/sbin/m6-gaba-launch --keep-card &
+pid=$!
+i=0
+while [ "$i" -lt 60 ]; do
+    if grep -q 'M6_PRESENT frames=1$' "$LOG" && kill -0 "$pid" 2>/dev/null; then
+        printf 'M6_GABAGOOL_READY_V1\n' > /run/m6-boot-accepted
+        printf '%s\n' "$BOOT" > "$READY.new"
+        chmod 0600 "$READY.new"
+        mv -f "$READY.new" "$READY"
+        sync
+        echo "GABA_NATIVE_FIRST_FRAME launcher=$pid"
+        if wait "$pid"; then rc=0; else rc=$?; fi
+        rm -f /run/m6-boot-accepted "$READY"
+        sync
+        echo "GABA_NATIVE_PLAYER_EXIT rc=$rc"
+        exit "$rc"
+    fi
+    kill -0 "$pid" 2>/dev/null || { echo GABA_NATIVE_LAUNCH_EXIT; exit 1; }
+    sleep 1; i=$((i + 1))
+done
+echo GABA_NATIVE_NO_FRAME
+exit 1

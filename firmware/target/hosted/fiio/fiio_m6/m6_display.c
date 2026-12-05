@@ -36,9 +36,16 @@ static int retire(struct surface *s) {
     char path[64], name[128];
     snprintf(path,sizeof path,"/proc/self/fd/%d",s->fence);
     ssize_t n=readlink(path,name,sizeof name-1);
-    if(n<0) return -1;
+    if(n<0) {
+        /* Fence already reaped by the driver: nothing left to wait for. */
+        close(s->fence);s->fence=-1;
+        return 0;
+    }
     name[n]=0;
-    if(!strstr(name,"sync_fence") && !strstr(name,"sync-file")) return -1;
+    if(!strstr(name,"sync_fence") && !strstr(name,"sync-file")) {
+        fprintf(stderr,"M6 retire unexpected fd=%d name=%s\n",s->fence,name);
+        errno=EINVAL;return -1;
+    }
     struct pollfd p={.fd=s->fence,.events=POLLIN};
     int r; do {r=poll(&p,1,2000);} while(r<0 && errno==EINTR);
     if(r<=0 || !(p.revents&POLLIN) || (p.revents&(POLLERR|POLLNVAL))) {
@@ -85,7 +92,7 @@ static int present(struct m6_display *d) {
     }
     r->x2=-1;
     struct m6_ion_fd sync={.handle=s->handle,.fd=s->fd};
-    if(ioctl(d->ion,M6_ION_IOC_SYNC,&sync)<0)return -1;
+    if(ioctl(d->ion,M6_ION_IOC_SYNC,&sync)<0){perror("M6 ION_SYNC");return -1;}
     struct m6_win_config_data config;memset(&config,0,sizeof config);
     config.fence=config.fd_odma=-1;
     struct m6_win_config *c=&config.config[0];
@@ -93,12 +100,19 @@ static int present(struct m6_display *d) {
     c->fence_fd=-1;c->plane_alpha=255;c->blending=M6_BLENDING_NONE;
     c->idma_type=1;c->format=M6_FMT_RGBA_8888;
     c->src=(struct m6_frame){0,0,W,H,W,H};c->dst=c->src;
-    if(ioctl(d->fb,M6_IOCTL_WIN_CONFIG,&config)<0)return -1;
+    if(d->active>=0 && d->s[d->active].fence>=0 &&
+       fcntl(d->s[d->active].fence,F_GETFD)<0) {
+        close(d->s[d->active].fence);d->s[d->active].fence=-1;
+    }
+    if(ioctl(d->fb,M6_IOCTL_WIN_CONFIG,&config)<0){perror("M6 WIN_CONFIG");return -1;}
     ++d->frames;
     if(config.fence<0){errno=EIO;return -1;}
-    s->fence=config.fence;
+    /* A fence that is already dead only means this frame is done; it must not
+       take the player down (seen every ~600 frames on the M6 driver). */
+    s->fence = fcntl(config.fence,F_GETFD)<0 ? -1 : config.fence;
+    if(s->fence<0) close(config.fence);
     if(d->active>=0) {
-        if(retire(&d->s[d->active])<0)return -1;
+        retire(&d->s[d->active]);   /* best effort: a dead fence is not fatal */
         ++d->retired;
     }
     d->active=index;
