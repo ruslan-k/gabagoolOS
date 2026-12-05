@@ -23,11 +23,20 @@
 
 #define ROOT "/data/local/br"
 #define PLAYER ROOT "/opt/gabagool/rockbox.m6"
+/* Keep only the two root-opened backlight nodes writable after cap drop. */
+#define M6_BRIGHTNESS_FD 70
+#define M6_POWER_FD 71
 static volatile sig_atomic_t child_pid;
 static void forward(int sig) { if(child_pid>0)kill(child_pid,sig); }
 static void fail(const char *s) { perror(s);_exit(1); }
 static void directory(const char *s) {if(mkdir(s,0755)<0 && errno!=EEXIST)fail(s);}
 static void join(char out[512],const char *s) {if(snprintf(out,512,ROOT"/%s",s)>=512)fail("path length");}
+static void keep_backlight_fd(const char *path, int target) {
+    char resolved[PATH_MAX];
+    if(!realpath(path,resolved) || strncmp(resolved,"/sys/",5))fail("backlight path");
+    int fd=open(resolved,O_WRONLY);if(fd<0)fail(path);
+    if(fd!=target){if(dup2(fd,target)<0)fail("backlight fd");close(fd);}
+}
 
 int main(int argc,char **argv) {
     int test=argc==2 && !strcmp(argv[1],"--self-test");
@@ -63,12 +72,9 @@ int main(int argc,char **argv) {
     }
     join(path,"proc");if(mount("proc",path,"proc",MS_RDONLY|MS_NOSUID|MS_NODEV|MS_NOEXEC,NULL)<0)fail("private proc");
     join(path,"sys");if(mount("/sys",path,NULL,MS_BIND,NULL)<0)fail("bind sys");
+    keep_backlight_fd("/sys/class/backlight/pwm_backlight/brightness",M6_BRIGHTNESS_FD);
+    keep_backlight_fd("/sys/class/backlight/pwm_backlight/bl_power",M6_POWER_FD);
     if(mount(NULL,path,NULL,MS_BIND|MS_REMOUNT|MS_RDONLY|MS_NOSUID|MS_NODEV|MS_NOEXEC,NULL)<0)fail("readonly sys");
-    /* Permit only the M6 backlight; the rest of sysfs stays read-only. */
-    char brightness[PATH_MAX];
-    if(!realpath("/sys/class/backlight/pwm_backlight/brightness",brightness) || strncmp(brightness,"/sys/",5))fail("backlight path");
-    join(path,brightness+1);
-    if(mount(brightness,path,NULL,MS_BIND,NULL)<0)fail("bind brightness");
     /* Test hook: the RAM image mounts the card under the old root, where the
      * chroot hides it; bind it to the path the player expects first. The card
      * must be the real vfat mount: binding usr/data makes statfs() report
@@ -118,9 +124,13 @@ int main(int argc,char **argv) {
         if(stat("/dev/mem",&st)==0 || stat("/dev/mmcblk0",&st)==0)fail("raw device exposed");
         if(statvfs("/sys",&fs)<0 || !(fs.f_flag&ST_RDONLY))fail("sys not readonly");
         if(statvfs("/proc",&fs)<0 || !(fs.f_flag&ST_RDONLY))fail("proc not readonly");
-        if(statvfs(brightness,&fs)<0 || (fs.f_flag&ST_RDONLY))fail("brightness not writable");
+        if(statvfs("/sys/class/backlight/pwm_backlight/brightness",&fs)<0 || !(fs.f_flag&ST_RDONLY))fail("brightness mount writable");
+        if(fcntl(M6_BRIGHTNESS_FD,F_GETFL)<0 ||
+           (fcntl(M6_BRIGHTNESS_FD,F_GETFL)&O_ACCMODE)!=O_WRONLY ||
+           fcntl(M6_POWER_FD,F_GETFL)<0 ||
+           (fcntl(M6_POWER_FD,F_GETFL)&O_ACCMODE)!=O_WRONLY)fail("backlight fds");
         if(statvfs("/sys/class/graphics/fb0/blank",&fs)<0 || !(fs.f_flag&ST_RDONLY))fail("blank sysfs writable");
-        puts("M6_SANDBOX_SELF_TEST_OK pid=1 ppid=0 caps=0 no_new_privs=1 sys=ro proc=ro raw_devices=absent brightness=file-rw");
+        puts("M6_SANDBOX_SELF_TEST_OK pid=1 ppid=0 caps=0 no_new_privs=1 sys=ro proc=ro raw_devices=absent backlight=fds");
         return 0;
     } else {
         /* The kernel-side musl via the ld-musl-armhf.so.1 symlink dies inside
