@@ -9427,9 +9427,12 @@ static int bl_extra(char *b, int n)
     int lcd_on = lcd_active();
 #endif
     long gauge = devhud_read_long("/sys/class/power_supply/battery/capacity");   /* the kernel's own percent */
-    long ua = devhud_read_long("/sys/class/power_supply/axp_battery/current_now");   /* the charger chip's, in uA */
-    return snprintf(b, n, ",%lu,%ld,%ld,%d,%d,%d,%d,%ld,%ld,%ld\n", (unsigned long)loops, cpu_ms, wakes, wifi, bt,
-                    global_settings.brightness, lcd_on, khz > 0 ? khz / 1000 : 0, gauge, ua / 1000);
+    /* the M6 has no axp_battery node: what carries a reading here is the
+     * battery's own averaged millivolts and microamps */
+    long ua = devhud_read_long("/sys/class/power_supply/battery/current_avg");
+    long mv = devhud_read_long("/sys/class/power_supply/battery/voltage_avg") / 1000;
+    return snprintf(b, n, ",%lu,%ld,%ld,%d,%d,%d,%d,%ld,%ld,%ld,%ld\n", (unsigned long)loops, cpu_ms, wakes, wifi, bt,
+                    global_settings.brightness, lcd_on, khz > 0 ? khz / 1000 : 0, gauge, ua / 1000, mv);
 }
 
 /* Auto power off should have had the player off by now and has not: say
