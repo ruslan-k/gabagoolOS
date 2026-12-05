@@ -42,36 +42,30 @@ static uint32_t bl_writes;               /* lines written this session, for the 
 enum { BL_EMPTY, BL_READY, BL_BUSY };
 static pthread_cond_t bl_cond = PTHREAD_COND_INITIALIZER;
 static pthread_mutex_t bl_lock = PTHREAD_MUTEX_INITIALIZER;
-static char bl_line[2][176];
-static int bl_state = BL_EMPTY;          /* under bl_lock, and read atomically by the loop */
+static char bl_line[176];                /* the writer's own, under bl_lock only */
+static int bl_state = BL_EMPTY;          /* under bl_lock, read atomically to skip the lock */
 static bool bl_up;
 static pthread_t bl_thread;
 
-static void bl_do_write(char *b, int n)
+static bool bl_write_line(const char *b, int n)
 {
     mkdir(ROCKBOX_DIR "/sloppy");
     int fd = open(BL_FILE, O_WRONLY | O_APPEND | O_CREAT, 0666);
-    if (fd < 0) return;
+    if (fd < 0) return false;
     off_t size = lseek(fd, 0, SEEK_END);
     if (size == 0) write(fd, BL_HEAD, sizeof BL_HEAD - 1);
-    if (size <= BL_MAX_BYTES && write(fd, b, n) == n) __atomic_add_fetch(&bl_writes, 1, __ATOMIC_RELAXED);
-    close(fd);
-    /* A rotation is one line in the new file; no recursion, a full card
-     * must not turn into a loop that never ends. */
     if (size > BL_MAX_BYTES)
     {
+        /* a rotation is one line in the new file; no recursion, so a full
+         * card cannot turn into a loop that never ends */
+        close(fd);
         remove(BL_PREV);
-        if (rename(BL_FILE, BL_PREV) == 0)
-        {
-            fd = open(BL_FILE, O_WRONLY | O_APPEND | O_CREAT, 0666);
-            if (fd >= 0)
-            {
-                write(fd, BL_HEAD, sizeof BL_HEAD - 1);
-                if (write(fd, b, n) == n) __atomic_add_fetch(&bl_writes, 1, __ATOMIC_RELAXED);
-                close(fd);
-            }
-        }
+        if (rename(BL_FILE, BL_PREV) != 0) return false;
+        return bl_write_line(b, n);
     }
+    bool ok = n > 0 && write(fd, b, n) == n;
+    close(fd);
+    return ok;
 }
 static void *bl_loop(void *arg)
 {
@@ -80,19 +74,17 @@ static void *bl_loop(void *arg)
     for (;;)
     {
         while (bl_state != BL_READY) pthread_cond_wait(&bl_cond, &bl_lock);
-        bl_state = BL_BUSY;              /* both slots are the writer's now */
-        pthread_mutex_unlock(&bl_lock);
-        bl_do_write(bl_line[0], (int)strlen(bl_line[0]));
-        if (bl_line[1][0]) bl_do_write(bl_line[1], (int)strlen(bl_line[1]));
+        bl_state = BL_BUSY;
+        pthread_mutex_unlock(&bl_lock);  /* the writer owns bl_line: no I/O under the lock */
+        if (bl_write_line(bl_line, (int)strlen(bl_line))) __atomic_add_fetch(&bl_writes, 1, __ATOMIC_RELAXED);
         pthread_mutex_lock(&bl_lock);
-        bl_line[0][0] = bl_line[1][0] = 0;
         bl_state = BL_EMPTY;
     }
     return NULL;
 }
 /* the line is sent as it stands, so the sender never touches a slot the
  * writer owns; a pending line is merged in rather than dropped */
-static void bl_send(void)
+static void bl_send(char *line)
 {
     if (!bl_up)
     {
@@ -101,12 +93,12 @@ static void bl_send(void)
         pthread_attr_setstacksize(&a, 96 * 1024);
         bl_up = pthread_create(&bl_thread, &a, bl_loop, NULL) == 0;
         pthread_attr_destroy(&a);
-        if (!bl_up) { bl_line[0][0] = 0; return; }
+        if (!bl_up) return;
     }
+    /* the line is composed outside the mailbox, so a half-written line is
+     * never handed over; a line already waiting is replaced, not queued up */
     pthread_mutex_lock(&bl_lock);
-    if (bl_state == BL_READY && bl_line[0][0] == 0) memcpy(bl_line[0], bl_line[1], sizeof bl_line[0]);
-    else if (bl_state == BL_READY) bl_line[0][0] = 0;
-    bl_line[1][0] = 0;
+    memcpy(bl_line, line, sizeof bl_line);
     bl_state = BL_READY;
     pthread_cond_signal(&bl_cond);
     pthread_mutex_unlock(&bl_lock);
@@ -114,8 +106,7 @@ static void bl_send(void)
 static void bl_write(void)
 {
     if (log_held) return;                /* USB mode: the card is the computer's */
-    int st = __atomic_load_n(&bl_state, __ATOMIC_ACQUIRE);
-    if (st == BL_BUSY) return;           /* the last line is still going out */
+    if (__atomic_load_n(&bl_state, __ATOMIC_ACQUIRE) == BL_BUSY) return;   /* the last line is still going out */
     int level = battery_level();
     if (level < 0) return;               /* not measured yet */
 #if CONFIG_CHARGING
@@ -123,11 +114,11 @@ static void bl_write(void)
 #else
     bool charging = false;
 #endif
-    char *b = bl_line[1];
-    int n = snprintf(b, sizeof bl_line[1], "%ld,%d,%d,%d,%d,%d", (long)time(NULL), level, battery_voltage(),
+    char line[176];
+    int n = snprintf(line, sizeof line, "%ld,%d,%d,%d,%d,%d", (long)time(NULL), level, battery_voltage(),
                      charging, !wallpaper_screen_dark, is_playing());
-    n += bl_extra(b + n, (int)sizeof bl_line[1] - n);
-    bl_send();
+    n += bl_extra(line + n, (int)sizeof line - n);
+    bl_send(line);
 }
 static void bl_tick(void)
 {
