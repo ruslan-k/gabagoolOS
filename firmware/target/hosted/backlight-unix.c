@@ -63,6 +63,23 @@ static const char * const sysfs_bl_power =
     "/sys/class/backlight/pwm-backlight.0/bl_power";
 #endif
 
+#ifdef BACKLIGHT_FIIO_M6
+static bool backlight_set_int(const char *path, int value)
+{
+    int fd = strcmp(path, sysfs_bl_power) == 0 ? 71 : 70;
+    char buf[16];
+    int len = snprintf(buf, sizeof buf, "%d", value);
+    if (len < 0 || len >= (int)sizeof buf || lseek(fd, 0, SEEK_SET) < 0 ||
+        write(fd, buf, len) != len) {
+        perror("M6 backlight fd");
+        return false;
+    }
+    return true;
+}
+#else
+#define backlight_set_int sysfs_set_int
+#endif
+
 bool backlight_hw_init(void)
 {
     backlight_hw_on();
@@ -98,10 +115,10 @@ void backlight_hw_on(void)
         lcd_enable(true);
 #endif
         last_bl = BACKLIGHT_POWER_ON;
-        sysfs_set_int(sysfs_bl_power, last_bl);
+        backlight_set_int(sysfs_bl_power, last_bl);
 #ifdef BL_DARK_FIRST
         if (bl_raw > 0)
-            sysfs_set_int(sysfs_bl_brightness, bl_raw);
+            backlight_set_int(sysfs_bl_brightness, bl_raw);
 #endif
     }
 }
@@ -115,10 +132,10 @@ void backlight_hw_off(void)
 #endif
     if (last_bl != off) {
 #ifdef BL_DARK_FIRST
-        sysfs_set_int(sysfs_bl_brightness, 0);
+        backlight_set_int(sysfs_bl_brightness, 0);
 #endif
         last_bl = off;
-        sysfs_set_int(sysfs_bl_power, last_bl);
+        backlight_set_int(sysfs_bl_power, last_bl);
 #ifdef HAVE_LCD_ENABLE
         lcd_enable(false);
 #endif
@@ -165,7 +182,7 @@ void backlight_hw_brightness_fine(int permille)
     if (last_bl != BACKLIGHT_POWER_ON && last_bl != -1)
         return;                          /* dark: set on unblank */
 #endif
-    sysfs_set_int(sysfs_bl_brightness, raw);
+    backlight_set_int(sysfs_bl_brightness, raw);
 }
 #endif
 
@@ -180,7 +197,7 @@ void backlight_hw_brightness(int brightness)
 #ifdef HAVE_BACKLIGHT_FINE_BRIGHTNESS
     backlight_hw_brightness_fine(brightness * 1000 / MAX_BRIGHTNESS_SETTING);
 #else
-    sysfs_set_int(sysfs_bl_brightness, brightness);
+    backlight_set_int(sysfs_bl_brightness, brightness);
 #endif
 }
 
@@ -194,7 +211,7 @@ void lcd_sleep(void)
 {
     if (last_bl != BACKLIGHT_POWER_OFF) {
         last_bl = BACKLIGHT_POWER_OFF;
-        sysfs_set_int(sysfs_bl_power, last_bl);
+        backlight_set_int(sysfs_bl_power, last_bl);
 #ifdef HAVE_LCD_ENABLE
         lcd_enable(false);
 #endif
