@@ -345,6 +345,7 @@ void sl_net_wireless_probe(char *out, size_t n)
              drivers[0] ? drivers : "none loaded");
 }
 
+static bool sl_net_wifi_save(void);   /* defined below, once, for join and forget */
 /* ---------------------------------------------------------------- Wi-Fi */
 static const char *wifi_last_error;
 const char *sl_net_wifi_last_error(void)
@@ -936,11 +937,8 @@ bool sl_net_wifi_connect_ex(const char *ssid, const char *psk, bool hidden)
      * and let them race for the adapter */
     wpa_ok("enable_network", id, NULL, NULL);
     /* A join that is not saved is gone at the next power-on, so say so rather
-     * than report a success the user will lose. Writing is opened for the save
-     * alone: the control socket is reachable by the player's group. */
-    wpa_ok("set", "update_config", "1", NULL);
-    bool kept = wpa_ok("save_config", NULL, NULL, NULL);
-    wpa_ok("set", "update_config", "0", NULL);
+     * than report a success the user will lose. */
+    bool kept = sl_net_wifi_save();
     if (!kept)
     {
         sl_log("join: ssid=%s saved=0, the profile will not survive a restart", ssid);
@@ -951,8 +949,24 @@ bool sl_net_wifi_connect_ex(const char *ssid, const char *psk, bool hidden)
     return true;
 failed:
     if (added) wpa_ok("remove_network", id, NULL, NULL);
-    wpa_ok("enable_network", "all", NULL, NULL);
+    wpa_ok("enable_network", id, NULL, NULL);
     return false;
+}
+
+/* Writing is opened for the save alone and closed whatever happened: the
+ * control socket is reachable by the player's group, and a config left
+ * writable lets anything in that group rewrite it. */
+static bool sl_net_wifi_save(void)
+{
+    if (!wpa_ok("set", "update_config", "1", NULL))
+    {
+        sl_log("wifi: writing could not be opened, the profile stays unsaved");
+        return false;
+    }
+    bool kept = wpa_ok("save_config", NULL, NULL, NULL);
+    if (!wpa_ok("set", "update_config", "0", NULL))
+        sl_log("wifi: writing could not be closed, the config stays open");
+    return kept;
 }
 
 bool sl_net_wifi_forget(const char *ssid)
@@ -962,10 +976,7 @@ bool sl_net_wifi_forget(const char *ssid)
     if (saved < 0) return false;
     snprintf(id, sizeof id, "%d", saved);
     if (!wpa_ok("remove_network", id, NULL, NULL)) return false;
-    wpa_ok("set", "update_config", "1", NULL);
-    bool kept = wpa_ok("save_config", NULL, NULL, NULL);
-    wpa_ok("set", "update_config", "0", NULL);
-    return kept;
+    return sl_net_wifi_save();
 }
 
 /* The system clock moved by secs, and the hardware clock with it. For a
