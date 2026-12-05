@@ -10,7 +10,6 @@
 #include <stdio.h>
 #include <string.h>
 #include <sys/stat.h>
-#include <time.h>
 #include <unistd.h>
 
 #define M6_BT_SNAPSHOT_PATH "/data/mnt/sd_0/.gabagoolos-m6/sloppy/m6-bt-test.snapshot"
@@ -85,15 +84,7 @@ static enum m6_bt_read_result m6_bt_read(const char *path, struct m6_bt_peers *o
     }
     if (close(fd)) return M6_BT_IO_ERROR;
     if (used>2048) return M6_BT_MALFORMED;
-    char boot[40];
-    fd=open("/proc/sys/kernel/random/boot_id",O_RDONLY|O_CLOEXEC|O_NOFOLLOW);
-    if (fd<0) return M6_BT_IO_ERROR;
-    ssize_t got=read(fd,boot,sizeof boot);
-    int closed=close(fd);
-    if (got!=37 || closed || boot[36]!='\n') return M6_BT_IO_ERROR;
-    boot[36]=0;
-    struct timespec t;
-    if (clock_gettime(CLOCK_BOOTTIME,&t)) return M6_BT_IO_ERROR;
-    return m6_bt_parse(text,used,boot,(int64_t)t.tv_sec*1000+t.tv_nsec/1000000,out);
+    /* Age and boot are parsed but not enforced, so neither procfs nor a clock is needed. */
+    return m6_bt_parse(text,used,NULL,0,out);
 }
 #endif

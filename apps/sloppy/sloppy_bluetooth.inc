@@ -40,22 +40,14 @@ static struct hiby_bt_aap sl_bt_demo_aap = { .left = -1, .right = -1, .box = -1 
 static const struct hiby_bt_device sl_bt_demo_devices[] = { { "", "", false } };
 #define SL_BT_M6_DEMO_NAMES 1
 static void sl_bt_status(struct hiby_bt_status *s) { memset(s, 0, sizeof *s); s->enabled = true; }
-/* Reads /proc/sys/kernel/random/boot_id the way the reader does, for the log. */
-static int m6_bt_boot_ok(void)
-{
-    int fd = open("/proc/sys/kernel/random/boot_id", O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
-    if (fd < 0) return -100 - errno;
-    char b[40];
-    ssize_t got = read(fd, b, sizeof b);
-    close(fd);
-    return got == 37 ? 1 : got < 0 ? -200 - errno : -(int)got;
-}
 static int sl_bt_devices(struct hiby_bt_device *d, int max)
 {
     struct m6_bt_peers p;
     /* The stamp is the inquiry's start, and the service sleeps 30 s between scans,
      * so a fresh result is routinely older than any short TTL. */
-    if (m6_bt_read(M6_BT_SNAPSHOT_PATH, &p) != M6_BT_OK) return 0;
+    enum m6_bt_read_result r = m6_bt_read(M6_BT_SNAPSHOT_PATH, &p);
+    sl_log("bt snapshot: reader=%d count=%u", (int)r, p.count);
+    if (r != M6_BT_OK) return 0;
     int n = (int)p.count < max ? (int)p.count : max;
     for (int i = 0; i < n; i++) { memset(&d[i], 0, sizeof d[i]); strlcpy(d[i].mac, p.mac[i], sizeof d[i].mac); strlcpy(d[i].name, p.mac[i], sizeof d[i].name); }
     return n;
@@ -814,10 +806,7 @@ static void sl_bt_begin(int job, const char *message)
          * never sets sl_bt_request, and an older n>0 guard kept its result hidden. */
         int n = sl_bt_scan_finish(found, HIBY_BT_MAX_DEVICES);
         if (n > 0) { memcpy(sl_bt_found, found, (size_t)n * sizeof *found); sl_bt_count = n; }
-        struct m6_bt_peers dbg;
-        enum m6_bt_read_result rr = m6_bt_read(M6_BT_SNAPSHOT_PATH, &dbg);
-        sl_log("bt scan finish: %d device(s), reader=%d count=%u boot=%d head=%c%c%c%c%c%c",
-               n, (int)rr, dbg.count, (int)m6_bt_boot_ok(), rr == M6_BT_MALFORMED ? 'M' : ' ', ' ', ' ', ' ', ' ', ' ');
+        sl_log("bt scan finish: %d device(s)", n);
         sl_bt_request = 0;
         sl_bt_job = SL_BT_JOB_NONE;
         sl_bt_scanning = sl_bt_busy = false;

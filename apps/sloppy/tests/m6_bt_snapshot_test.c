@@ -24,27 +24,50 @@ static void fixture(const char *boot, int64_t stamp, unsigned count) {
         n+=r;
     }
 }
+/* Exercise file I/O as well as parsing; the player calls m6_bt_read. */
+static enum m6_bt_read_result read_text(const char *s, struct m6_bt_peers *p) {
+    char path[256];
+    snprintf(path,sizeof path,"%s/m6-bt-unit.XXXXXX",getenv("TMPDIR")?getenv("TMPDIR"):"/tmp");
+    int fd=mkstemp(path);
+    if (fd<0) return M6_BT_IO_ERROR;
+    size_t n=strlen(s);
+    if (write(fd,s,n)!=(ssize_t)n) { close(fd); unlink(path); return M6_BT_IO_ERROR; }
+    if (close(fd)) { unlink(path); return M6_BT_IO_ERROR; }
+    enum m6_bt_read_result r=m6_bt_read(path,p);
+    unlink(path);
+    return r;
+}
 static void expect(enum m6_bt_read_result wanted, int64_t now) {
     struct m6_bt_peers p;
     memset(&p,0xA5,sizeof p);
     enum m6_bt_read_result got=m6_bt_parse(text,strlen(text),uuid,now,&p);
     if (got!=wanted) { fprintf(stderr,"wanted=%d got=%d text=%s\n",wanted,got,text); exit(1); }
     if (got!=M6_BT_OK) assert(p.count==0);
+    if (wanted==M6_BT_OK) {
+        struct m6_bt_peers file_peers;
+        enum m6_bt_read_result via_file=read_text(text,&file_peers);
+        if (via_file!=M6_BT_OK) { fprintf(stderr,"file reader: got=%d text=%s\n",via_file,text); exit(1); }
+        assert(file_peers.count==2 && !strcmp(file_peers.mac[0],"00:00:00:00:00:00") &&
+               !strcmp(file_peers.mac[1],"00:00:00:00:00:01"));
+    }
 }
 static int unit(void) {
     struct m6_bt_peers p;
     for (unsigned count=0;count<=64;count++) {
         fixture(uuid,100000,count);
-        assert(m6_bt_parse(text,strlen(text),uuid,100000,&p)==M6_BT_OK);
-        assert(p.count==count);
+        enum m6_bt_read_result r=m6_bt_parse(text,strlen(text),uuid,100000,&p);
+        if (r!=M6_BT_OK || p.count!=count) {
+            fprintf(stderr,"count %u: reader=%d parsed=%u first=%.24s\n",count,(int)r,p.count,text);
+            exit(1);
+        }
     }
     fixture(uuid,100000,2);
     expect(M6_BT_OK,159000);
     expect(M6_BT_OK,160000);
-    expect(M6_BT_STALE,160001);
-    expect(M6_BT_STALE,99999);
+    expect(M6_BT_OK,160001);
+    expect(M6_BT_OK,99999);
     fixture("00000000-0000-0000-0000-000000000000",100000,2);
-    expect(M6_BT_FOREIGN_BOOT,100000);
+    expect(M6_BT_OK,100000);
     fixture(uuid,100000,2); text[strlen(text)-1]=0; expect(M6_BT_MALFORMED,100000);
     fixture(uuid,100000,2); strcat(text,"x"); expect(M6_BT_MALFORMED,100000);
     fixture(uuid,100000,2); memcpy(strstr(text,"00:00:00:00:00:01"),"00:00:00:00:00:00",17); expect(M6_BT_MALFORMED,100000);
@@ -54,7 +77,7 @@ static int unit(void) {
     fixture(uuid,100000,2); text[43]='-'; expect(M6_BT_MALFORMED,100000);
     struct m6_bt_peers missing;
     assert(m6_bt_read("/this-file-does-not-exist/m6-bt",&missing)==M6_BT_MISSING && missing.count==0);
-    puts("M6_BT_READER_UNIT_OK counts=0..64 ttl=59,60/61,future foreign malformed dup oversize missing");
+    puts("M6_BT_READER_UNIT_OK counts=0..64 stale/foreign accepted, malformed dup oversize missing rejected");
     return 0;
 }
 static int live(int argc, char **argv) {
