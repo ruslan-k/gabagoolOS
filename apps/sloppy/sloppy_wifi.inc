@@ -29,7 +29,7 @@ static void (*wf_get_done)(bool ok, const char *text, int len);
 /* a join asked for while another job runs; it starts when that one ends */
 static char wf_join_ssid[33], wf_join_psk[64];
 static bool wf_join_pending, wf_join_has_psk, wf_join_hidden;
-#if defined(HIBY_LINUX) && !defined(SIMULATOR)
+#if (defined(HIBY_LINUX) || defined(FIIO_M6_LINUX)) && !defined(SIMULATOR)
 static pthread_mutex_t wf_lock = PTHREAD_MUTEX_INITIALIZER;
 #define WF_LOCK() pthread_mutex_lock(&wf_lock)
 #define WF_UNLOCK() pthread_mutex_unlock(&wf_lock)
@@ -62,6 +62,9 @@ static void rx_poll(void);
 static void *wf_worker(void *unused)
 {
     (void)unused;
+#if defined(FIIO_M6_LINUX)
+    uint64_t work_at = sl_perf_now_us();
+#endif
     struct wf_result r;
     memset(&r, 0, sizeof r);
     r.job = wf_job;
@@ -108,6 +111,11 @@ static void *wf_worker(void *unused)
     wf_res = r;
     wf_done = true;
     WF_UNLOCK();
+#if defined(FIIO_M6_LINUX)
+    if (r.job == WF_JOB_SCAN || r.job == WF_JOB_CONNECT)
+        sl_log("wf worker job=%d thread=%lu dt=%lu ms ok=%d", r.job, (unsigned long)pthread_self(),
+               (unsigned long)((sl_perf_now_us() - work_at) / 1000), r.ok);
+#endif
     return NULL;
 }
 
@@ -133,7 +141,7 @@ static void wf_job_cb(lv_timer_t *timer)
     /* One line per finished job: the page is the only witness of a scan, and
      * a log line separates "never ran" from "ran and found nothing". */
     sl_log("wifi job %d ok=%d count=%d error=%s", r.job, r.ok, r.count,
-           sl_net_wifi_last_error() ? sl_net_wifi_last_error() : "-");
+           r.error[0] ? r.error : "-");
 #endif
     wf_busy = false;
     wf_job = WF_JOB_NONE;
@@ -280,18 +288,28 @@ static bool wf_fetch(const char *url, size_t cap, void (*done)(bool ok, const ch
 static bool wf_begin(int job)
 {
     if (wf_busy) return false;
+#if defined(FIIO_M6_LINUX)
+    uint64_t begin_at = sl_perf_now_us();
+    if (job == WF_JOB_SCAN || job == WF_JOB_CONNECT)
+        sl_log("wf begin job=%d thread=%lu", job, (unsigned long)pthread_self());
+#endif
     wf_busy = true;
     wf_job = job;
-#if defined(HIBY_LINUX) && !defined(SIMULATOR)
+#if (defined(HIBY_LINUX) || defined(FIIO_M6_LINUX)) && !defined(SIMULATOR)
     pthread_t t;
     if (pthread_create(&t, NULL, wf_worker, NULL)) { wf_busy = false; wf_job = WF_JOB_NONE; return false; }
     pthread_detach(t);
 #else
-    wf_worker(NULL);                      /* the pretend radio answers at once */
+    wf_worker(NULL);                      /* simulator's pretend radio answers at once */
 #endif
     if (!wf_job_timer) wf_job_timer = lv_timer_create(wf_job_cb, 100, NULL);
     lv_timer_reset(wf_job_timer);
     lv_timer_resume(wf_job_timer);
+#if defined(FIIO_M6_LINUX)
+    if (job == WF_JOB_SCAN || job == WF_JOB_CONNECT)
+        sl_log("wf begin done job=%d thread=%lu dt=%lu ms", job, (unsigned long)pthread_self(),
+               (unsigned long)((sl_perf_now_us() - begin_at) / 1000));
+#endif
     return true;
 }
 

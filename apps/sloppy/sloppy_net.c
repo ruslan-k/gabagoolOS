@@ -724,7 +724,7 @@ bool sl_net_wifi_radio_missing(void)
  * into state when it is not NULL; empty when the supplicant is not up. */
 static void wifi_status(struct sl_wifi_status *s, char *state, size_t n)
 {
-    static char out[2048];
+    char out[2048];
     memset(s, 0, sizeof *s);
     if (state) state[0] = '\0';
     if (access("/sys/class/net/wlan0", F_OK)) return;
@@ -777,9 +777,11 @@ int sl_net_wifi_scan(struct sl_wifi_ap *aps, int max)
     net_start_error[0] = '\0';
     /* FAIL-BUSY: the supplicant is already scanning (it does right after
      * it starts) or joining; its results are as good as ours */
-    if (wpa(out, sizeof out, "scan", NULL, NULL, NULL) ||
+    int rc = wpa(out, sizeof out, "scan", NULL, NULL, NULL);
+    if (rc < 0 ||
         (strncmp(out, "OK", 2) && strncmp(out, "FAIL-BUSY", 9))) {
-        wifi_last_error = "wpa_cli scan failed";
+        /* Fixed labels only: a scan must never log credentials or raw supplicant text. */
+        wifi_last_error = rc < 0 ? "SCAN transport failure" : "wpa_cli scan failed";
         return -1;
     }
     for (int tries = 0; ; tries++)
