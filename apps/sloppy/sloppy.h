@@ -1,4 +1,4 @@
-/* GabagoolOS - touch-first interface for the HiBy R1, built on Rockbox. GPLv2+. */
+/* GabagoolOS - touch-first interface for the FiiO M6, built on Rockbox. GPLv2+. */
 #ifndef SLOPPY_H
 #define SLOPPY_H
 #include <stdbool.h>

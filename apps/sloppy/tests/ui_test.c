@@ -11507,7 +11507,7 @@ int main(void) {
         {int nt=sl_lib.n_tracks,na=sl_lib.n_albums;sl_lib.n_tracks=12345;sl_lib.n_albums=1234;page_pop();frame(500);system_page();frame(500);for(lv_obj_t *o=find_label(pages[npages-1],"GabagoolOS");o;o=lv_obj_get_parent(o))lv_obj_scroll_to_y(o,0,LV_ANIM_OFF);frame(100);shot("settings-hero-big.ppm");sl_lib.n_tracks=nt;sl_lib.n_albums=na;page_pop();frame(500);system_page();frame(500);}
         lv_obj_scroll_to_y(lv_obj_get_child(pages[npages-1],1),4000,LV_ANIM_OFF);frame(300);shot("settings-root-end.ppm");
         assert(!strcmp(sl_update_footer(),"GABAGOOLOS \xc2\xb7 CAPICOLA UPDATE"));
-        assert(find_label(pages[npages-1],"HiBy R1 \xc2\xb7 Capicola"));
+        assert(find_label(pages[npages-1],"FiiO M6 \xc2\xb7 Capicola"));
         assert(find_label(pages[npages-1],sl_update_footer()));page_pop();frame(500);
 
         /* shortcuts: up to 8 of 12, the control centre follows */
@@ -12812,7 +12812,7 @@ int main(void) {
                strstr(lbf_body,"\"tracknumber\":3") && strstr(lbf_body,"\"duration_ms\":200000"));
         {   FILE *lf=fopen(SIM_ROOT "/.scrobbler.log","r");static char lb[4096];size_t ln=lf?fread(lb,1,sizeof lb-1,lf):0;
             if(lf)fclose(lf);lb[ln]=0;
-            assert(!strncmp(lb,"#AUDIOSCROBBLER/1.1\n#TZ/UTC\n#CLIENT/GabagoolOS HiBy R1\n",54));
+            assert(!strncmp(lb,"#AUDIOSCROBBLER/1.1\n#TZ/UTC\n#CLIENT/GabagoolOS FiiO M6\n",52));
             assert(strstr(lb,"\nMira Sol\tNight Bus\tBlue Hours\t3\t200\tL\t17") && !strstr(lb,"Short Skip")); }
         /* offline: it waits on the card */
         wf_st.connected=false;sl_net_scrobble_online(false);

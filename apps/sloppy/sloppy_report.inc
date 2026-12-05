@@ -391,7 +391,7 @@ static bool sl_report_write(char *path, size_t n)
              "GabagoolOS bug report\n"
              "Version: %s (%s)\n"
              "Build: %s\n"
-             "Player: HiBy R1, chip %s, wireless %s\n"
+             "Player: FiiO M6, chip %s, wireless %s\n"
              "Made: %04d-%02d-%02d %02d:%02d, up %lu min\n"
              "Memory: %ld KiB free, the player %lu KiB (peak %lu), %ld KiB kept for the music\n"
              "Audio: %s, %u Hz, %u underruns since start\n"

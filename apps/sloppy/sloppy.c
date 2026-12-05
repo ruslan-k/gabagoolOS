@@ -1,5 +1,5 @@
 /***************************************************************************
- * GabagoolOS - touch-first interface for the HiBy R1, built on Rockbox.
+ * GabagoolOS - touch-first interface for the FiiO M6, built on Rockbox.
  *
  * Rockbox keeps doing what it is good at (decoding, gapless playback,
  * the tag database, Bluetooth, power). Everything the user sees and touches
@@ -5540,8 +5540,8 @@ static void sl_wireless_gone(lv_obj_t *body, int icon, const char *what)
     /* no driver on this system (a boot menu built on 1.6), or HiBy 2.0's
      * failed to load at boot */
     lv_obj_t *c = sl_empty(body, icon, 96, what, sl_net_aic_state() == 0 ?
-        "This R1 has a newer wireless chip. Its driver needs the HiBy 2.0 edition of the GabagoolOS boot menu. Everything else works." :
-        "This R1 has a newer wireless chip, and its driver didn't start. Restart the player to try again. Everything else works.", 56);
+        "This player\'s wireless chip has no driver on this system yet. Its driver needs the GabagoolOS native boot menu. Everything else works." :
+        "This player\'s wireless chip is there, but its driver didn't start. Restart the player to try again. Everything else works.", 56);
     char b[96];
     snprintf(b, sizeof b, "%s: AIC8800D40 \xc2\xb7 %s", sl_tr("Chip"), sl_net_soc_name(sl_net_soc_id()));
     lv_obj_t *n = text(body, b, &ss_regular_16, C_DIM);
@@ -7507,7 +7507,7 @@ static void dual_boot_confirm_page(void)
 {
     lv_obj_t *p, *body = page_new("Dual boot screen", &p);
     set_confirm(body, "RESTART",
-        "Restart to choose GabagoolOS, the HiBy player or Tools. The choice screen appears once; later starts go straight to GabagoolOS. Hold Volume Down at power-on to open it again.",
+        "Restart to choose GabagoolOS, the stock player or Tools. The choice screen appears once; later starts go straight to GabagoolOS. Hold Volume Down at power-on to open it again.",
         "Stay in GabagoolOS", "Keep listening", classic_cancel_cb,
         "Restart to dual boot", "Show the player selection screen once", dual_boot_accept_cb, false);
     page_push(p);
@@ -8294,8 +8294,59 @@ static void handle_button(long btn)
 #include "sloppy_erase.inc"
 #include "sloppy_saver.inc"
 #include "sloppy_car.inc"
+#include <linux/input.h>
+#include "button.h"
+#include "m6_display.h"
+
+/* M6_PROBE_LOG=1 in the launcher's environment: the UI and the watchdog each
+ * say where they stand. A silent log cannot tell a frozen loop from one that
+ * simply draws nothing, and only the watchdog can. */
+static bool probe_log_on(void) { static int on = -1; if (on < 0) on = getenv("M6_PROBE_LOG") != NULL; return on; }
+
 static void rm_set(int on);
 static void rm_code_row(lv_obj_t *card, const char *url);
+static bool m6_remote_once = true;   /* the remote starts by itself on every launch */
+static unsigned m6_cmd_ticks;        /* passes of the loop that read /run/m6-cmd */
+/* The host reaches the UI through a file beside the log, on the card the
+ * player and the host both see: FIFOs cannot cross the player's own mount
+ * namespace, files can. One word a line; the file is truncated once acted on. */
+static void m6_cmd_poll(void)
+{
+    int fd = open(LOG_DIR "cmd", O_RDWR | O_CLOEXEC);
+    if (fd < 0) { static bool told; if (!told && probe_log_on()) { told = true; sl_log("cmd: open failed, errno %d", errno); } return; }
+    char w[24];
+    ssize_t n = pread(fd, w, sizeof w - 1, 0);
+    if (n <= 0) { close(fd); return; }
+    w[n] = 0;
+    if (ftruncate(fd, 0) < 0) { /* acted once anyway */ }
+    close(fd);
+    w[strcspn(w, "\r\n")] = 0;
+    if (!*w) return;
+    if (!strcmp(w, "next")) np_skip(1);
+    else if (!strcmp(w, "prev")) np_skip(-1);
+    else if (!strcmp(w, "toggle")) toggle_play();
+    else if (!strcmp(w, "volup")) volume_key(1);
+    else if (!strcmp(w, "voldown")) volume_key(-1);
+    else if (!strcmp(w, "shot")) sl_screenshot();
+    else if (!strcmp(w, "wifi")) sl_wifi_page();
+    else if (!strcmp(w, "bluetooth")) sl_bt_page();
+    else if (!strcmp(w, "bt-scan"))
+    {
+#if defined(FIIO_M6_LINUX)
+        /* the request file is what wakes the root service; without it nothing scans */
+        bool asked = sl_bt_scan_start();
+        sl_log("bt-scan request: %s", asked ? "written" : "failed");
+        sl_bt_begin(SL_BT_JOB_SCAN_FINISH, asked ? "Scanning for devices…" : "Could not start the scan");
+#else
+        sl_bt_scanning = true;
+        sl_bt_begin(SL_BT_JOB_SCAN_FINISH, "Scanning for devices…");
+#endif
+    }
+    else sl_log("cmd not understood: %s", w);
+    /* said on every command: silence here cannot tell a command the loop never
+     * saw from one it read and acted on */
+    sl_log("cmd: %s", w);
+}
 #include "sloppy_wifi.inc"
 #include "sloppy_receive.inc"
 #include "sloppy_scrobble.inc"
@@ -9615,6 +9666,18 @@ static void *sl_watchdog(void *arg)
         /* in a pocket, look rarely: four wakes a second cost battery */
         usleep(wallpaper_screen_dark ? 2000000 : 250000);
         uint32_t beat = sl_beat_ms, now = sl_ms();
+        if (probe_log_on())
+        {
+            static uint32_t at;
+            if (now - at >= 5000 || (now < at))
+            {
+                char b[160];
+                int n = snprintf(b, sizeof b, "probe: wd alive, at '%s', loop beat %u ms ago, %ld KiB free\n",
+                                 sl_at_where, (unsigned)(beat ? now - beat : 0), sl_mem_available_kb());
+                if (n > 0 && log_fd >= 0) { syscall(SYS_write, log_fd, b, (size_t)n); syscall(SYS_fsync, log_fd); }
+                at = now;
+            }
+        }
         sl_log_sync(now);
         sl_card_sync(now);
         static bool snapped;
@@ -9825,14 +9888,28 @@ static void sloppy_run(void)
      * USB all wait on this loop. */
     static const char *const lap_names[] = { "keys", "library", "power", "drawing", "covers" };
     static int stall_lines;
+    static uint64_t last_beat;      /* the heartbeat's last line: it never goes quiet */
+    static int ui_drawn;            /* the first frame was drawn by this UI */
+    /* A temporary probe of where the loop stops: threads, state, timers. */
+    static unsigned probe_passes;
     while (!want_classic)
     {
         uint64_t lap_at = sl_perf_now_us(), lap_start = lap_at;
         sl_beat_ms = sl_ms();
         SL_AT("keys");
+        if (bl_loops == 2 && !ui_drawn)
+        {
+            ui_drawn = 1;
+            static const char *const argv[] = { "/m6-ready-ui", NULL };
+            if (!fork()) { execv(argv[0], (char *const *)argv); _exit(127); }
+        }
         uint32_t lap_us[5] = { 0 };
 #define LAP(i) do { uint64_t t_ = sl_perf_now_us(); lap_us[i] += (uint32_t)(t_ - lap_at); lap_at = t_; } while (0)
         long btn;
+        /* The phone remote is started here too: it is the way in when the
+         * panel itself is what needs checking. */
+        if (m6_remote_once) { m6_remote_once = false; rm_set(1); }
+        m6_cmd_poll();
         while ((btn = sl_flip_key(button_get(false))) != BUTTON_NONE)
         {
             touch_wake_event(btn, button_get_data());
@@ -9993,6 +10070,12 @@ static void sloppy_run(void)
                 sl_log("stall: loop pass %u ms, mostly %s (%u ms); slowest timer %p (%u ms)", (unsigned)((lap_at - lap_start) / 1000),
                        lap_names[worst], (unsigned)(lap_us[worst] / 1000), lv_timer_slowest_cb, (unsigned)lv_timer_slowest_ms);
             }
+            else if (lap_start - last_beat >= 30000000u)
+            {
+                last_beat = lap_start;
+                sl_log("beat: %u ms into the run, state %d, %u loops, %u quits", (unsigned)(lap_start / 1000),
+                       (int)g_state, (unsigned)bl_loops, (unsigned)shot_taken);
+            }
             else lag_pass((uint32_t)((lap_at - lap_start) / 1000), lap_names[worst], lap_us[worst] / 1000);
         }
         lag_audio();
@@ -10010,6 +10093,10 @@ static void sloppy_run(void)
          * keep its frames on time rather than rounded up to whole ticks. */
         if (deep && wait != LV_NO_TIMER_READY && wait < 34) busy = true;
         long cap = deep ? HZ / 10 : HZ / 20;
+        if (probe_log_on() && !(++m6_cmd_ticks % 20))
+            sl_log("probe: pass %u, g_state %d, wait %u, deep %d, anims %d, %s",
+                   (unsigned)bl_loops, (int)g_state, (unsigned)wait, (int)deep,
+                   (int)lv_anim_count_running(), sl_at_where);
         if (wallpaper_screen_dark) cap = !global_settings.sloppy_tap_wake ? HZ / 10 : dark_tap_armed ? HZ / 50 : HZ / 20;  /* nothing is drawn; the panel is looked at, faster after a first tap, unless Double tap to wake is off */
         long ticks = wait == LV_NO_TIMER_READY ? cap :
                      busy ? (long)wait * HZ / 1000 : ((long)wait * HZ + 999) / 1000;

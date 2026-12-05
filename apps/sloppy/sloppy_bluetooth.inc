@@ -26,6 +26,69 @@
 #define sl_bt_aap_status hiby_bt_aap_status
 #define sl_bt_aap_noise hiby_bt_aap_noise
 bool bt_is_suspended_fast(void);
+#elif defined(FIIO_M6_LINUX)
+/* The M6's radio has no BlueZ: a root inquiry helper writes real found
+ * devices to the card, read here. Nothing is paired or routed from it. */
+#include "m6_bt_snapshot.h"
+static int sl_bt_request;
+static bool sl_bt_demo_on = false;
+static int sl_bt_demo_index = -1;
+static int sl_bt_demo_sbc, sl_bt_demo_err;
+static bool sl_bt_demo_suspended;
+static struct hiby_bt_aap sl_bt_demo_aap = { .left = -1, .right = -1, .box = -1 };
+/* The M6 has no device names from the radio: the page shows the address. */
+static const struct hiby_bt_device sl_bt_demo_devices[] = { { "", "", false } };
+#define SL_BT_M6_DEMO_NAMES 1
+static void sl_bt_status(struct hiby_bt_status *s) { memset(s, 0, sizeof *s); s->enabled = true; }
+/* Reads /proc/sys/kernel/random/boot_id the way the reader does, for the log. */
+static int m6_bt_boot_ok(void)
+{
+    int fd = open("/proc/sys/kernel/random/boot_id", O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+    if (fd < 0) return -100 - errno;
+    char b[40];
+    ssize_t got = read(fd, b, sizeof b);
+    close(fd);
+    return got == 37 ? 1 : got < 0 ? -200 - errno : -(int)got;
+}
+static int sl_bt_devices(struct hiby_bt_device *d, int max)
+{
+    struct m6_bt_peers p;
+    /* The stamp is the inquiry's start, and the service sleeps 30 s between scans,
+     * so a fresh result is routinely older than any short TTL. */
+    if (m6_bt_read(M6_BT_SNAPSHOT_PATH, &p) != M6_BT_OK) return 0;
+    int n = (int)p.count < max ? (int)p.count : max;
+    for (int i = 0; i < n; i++) { memset(&d[i], 0, sizeof d[i]); strlcpy(d[i].mac, p.mac[i], sizeof d[i].mac); strlcpy(d[i].name, p.mac[i], sizeof d[i].name); }
+    return n;
+}
+static bool sl_bt_power(bool on) { return on; }
+static bool sl_bt_connect(const struct hiby_bt_device *d) { (void)d; return false; }
+static bool sl_bt_disconnect(void) { return false; }
+static bool sl_bt_forget(const char *mac) { (void)mac; return false; }
+static bool sl_bt_scan_start(void)
+{
+    int fd = open(ROCKBOX_DIR "/sloppy/m6-bt-scan.req", O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_CLOEXEC, 0644);
+    if (fd < 0) return false;
+    close(fd);
+    sl_bt_request = 1;
+    return true;
+}
+static int sl_bt_scan_finish(struct hiby_bt_device *d, int max) { return sl_bt_devices(d, max); }
+static int sl_bt_codecs(const char *mac, char codecs[][HIBY_BT_CODEC_NAME_LEN], int max) { (void)mac; (void)codecs; (void)max; return 0; }
+static bool sl_bt_codec(const char *mac, const char *codec) { (void)mac; (void)codec; return false; }
+static bool sl_bt_auto_route(void) { return false; }
+static void sl_bt_player_name(char *out, int size) { strlcpy(out, "FiiO M6", size); }
+static bool sl_bt_set_player_name(const char *name) { (void)name; return false; }
+static bool sl_bt_rename(const char *mac, const char *name) { (void)mac; (void)name; return false; }
+static bool sl_bt_pair_question(struct hiby_bt_ask *a) { memset(a, 0, sizeof *a); return false; }
+static void sl_bt_pair_answer(unsigned serial, bool yes, const char *code) { (void)serial; (void)yes; (void)code; }
+static int sl_bt_last_error(void) { return sl_bt_demo_err; }
+static bool sl_bt_last_device(char mac[18]) { mac[0] = '\0'; return false; }
+static int sl_bt_reconnect(void) { return -1; }
+static int sl_bt_sbc_quality(void) { return sl_bt_demo_sbc; }
+static bool sl_bt_set_sbc_quality(int q) { (void)q; return false; }
+static bool sl_bt_suspended_now(void) { return sl_bt_demo_suspended; }
+static void sl_bt_aap_status(struct hiby_bt_aap *a) { *a = sl_bt_demo_aap; }
+static bool sl_bt_aap_noise(int mode) { (void)mode; return false; }
 #else
 static bool sl_bt_demo_on = true;
 static int sl_bt_demo_index = -1;
@@ -143,6 +206,19 @@ static bool sl_bt_aap_noise(int mode) { if (!sl_bt_demo_aap.up) return false; sl
 #define sl_btrx_buffered hiby_btrx_buffered
 #define sl_btrx_idle_ms hiby_btrx_idle_ms
 #define sl_btrx_codec hiby_btrx_codec
+#elif defined(FIIO_M6_LINUX)
+/* Receiving from a phone needs A2DP sink, which the M6's vendor HCI path
+ * does not give us: the page says so instead of pretending. */
+static bool sl_btrx_start(void) { return false; }
+static void sl_btrx_stop(void) { }
+static bool sl_btrx_running(void) { return false; }
+static void sl_btrx_get(struct hiby_btrx_status *s) { memset(s, 0, sizeof *s); }
+static void sl_btrx_control(const char *m) { (void)m; }
+static bool sl_btrx_take_event(char *line, int size) { (void)line; (void)size; return false; }
+static int sl_btrx_read(int16_t *dst, int frames) { (void)dst; (void)frames; return 0; }
+static int sl_btrx_buffered(void) { return 0; }
+static unsigned sl_btrx_idle_ms(void) { return 60000; }
+static void sl_btrx_codec(const char *c) { (void)c; }
 #else
 /* The simulator's pretend phone: it connects a few seconds after the
  * player becomes visible. The harness turns that off (sl_btrx_demo_auto)
@@ -234,6 +310,8 @@ static const char *sl_bt_routed_mac(void)
 #if defined(HAVE_HIBY_BLUETOOTH) && !defined(SIMULATOR)
     const char *hiby_pcm_get_bt_mac(void);
     return hiby_pcm_get_bt_mac();
+#elif defined(FIIO_M6_LINUX)
+    return NULL;                         /* nothing is routed: the M6 only lists */
 #else
     return sl_bt_demo_on && sl_bt_demo_index >= 0 ? sl_bt_demo_devices[sl_bt_demo_index].mac : NULL;
 #endif
@@ -513,7 +591,7 @@ static void sl_bt_rc_arm(const char *why);
 static void sl_bt_silent_arm(bool again);
 static void sl_bt_rc_disarm(const char *why);
 static const char *sl_bt_err_text(int err, const char *name);
-#if !(defined(HIBY_LINUX) && !defined(SIMULATOR))
+#if !(defined(HIBY_LINUX) && !defined(SIMULATOR)) && !defined(FIIO_M6_LINUX)
 static void sl_bt_demo_step(void);
 #endif
 /* how long a job may take before the page stops waiting on it: a pairing
@@ -529,7 +607,7 @@ static uint32_t sl_bt_job_limit(int job)
 static void sl_bt_job_cb(lv_timer_t *timer)
 {
     struct sl_bt_result result;
-#if !(defined(HIBY_LINUX) && !defined(SIMULATOR))
+#if !(defined(HIBY_LINUX) && !defined(SIMULATOR)) && !defined(FIIO_M6_LINUX)
     sl_bt_demo_step();                   /* the simulator's stack, as slow or stuck as asked */
 #endif
     sl_bt_ask_poll();                    /* a passkey or PIN: its page */
@@ -728,6 +806,25 @@ static void sl_bt_begin(int job, const char *message)
         return;
     }
     sl_bt_busy = true;
+#if defined(FIIO_M6_LINUX)
+    if (job == SL_BT_JOB_SCAN_FINISH)
+    {
+        struct hiby_bt_device found[HIBY_BT_MAX_DEVICES];
+        /* Read the snapshot whatever asked for the finish: a command-channel scan
+         * never sets sl_bt_request, and an older n>0 guard kept its result hidden. */
+        int n = sl_bt_scan_finish(found, HIBY_BT_MAX_DEVICES);
+        if (n > 0) { memcpy(sl_bt_found, found, (size_t)n * sizeof *found); sl_bt_count = n; }
+        struct m6_bt_peers dbg;
+        enum m6_bt_read_result rr = m6_bt_read(M6_BT_SNAPSHOT_PATH, &dbg);
+        sl_log("bt scan finish: %d device(s), reader=%d count=%u boot=%d head=%c%c%c%c%c%c",
+               n, (int)rr, dbg.count, (int)m6_bt_boot_ok(), rr == M6_BT_MALFORMED ? 'M' : ' ', ' ', ' ', ' ', ' ', ' ');
+        sl_bt_request = 0;
+        sl_bt_job = SL_BT_JOB_NONE;
+        sl_bt_scanning = sl_bt_busy = false;
+        if (sl_bt_page_obj) sl_bt_rebuild();
+        return;
+    }
+#endif
     sl_bt_job = job;
     sl_bt_job_started = lv_tick_get();
     sl_bt_job_gen++;
@@ -746,6 +843,9 @@ static void sl_bt_begin(int job, const char *message)
         toast_warn("Could not start Bluetooth task. Please retry.");
         return;
     }
+#elif defined(FIIO_M6_LINUX)
+    /* the scan job has no stack to wait on: the snapshot is read by sl_bt_worker */
+    sl_bt_worker(NULL);
 #else
     /* the simulator's stack answers at once, unless the harness made it
      * slow, stuck or asking: then the job timer runs it (sl_bt_demo_step) */
@@ -802,7 +902,7 @@ static const char *sl_bt_err_short(int err)
 }
 
 /* ------------------------------------------------- the simulator's stack */
-#if !(defined(HIBY_LINUX) && !defined(SIMULATOR))
+#if !(defined(HIBY_LINUX) && !defined(SIMULATOR)) && !defined(FIIO_M6_LINUX)
 static uint32_t sl_bt_demo_ask_at;
 static bool sl_bt_demo_answer_ok(void)
 {
@@ -1106,7 +1206,7 @@ static const char *sl_bt_shown_player_name(void)
 {
     static char name[HIBY_BT_ALIAS_LEN];
     sl_bt_player_name(name, sizeof name);
-    return name[0] ? name : "HiBy R1";
+    return name[0] ? name : "FiiO M6";
 }
 
 static const char *const sl_bt_sbc_names[] = { "Standard", "XQ", "XQ+" };
@@ -1260,7 +1360,21 @@ static void sl_bt_scan_cb(lv_event_t *e)
 {
     (void)e;
     if (sl_bt_busy || sl_bt_scanning) return;
+#if defined(FIIO_M6_LINUX)
+    /* The page's own countdown, driven by the root service: a job worker would only
+     * ask the same helper a second time and the MD5 loop never reached the request. */
+    if (!sl_bt_scan_start()) { toast_warn("Could not start the scan. Try again."); return; }
+    sl_bt_scanning = true;
+    /* the service re-arms at once, then steps back 30 s (SD writers cannot spin the radio) */
+    sl_bt_scan_until = lv_tick_get() + 30000;
+    if (!sl_bt_scan_timer) sl_bt_scan_timer = lv_timer_create(sl_bt_scan_tick, 250, NULL);
+    lv_timer_reset(sl_bt_scan_timer);
+    lv_timer_resume(sl_bt_scan_timer);
+    sl_bt_refresh_soon();
+    return;
+#else
     sl_bt_begin(SL_BT_JOB_SCAN, "Starting device scan…");
+#endif
 }
 
 /* While the page is open, look again every few seconds: headphones that

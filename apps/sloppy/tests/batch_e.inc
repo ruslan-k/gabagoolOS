@@ -315,7 +315,7 @@ static void e_share_tests(void) {
         assert(!strcmp(alias, sl_bt_shown_player_name()) && !strcmp(proto, "http") && strstr(r, "\"announce\":false"));
         close(u);
     }
-    assert(e_req(lp, "POST", "/api/localsend/v2/register", "{\"alias\":\"x\"}", 13, out, sizeof out) == 200 && strstr(out, "\"deviceModel\":\"HiBy R1\""));
+    assert(e_req(lp, "POST", "/api/localsend/v2/register", "{\"alias\":\"x\"}", 13, out, sizeof out) == 200 && strstr(out, "\"deviceModel\":\"FiiO M6\""));
     assert(e_req(lp, "GET", "/api/localsend/v2/info", NULL, 0, out, sizeof out) == 200 && strstr(out, "\"fingerprint\":"));
     {   /* a prepare nested 200,000 deep, from anyone on the network: refused, the
          * connection thread's stack intact (it ran out, and the player went down) */

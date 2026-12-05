@@ -114,7 +114,9 @@ static void shot_card_build(void)
     lv_obj_set_style_bg_opa(sc.obj, 248, 0);
     lv_obj_set_style_bg_grad_dir(sc.obj, LV_GRAD_DIR_VER, 0);
     sl_elevate(sc.obj, SL_E3, 0);   /* a banner, as the notifications' */
-    lv_obj_add_flag(sc.obj, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_HIDDEN | LV_OBJ_FLAG_OVERFLOW_VISIBLE);
+    /* Not CLICKABLE: the card floats over the pages and used to swallow taps meant
+     * for them ("join does nothing"). It goes away by its timer, and swipe still works. */
+    lv_obj_add_flag(sc.obj, LV_OBJ_FLAG_HIDDEN | LV_OBJ_FLAG_OVERFLOW_VISIBLE);
     lv_obj_remove_flag(sc.obj, LV_OBJ_FLAG_EVENT_BUBBLE);
     lv_obj_add_event_cb(sc.obj, shot_card_event, LV_EVENT_ALL, NULL);
     /* the thumbnail, its corners concentric with the card's, a hairline
@@ -245,6 +247,11 @@ static void sl_screenshot(void)
         lv_refr_now(disp);
     }
     const uint16_t *screen = SL_SCREEN_PIXELS();
+    /* The framebuffer only holds what was flushed: a page that stayed still since the
+     * last shot was never drawn again, and the copy came out empty or one frame old.
+     * One full redraw here costs a few milliseconds and makes every shot current. */
+    lv_obj_invalidate(lv_screen_active());
+    lv_refr_now(disp);
     for (int y = 0; y < H; y++) memcpy(&px[y * W], &screen[y * SL_SCREEN_STRIDE], W * 2);
     if (veil) lv_obj_remove_flag(sl_night_veil, LV_OBJ_FLAG_HIDDEN);
     if (corners) sl_corners_show(true);

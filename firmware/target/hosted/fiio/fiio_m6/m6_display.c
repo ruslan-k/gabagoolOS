@@ -11,6 +11,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <linux/fb.h>
+#include <linux/input.h>
 #include <poll.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -119,6 +120,57 @@ static int present(struct m6_display *d) {
     if(d->frames==1 || d->frames%100==0)fprintf(stderr,"M6_PRESENT frames=%u\n",d->frames);
     return 0;
 }
+#define M6_CAPTURE "/run/m6-lcd"
+static char capture_path[256];
+
+/* One path for the host to reach into the player: a line on this FIFO either
+ * "shot <name>" (awaited by the UI thread, the shadow is the only copy of the
+ * glass) or taps/keys, queued and fed back through button_read_device. */
+struct m6_cmd m6_pending;
+/* 1 = shot requested (cmd 4 or capture_path), 2 = waiting for present. */
+volatile int m6_shot;
+
+static int cmd_read(struct m6_cmd *out) {
+    int fd = open(M6_CAPTURE, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+    if (fd < 0) return 0;
+    char want[128];
+    ssize_t got = read(fd, want, sizeof want - 1);
+    close(fd);
+    if (got <= 0) return 0;
+    want[got] = 0;
+    want[strcspn(want, "\n")] = 0;
+    char name[64];
+    int x, y, code;
+    if (sscanf(want, "shot %63[a-zA-Z0-9._-]", name) == 1 &&
+        name[0] != '.' && !strstr(name, "..")) {
+        snprintf(capture_path, sizeof capture_path, "/run/%s", name);
+        out->kind = 4;
+        return 1;
+    }
+    if (!strcmp(want, "tap")) { out->kind = 1; return 1; }
+    if (sscanf(want, "tap %d %d", &x, &y) == 2 && x >= 0 && y >= 0 &&
+        x < W && y < H) { out->kind = 2; out->x = x; out->y = y; return 1; }
+    if (!sscanf(want, "key %x", &code)) return 0;
+    static const struct { int code; uint8_t value; } keys[] = {
+        { KEY_POWER, 0 }, { KEY_LEFT, 1 }, { KEY_RIGHT, 2 },
+        { KEY_UP, 3 }, { KEY_DOWN, 4 },
+    };
+    for (unsigned i = 0; i < sizeof keys / sizeof keys[0]; i++)
+        if (keys[i].code == code) { out->kind = 3; out->value = keys[i].value; return 1; }
+    return 0;
+}
+
+static int capture_write(const uint8_t *p, size_t n) {
+    if (!capture_path[0]) return 0;
+    FILE *f = fopen(capture_path, "wb");
+    if (!f) { fprintf(stderr, "M6_CAPTURE_OPEN_FAILED %s\n", capture_path); capture_path[0] = 0; return 0; }
+    size_t wrote = fwrite(p, 1, n, f);
+    fclose(f);
+    if (wrote != n) { unlink(capture_path); capture_path[0] = 0; return 0; }
+    fprintf(stderr, "M6_CAPTURED %s %zu\n", capture_path, n);
+    capture_path[0] = 0;
+    return 1;
+}
 
 struct m6_display *m6_display_open(void) {
     struct m6_display *d=calloc(1,sizeof *d);if(!d)return NULL;
@@ -168,5 +220,12 @@ int m6_display_present(struct m6_display *d) {
     if(!d){errno=EINVAL;return -1;}
     if(d->failed){errno=EIO;return -1;}
     if(present(d)<0){d->failed=1;return -1;}
+    /* A frame the driver refused (EBUSY during a surface swap) must not
+       swallow a command the host already left on the pipe. */
+    int pending_shot = m6_shot == 2;
+    if (capture_path[0] || pending_shot || !cmd_read(&m6_pending)) {
+        if (!pending_shot) m6_shot = 0;
+        capture_write(d->shadow, BYTES);
+    }
     return 0;
 }

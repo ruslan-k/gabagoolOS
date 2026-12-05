@@ -522,7 +522,7 @@
 { "battery", "batteria" },
 { "songs", "brani" },
 { "albums", "album" },
-{ "HiBy R1 · Sour Air Spring update", "HiBy R1 · aggiornamento Sour Air Spring" },
+{ "FiiO M6 · Sour Air Spring update", "FiiO M6 · aggiornamento Sour Air Spring" },
 { "APPEARANCE", "ASPETTO" },
 { "WALLPAPERS", "SFONDI" },
 { "TEXT", "TESTO" },

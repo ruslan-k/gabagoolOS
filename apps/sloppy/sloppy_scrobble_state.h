@@ -28,7 +28,7 @@ struct sl_listen {
 /* The Audioscrobbler log's first lines, as Rockbox's own scrobbler plugin
  * writes them (apps/plugins/lastfm_scrobbler.c). The times are true UNIX
  * times, so the zone is UTC. */
-#define SL_SCROB_LOG_HEADER "#AUDIOSCROBBLER/1.1\n#TZ/UTC\n#CLIENT/GabagoolOS HiBy R1\n" \
+#define SL_SCROB_LOG_HEADER "#AUDIOSCROBBLER/1.1\n#TZ/UTC\n#CLIENT/GabagoolOS FiiO M6\n" \
     "#ARTIST\t#ALBUM\t#TITLE\t#TRACKNUM\t#LENGTH\t#RATING\t#TIMESTAMP\t#MUSICBRAINZ_TRACKID\n"
 
 static inline bool sl_scrob_counts(uint32_t listened_ms, uint32_t len_ms)

@@ -522,7 +522,7 @@
 { "battery", "电量" },
 { "songs", "首歌曲" },
 { "albums", "张专辑" },
-{ "HiBy R1 · Sour Air Spring update", "HiBy R1 · Sour Air 春季更新" },
+{ "FiiO M6 · Sour Air Spring update", "FiiO M6 · Sour Air 春季更新" },
 { "APPEARANCE", "外观" },
 { "WALLPAPERS", "墙纸" },
 { "TEXT", "文字" },

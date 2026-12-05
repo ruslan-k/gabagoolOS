@@ -219,7 +219,7 @@ static void rx_tests(void)
     state("no_discoverable", true);
     assert(hiby_btrx_start() && rx_until(HIBY_BTRX_OFF, 30000));
     assert(!strcmp(rx.error, "The player could not be made visible"));
-    assert(state_has("alias", "HiBy R1") && state_has("bluealsa", "a2dp-source"));
+    assert(state_has("alias", "FiiO M6") && state_has("bluealsa", "a2dp-source"));
     printf("PASS: receiver: not visible -> name and source mode restored.\n");
 
     /* nobody comes: visible for the wait, then everything as it was */
@@ -229,7 +229,7 @@ static void rx_tests(void)
     assert(state_has("alias", "GabagoolOS R1") && state_has("agent_said", "agent NoInputNoOutput") &&
            state_has("agent_said", "default-agent") && state_has("pairable", "on"));
     assert(rx_until(HIBY_BTRX_OFF, 20000) && !strcmp(rx.error, "No phone connected"));
-    assert(state_has("discoverable", "off") && state_has("alias", "HiBy R1") && state_has("bluealsa", "a2dp-source"));
+    assert(state_has("discoverable", "off") && state_has("alias", "FiiO M6") && state_has("bluealsa", "a2dp-source"));
     assert(rx_logged("visible as 'GabagoolOS R1'") && rx_logged("no phone in 1 s"));
     printf("PASS: receiver: timeout restores name, visibility and source mode.\n");
 
@@ -271,7 +271,7 @@ static void rx_tests(void)
     state("phone", false);                 /* walked out of range */
     assert(rx_until(HIBY_BTRX_OFF, 10000) && !strcmp(rx.error, "Phone disconnected"));
     assert(!state_has("phone_dropped", "AA") && state_has("bluealsa", "a2dp-source") &&
-           state_has("discoverable", "off") && state_has("alias", "HiBy R1"));
+           state_has("discoverable", "off") && state_has("alias", "FiiO M6"));
     assert(!state_has("removed", "24:58"));  /* the headphones are still paired */
     printf("PASS: receiver: pair, connect, audio, track, volume, pause, control, disconnect.\n");
 
@@ -374,7 +374,7 @@ static void pair_tests(void)
     /* the player's own name and a device's, kept and given back to BlueZ */
     assert(hiby_bt_set_player_name("  Sam's R1\n") && state_has("alias", "Sam's R1"));
     char n[64]; hiby_bt_player_name(n, sizeof n); assert(!strcmp(n, "Sam's R1"));
-    file_put("alias", "HiBy R1\n");                 /* a reboot: bt_init set HiBy's name again */
+    file_put("alias", "FiiO M6\n");                 /* a reboot: bt_init set HiBy's name again */
     bt_cfg.loaded = false; bt_ready_done = false;
     hiby_bt_disconnect(); hiby_bt_take_audio_pause();
     assert(hiby_bt_power(true) && state_has("alias", "Sam's R1"));
