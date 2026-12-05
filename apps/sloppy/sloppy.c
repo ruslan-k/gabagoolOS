@@ -4346,7 +4346,19 @@ static void statusbar_update(void)
     label_if_changed(sb_vol_n, b);
     const char *vt = lv_label_get_text(sb_vol);
     lv_obj_align(sb_vol_n, LV_ALIGN_LEFT_MID, 16 + lv_text_get_width(vt, strlen(vt), sf, 0) + space, 0);
-    clock_text(b, sizeof b, get_time());
+    /* The clock only has to keep up with a minute, and the system clock
+     * costs 252 ms a call here (measured in rtc_read_datetime): the time() in
+     * the player's libc blocks. Read it once and let the minute pass on the
+     * player's own tick counter. */
+    static struct tm clock_tm;
+    static int32_t clock_next_ms = -60000;
+    int32_t now_ms = (int32_t)sl_ms();
+    if (clock_tm.tm_year == 0 || (int32_t)(now_ms - clock_next_ms) >= 0)
+    {
+        clock_tm = *get_time();
+        clock_next_ms = now_ms + 45000;
+    }
+    clock_text(b, sizeof b, &clock_tm);
     label_if_changed(sb_clock, b);
     int level = battery_level();
     const char *icon = level > 80 ? LV_SYMBOL_BATTERY_FULL : level > 55 ? LV_SYMBOL_BATTERY_3 :

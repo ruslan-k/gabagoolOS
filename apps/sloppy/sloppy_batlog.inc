@@ -30,6 +30,96 @@ static uint32_t bl_loops;                /* counted by the main loop */
 static int bl_extra(char *b, int n);     /* sloppy.c, where the radios are known */
 
 static uint32_t bl_writes;               /* lines written this session, for the tests */
+/* from the status tick: a minute since the last line? */
+#if defined(FIIO_M6_LINUX) && !defined(SIMULATOR)
+#include <pthread.h>
+/* The card took a pass to itself: opening, appending and closing on the SD
+ * held the main loop for 105 ms, once a minute, right where the drawing
+ * happens. The line is composed here and a thread of its own does the I/O,
+ * as the library and podcast jobs do. No lock between them: the line is
+ * handed over by one atomic exchange, so the loop never waits on the writer. */
+static pthread_cond_t bl_cond = PTHREAD_COND_INITIALIZER;
+static pthread_mutex_t bl_lock = PTHREAD_MUTEX_INITIALIZER;
+static char bl_line[2][160];
+static volatile int bl_slot = -1;        /* the slot holding the line, -1 none */
+static int bl_next;                      /* the slot the next line goes into */
+static bool bl_up;
+static pthread_t bl_thread;
+
+static void bl_do_write(char *b, int n)
+{
+    mkdir(ROCKBOX_DIR "/sloppy");
+    int fd = open(BL_FILE, O_WRONLY | O_APPEND | O_CREAT, 0666);
+    if (fd < 0) return;
+    off_t size = lseek(fd, 0, SEEK_END);
+    if (size == 0) write(fd, BL_HEAD, sizeof BL_HEAD - 1);
+    bool full = size > BL_MAX_BYTES;
+    if (!full && write(fd, b, n) == n) bl_writes++;
+    close(fd);
+    if (full)
+    {
+        remove(BL_PREV);
+        rename(BL_FILE, BL_PREV);
+        bl_do_write(b, n);               /* this minute, in the new file */
+    }
+}
+static void *bl_loop(void *arg)
+{
+    (void)arg;
+    pthread_mutex_lock(&bl_lock);
+    for (;;)
+    {
+        while (bl_slot < 0) pthread_cond_wait(&bl_cond, &bl_lock);
+        pthread_mutex_unlock(&bl_lock);
+        int s = __atomic_exchange_n(&bl_slot, -1, __ATOMIC_ACQ_REL);
+        bl_do_write(bl_line[s], (int)strlen(bl_line[s]));
+        pthread_mutex_lock(&bl_lock);
+    }
+    return NULL;
+}
+static void bl_write(void)
+{
+    if (log_held) return;                /* USB mode: the card is the computer's */
+    if (bl_slot >= 0) return;            /* the last line is still going out */
+    int level = battery_level();
+    if (level < 0) return;               /* not measured yet */
+#if CONFIG_CHARGING
+    bool charging = charger_inserted();
+#else
+    bool charging = false;
+#endif
+    int s = bl_next;
+    bl_next ^= 1;
+    char *b = bl_line[s];
+    int n = snprintf(b, 160, "%ld,%d,%d,%d,%d,%d", (long)time(NULL), level, battery_voltage(),
+                     charging, !wallpaper_screen_dark, is_playing());
+    n += bl_extra(b + n, 160 - n);
+    if (!bl_up)
+    {
+        pthread_attr_t a;
+        pthread_attr_init(&a);
+        pthread_attr_setstacksize(&a, 96 * 1024);
+        bl_up = pthread_create(&bl_thread, &a, bl_loop, NULL) == 0;
+        pthread_attr_destroy(&a);
+        if (!bl_up) return;
+    }
+    pthread_mutex_lock(&bl_lock);
+    __atomic_store_n(&bl_slot, s, __ATOMIC_RELEASE);
+    pthread_cond_signal(&bl_cond);
+    pthread_mutex_unlock(&bl_lock);
+}
+static void bl_tick(void)
+{
+    static uint32_t next_ms;
+    static bool started;
+    uint32_t now = sl_ms();
+    if (!bl_on()) { started = false; return; }
+    if (!started) { started = true; next_ms = now + 5000; return; }   /* the first a little after boot, when the level has settled */
+    if ((int32_t)(now - next_ms) < 0) return;
+    next_ms = now + BL_EVERY_MS;
+    bl_write();
+}
+#else
 static void bl_write(void)
 {
     if (log_held) return;                /* USB mode: the card is the computer's */
@@ -71,6 +161,7 @@ static void bl_tick(void)
     next_ms = now + BL_EVERY_MS;
     bl_write();
 }
+#endif
 
 /* The last day from the file's tail (and its previous file's, just after
  * a new one began), oldest first. Returns how many, up to max. */
