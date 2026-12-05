@@ -934,7 +934,15 @@ bool sl_net_wifi_connect_ex(const char *ssid, const char *psk, bool hidden)
     }
     wpa_ok("enable_network", "all", NULL, NULL);
     wpa_ok("set", "update_config", "1", NULL);
-    wpa_ok("save_config", NULL, NULL, NULL);
+    /* A join that is not saved is gone at the next power-on, so say so rather
+     * than report a success the user will lose. */
+    if (!wpa_ok("save_config", NULL, NULL, NULL))
+    {
+        sl_log("join: ssid=%s saved=0, the profile will not survive a restart", ssid);
+        wifi_last_error = "Joined, but the profile could not be saved";
+        return true;
+    }
+    sl_log("join: ssid=%s saved=1", ssid);
     return true;
 failed:
     if (added) wpa_ok("remove_network", id, NULL, NULL);
