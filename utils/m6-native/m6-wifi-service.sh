@@ -29,6 +29,10 @@ while :; do
     mkdir -p /run/ws || { sleep 10; continue; }
     chown 0:1023 /run/ws && chmod 0775 /run/ws || { sleep 10; continue; }
     /sbin/ip link set wlan0 up || { sleep 10; continue; }
+    # Hand the DHCP watcher a carrier to look for: a supplicant that dies after
+    # the association and a scan that said OK while transmitting nothing are
+    # both invisible in wpa_state alone.
+    while ! /usr/sbin/m6-link-up wlan0; do sleep 1; done
     exec /usr/sbin/m6-wpa_supplicant -Dnl80211 -iwlan0 \
         -c/etc/m6-wpa_supplicant.conf >/run/m6-wpa-native.log 2>&1
 done
