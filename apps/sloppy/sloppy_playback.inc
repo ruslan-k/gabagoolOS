@@ -2559,7 +2559,7 @@ static const char *eq_parse_json(struct eq_import *im, const char *text, const c
     {
         while (p < end && (*p == ' ' || *p == ',' || *p == '\n' || *p == '\r' || *p == '\t')) p++;
         if (p < end && *p == ']') { close = p; break; }
-        if (p >= end || *p != '{') return "That file isn't a HiBy Music EQ preset";
+        if (p >= end || *p != '{') return "That file isn't a compatible EQ preset";
         const char *o = p;
         int depth = 0;
         bool str = false;
@@ -2570,7 +2570,7 @@ static const char *eq_parse_json(struct eq_import *im, const char *text, const c
             else if (*p == '{') depth++;
             else if (*p == '}' && --depth == 0) break;
         }
-        if (p >= end) return "That file isn't a HiBy Music EQ preset";
+        if (p >= end) return "That file isn't a compatible EQ preset";
         const char *oe = ++p, *v;
         v = lyr_json_at(o, oe, "on");
         if (!v) v = lyr_json_at(o, oe, "enabled");
@@ -2590,7 +2590,7 @@ static const char *eq_parse_json(struct eq_import *im, const char *text, const c
         if (!kind) { im->unsupported++; continue; }
         eq_add_filter(im, kind, eq_whole(fv), gv && eq_num_at(gv) ? eq_tenths(gv) : 0, qv && eq_num_at(qv) ? eq_tenths(qv) : 0);
     }
-    if (!close) return "That file isn't a HiBy Music EQ preset";
+    if (!close) return "That file isn't a compatible EQ preset";
     /* the preset's own name and preamp sit outside its bands */
     const char *pv = lyr_json_at(text, bands, "pre_amp");
     if (!pv) pv = lyr_json_at(close, end, "pre_amp");
@@ -2932,12 +2932,12 @@ static void eq_profiles_page(void)
         char name[64];
         eq_af_title(&eq_af_names[k], name, sizeof name);
         set_action_sub(g, LV_SYMBOL_AUDIO, 0x4f7fe0, name,
-                       sl_suffix(eq_af_names[k].file, ".json") ? "HiBy Music preset" : "Tune the EQ to these",
+                       sl_suffix(eq_af_names[k].file, ".json") ? "EQ preset (JSON)" : "Tune the EQ to these",
                        eq_af_cb, (void *)(intptr_t)k);
     }
     if (!n)
         sl_empty(body, IC_HEADPHONES, 96, "No headphone profiles yet",
-                 "Copy a ParametricEQ.txt from AutoEq, an Equalizer APO config or a HiBy Music preset into "
+                 "Copy a ParametricEQ.txt from AutoEq, an Equalizer APO config or a JSON EQ preset into "
                  "a folder named AutoEq or peq on the card, then come back.", 40);
     page_push(p);
 }
@@ -3517,7 +3517,7 @@ static void tone_page(void)
     tone_slider(g, TN_DEEP);
     tone_slider(g, TN_TEXTURE);
     opt_note(body, "Temperature tilts the tone controls, so it adds to Bass and Treble on the Sound page. "
-                   "Bass texture is Rockbox's bass enhancement, an approximation of HiBy's.");
+                   "Bass texture is Rockbox's bass enhancement, an approximation of the stock player's.");
     g = opt_card(body, "Mids and highs", NULL);
     tone_slider(g, TN_THICK);
     tone_slider(g, TN_VOCAL);
@@ -3536,7 +3536,7 @@ static void tone_page(void)
     opt_note(body, "Made with the EQ, so these are static: a real de-esser follows the music, Sibilance does not.");
     g = set_group(body, NULL);
     set_action(g, LV_SYMBOL_REFRESH, 0xf0602f, "Back to flat", NULL, tone_flat_cb, NULL);
-    opt_note(body, "Close to HiBy's MSEB: Temperature, Deep bass and Air. Approximate: Bass texture, Note thickness, "
+    opt_note(body, "Close to the stock MSEB: Temperature, Deep bass and Air. Approximate: Bass texture, Note thickness, "
                    "Vocals and Sibilance. MSEB's Impact has no match here and is left out.");
     page_push(p);
 }
@@ -4248,7 +4248,9 @@ static void qp_tile_press(lv_event_t *e)
             /* on or off as the Bluetooth page's switch does it, once the
              * stack has said which it is; until then, that page. While a
              * phone plays through the player, its page. */
+#if !defined(FIIO_M6_LINUX)
             if (sl_net_wireless_unsupported()) { toast_warn("Bluetooth isn't supported on this R1 yet"); break; }
+#endif
             if (sl_btrx_on) { qp_prepare_settings(); sl_btrx_page(); return; }
             if (sl_bt_known && !sl_bt_busy)
             {

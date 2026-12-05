@@ -522,7 +522,7 @@
 { "battery", { "batería", "batterie", "Akku", "סוללה", "البطارية" } },
 { "songs", { "canciones", "titres", "Titel", "שירים", "أغانٍ" } },
 { "albums", { "álbumes", "albums", "Alben", "אלבומים", "ألبومات" } },
-{ "HiBy R1 · Sour Air Spring update", { "HiBy R1 · actualización Sour Air Spring", "HiBy R1 · mise à jour Sour Air Spring", "HiBy R1 · Sour-Air-Spring-Update", "HiBy R1 · עדכון Sour Air Spring", "HiBy R1 · تحديث Sour Air Spring" } },
+{ "FiiO M6 · Sour Air Spring update", { "FiiO M6 · actualización Sour Air Spring", "FiiO M6 · mise à jour Sour Air Spring", "FiiO M6 · Sour-Air-Spring-Update", "FiiO M6 · עדכון Sour Air Spring", "FiiO M6 · تحديث Sour Air Spring" } },
 { "APPEARANCE", { "APARIENCIA", "APPARENCE", "AUSSEHEN", "מראה", "المظهر" } },
 { "WALLPAPERS", { "FONDOS", "FONDS D'ÉCRAN", "HINTERGRÜNDE", "טפטים", "الخلفيات" } },
 { "TEXT", { "TEXTO", "TEXTE", "TEXT", "טקסט", "النص" } },

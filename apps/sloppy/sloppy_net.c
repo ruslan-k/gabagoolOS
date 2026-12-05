@@ -23,6 +23,7 @@
 #include <strings.h>
 #include <sys/select.h>
 #include <sys/socket.h>
+#include <sys/un.h>
 #include <sys/stat.h>
 #include <sys/time.h>
 #include <sys/types.h>
@@ -302,10 +303,15 @@ int sl_net_aic_state(void)
     return strncmp(b, "fail", 4) ? 1 : -1;
 #endif
 }
+#ifdef FIIO_M6_LINUX
+bool sl_net_wifi_up(void);
+#endif
 bool sl_net_wireless_unsupported(void)
 {
 #ifdef FIIO_M6_LINUX
-    return true; /* M6 SCSC/BT services are owned by Linux, not HiBy scripts. */
+    /* an M6 whose supplicant answers is a Wi-Fi the page can drive; Bluetooth
+     * on the M6 has no HCI node, so only that side stays unsupported */
+    return !sl_net_wifi_up();
 #else
     return sl_net_wireless_aic() && sl_net_aic_state() != 1;
 #endif
@@ -333,7 +339,7 @@ void sl_net_wireless_probe(char *out, size_t n)
     if (id >= 0) snprintf(sid, sizeof sid, "0x%04x", id);
     snprintf(out, n, "soc id %s (%s), %s chip; driver modules: %s", sid, sl_net_soc_name(id),
              !sl_net_wireless_aic() ? (id < 0 ? "an unknown" : "the Broadcom") :
-             sl_net_aic_state() == 1 ? "an AIC8800D40 (HiBy 2.0 drivers)" :
+             sl_net_aic_state() == 1 ? "an AIC8800D40" :
              sl_net_aic_state() == 0 ? "an AIC8800D40 (no driver: needs the 2.0 boot menu)" :
              "an AIC8800D40 (its driver failed to load)",
              drivers[0] ? drivers : "none loaded");
@@ -363,7 +369,7 @@ static const struct sl_wifi_ap demo_aps[] = {
 };
 bool sl_net_wifi_power(bool on)
 {
-    if (on && sl_net_wireless_unsupported()) { wifi_last_error = "this R1's AIC8800 wireless chip is not supported yet"; return false; }
+    if (on && sl_net_wireless_unsupported()) { wifi_last_error = "M6 supplicant not answering"; return false; }
     demo_on = on; if (!on) demo_connected = false; return true;
 }
 bool sl_net_wifi_radio_missing(void) { return false; }
@@ -435,18 +441,65 @@ int sl_net_get(const char *url, char *out, size_t cap)
 bool sl_net_share_start(void) { return true; }
 void sl_net_share_stop(void) {}
 #else
+/* The sandbox serves the player no exec: /usr/sbin/wpa_cli is not there and
+ * even the in-tree binaries are unreachable, so the ctrl protocol is spoken
+ * inline. The supplicant's socket is root:root in another namespace. */
+static int wpa_talk(const char *cmd, char *out, size_t cap)
+{
+    static const char *const socks[] = { "/run/ws/wlan0", "/run/wpa_supplicant/wlan0", NULL };
+    if (cap < 2) return -1;
+    out[0] = '\0';
+    int fd = -1;
+    for (int i = 0; socks[i] && fd < 0; i++)
+    {
+        if (access(socks[i], F_OK)) continue;
+        int s = socket(AF_UNIX, SOCK_DGRAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
+        if (s < 0) return -1;
+        /* wpa_supplicant replies to the sender's address; an unbound client hangs in recv. */
+        struct sockaddr_un local = { .sun_family = AF_UNIX };
+        if (bind(s, (struct sockaddr *)&local, sizeof(sa_family_t)) < 0) { close(s); return -1; }
+        struct sockaddr_un a;
+        memset(&a, 0, sizeof a);
+        a.sun_family = AF_UNIX;
+        snprintf(a.sun_path, sizeof a.sun_path, "%s", socks[i]);
+        if (!connect(s, (struct sockaddr *)&a, sizeof a)) fd = s; else close(s);
+    }
+    if (fd < 0) return -1;
+    if (send(fd, cmd, strlen(cmd), 0) < 0) { close(fd); return -1; }
+    struct pollfd p = { .fd = fd, .events = POLLIN };
+    if (poll(&p, 1, 500) <= 0 || !(p.revents & POLLIN)) { close(fd); return -1; }
+    ssize_t n = recv(fd, out, cap - 1, 0);
+    close(fd);
+    if (n < 0) return -1;
+    out[n] = '\0';
+    if (n > 3 && out[0] >= '0' && out[0] <= '9' && out[3] == ' ') memmove(out, out + 4, (size_t)n - 3);
+    return 0;
+}
+
+
 static int wpa(char *out, size_t cap, const char *a1, const char *a2, const char *a3, const char *a4)
 {
-    const char *argv[] = { "wpa_cli", "-i", "wlan0", a1, a2, a3, a4, NULL };
-    return net_run(out, cap, 8000, argv);
+    /* the player has no exec in its sandbox, so the command goes to the socket */
+    char cmd[512], reply[8192];
+    int n = snprintf(cmd, sizeof cmd, "%s%s%s%s%s%s%s",
+                     a1, a2 ? " " : "", a2 ? a2 : "",
+                     a3 ? " " : "", a3 ? a3 : "",
+                     a4 ? " " : "", a4 ? a4 : "");
+    if (n < 0 || (size_t)n >= sizeof cmd) return -1;
+    for (char *p = cmd; *p && *p != ' '; p++) *p = (char)toupper((unsigned char)*p);
+    if (wpa_talk(cmd, reply, sizeof reply)) return -1;
+    if (out && cap) snprintf(out, cap, "%s", reply);
+    return !strncmp(reply, "FAIL", 4);
 }
+
 
 static bool wpa_ready(void)
 {
     char out[32];
-    const char *argv[] = { "wpa_cli", "-i", "wlan0", "ping", NULL };
-    return net_run(out, sizeof out, 1500, argv) == 0 && !strncmp(out, "PONG", 4);
+    return wpa_talk("PING", out, sizeof out) == 0 && !strncmp(out, "PONG", 4);
 }
+
+bool sl_net_wifi_up(void) { return wpa_ready(); }
 
 static bool wpa_ok(const char *a1, const char *a2, const char *a3, const char *a4)
 {
@@ -495,16 +548,25 @@ static void wpa_unescape(char *dst, size_t n, const char *src, size_t len)
 }
 
 /* the saved network with this name: its id, or -1 */
+/* list_networks with a double tab before the name (tabs=1): the plain form
+ * puts the BSSID there, which is all "-" until wpa_supplicant has assigned one */
+static int wpa_networks(char *out, size_t cap)
+{
+    return wpa_talk("LIST_NETWORKS", out, cap);
+}
+
+
 static int wpa_saved_id(const char *ssid)
 {
     static char out[4096];
-    if (wpa(out, sizeof out, "list_networks", NULL, NULL, NULL)) return -1;
+    if (wpa_networks(out, sizeof out)) return -1;
     char *line = strchr(out, '\n');           /* skip the header */
     while (line && *++line)
     {
         char *end = strchr(line, '\n');
         size_t len = end ? (size_t)(end - line) : strlen(line);
         char *tab = memchr(line, '\t', len);
+        tab = tab ? memchr(tab + 1, '\t', len - (size_t)(tab + 1 - line)) : NULL;
         if (tab)
         {
             char *tab2 = memchr(tab + 1, '\t', len - (size_t)(tab + 1 - line));
@@ -561,9 +623,11 @@ static bool aic_wifi_power(bool on)
 bool sl_net_wifi_power(bool on)
 {
 #ifdef FIIO_M6_LINUX
+    /* the radio is always on under Linux, and the page reaches its list only
+     * through a scan job, which needs this job to succeed first */
     (void)on;
-    wifi_last_error = "M6 Wi-Fi is managed by Linux; player radio control disabled";
-    return false;
+    wifi_last_error = NULL;
+    return true;
 #endif
     wifi_last_error = NULL;
     net_start_error[0] = '\0';
@@ -660,7 +724,7 @@ bool sl_net_wifi_radio_missing(void)
  * into state when it is not NULL; empty when the supplicant is not up. */
 static void wifi_status(struct sl_wifi_status *s, char *state, size_t n)
 {
-    static char out[2048];
+    char out[2048];
     memset(s, 0, sizeof *s);
     if (state) state[0] = '\0';
     if (access("/sys/class/net/wlan0", F_OK)) return;
@@ -713,9 +777,11 @@ int sl_net_wifi_scan(struct sl_wifi_ap *aps, int max)
     net_start_error[0] = '\0';
     /* FAIL-BUSY: the supplicant is already scanning (it does right after
      * it starts) or joining; its results are as good as ours */
-    if (wpa(out, sizeof out, "scan", NULL, NULL, NULL) ||
+    int rc = wpa(out, sizeof out, "scan", NULL, NULL, NULL);
+    if (rc < 0 ||
         (strncmp(out, "OK", 2) && strncmp(out, "FAIL-BUSY", 9))) {
-        wifi_last_error = "wpa_cli scan failed";
+        /* Fixed labels only: a scan must never log credentials or raw supplicant text. */
+        wifi_last_error = rc < 0 ? "SCAN transport failure" : "wpa_cli scan failed";
         return -1;
     }
     for (int tries = 0; ; tries++)
@@ -767,10 +833,11 @@ static bool wpa_temp_disabled(const char *id)
 {
     static char out[4096];
     size_t n = strlen(id);
-    if (wpa(out, sizeof out, "list_networks", NULL, NULL, NULL)) return false;
+    if (wpa_networks(out, sizeof out)) return false;
     for (char *line = out; line; line = strchr(line, '\n'), line = line ? line + 1 : NULL)
     {
-        if (strncmp(line, id, n) || line[n] != '\t') continue;
+        const char *tab = strchr(line, '\t');
+        if (strncmp(line, id, n) || !tab || (size_t)(tab - line) != n) continue;
         char *end = strchr(line, '\n');
         if (end) *end = '\0';
         return strstr(line, "[TEMP-DISABLED]") != NULL;
@@ -800,12 +867,16 @@ bool sl_net_wifi_connect_ex(const char *ssid, const char *psk, bool hidden)
         if (hidden && !wpa_ok("set_network", id, "scan_ssid", "1")) goto failed;   /* ask for it by name */
         if (psk && *psk)
         {
+            if (!wpa_ok("set_network", id, "key_mgmt", "WPA-PSK")) goto failed;
             if (!wpa_quote(quoted, sizeof quoted, psk) ||
                 !wpa_ok("set_network", id, "psk", quoted)) goto failed;
         }
         else if (!wpa_ok("set_network", id, "key_mgmt", "NONE")) goto failed;
     }
     snprintf(id, sizeof id, "%d", nid);
+    /* set_network stores the network disabled; on M6 firmware select_network alone
+     * leaves it DISABLED and the join never starts. Exercise it, then select it. */
+    if (!wpa_ok("enable_network", id, NULL, NULL)) goto failed;
     if (!wpa_ok("select_network", id, NULL, NULL)) goto failed;
     /* What the supplicant got to says why a join failed. The udhcpc that
      * wifi_up.sh started may be resting up to 20 s between attempts, or
@@ -849,6 +920,10 @@ bool sl_net_wifi_connect_ex(const char *ssid, const char *psk, bool hidden)
         }
     }
     bool ok = st.connected && !strcmp(st.ssid, ssid);
+    /* One line per join: the page shows the reason, the log shows the state it saw,
+     * which is the only way to tell a missing DHCP answer from a wrong password. */
+    sl_log("join: ssid=%s id=%d added=%d state=%s connected=%d reason=%s", ssid, nid, added,
+           state, (int)st.connected, wifi_last_error ? wifi_last_error : "-");
     if (!ok) goto failed;
     wifi_last_error = NULL;
     if (added && saved >= 0)
@@ -1441,7 +1516,7 @@ static size_t device_xml(char *o, size_t n)
         "<?xml version=\"1.0\"?><root xmlns=\"urn:schemas-upnp-org:device-1-0\" xmlns:dlna=\"urn:schemas-dlna-org:device-1-0\">"
         "<specVersion><major>1</major><minor>0</minor></specVersion><device>"
         "<deviceType>" RENDERER "</deviceType><friendlyName>%s</friendlyName>"
-        "<manufacturer>GabagoolOS</manufacturer><modelName>HiBy R1</modelName><modelNumber>1</modelNumber>"
+        "<manufacturer>GabagoolOS</manufacturer><modelName>FiiO M6</modelName><modelNumber>1</modelNumber>"
         "<dlna:X_DLNADOC>DMR-1.50</dlna:X_DLNADOC><UDN>%s</UDN><serviceList>"
         "<service><serviceType>" AVT "</serviceType><serviceId>urn:upnp-org:serviceId:AVTransport</serviceId>"
         "<SCPDURL>/avt.xml</SCPDURL><controlURL>/ctl/avt</controlURL><eventSubURL>/evt/avt</eventSubURL></service>"
@@ -3319,7 +3394,7 @@ static const char rm_manifest[] =
     "{\"name\":\"GabagoolOS Remote\",\"short_name\":\"GabagoolOS\",\"id\":\"/\",\"start_url\":\"/?app\","
     "\"scope\":\"/\",\"display\":\"standalone\",\"orientation\":\"portrait\","
     "\"background_color\":\"#0d1219\",\"theme_color\":\"#0d1219\","
-    "\"description\":\"Play, pause, skip, search and queue on your HiBy R1 from your phone.\","
+    "\"description\":\"Play, pause, skip, search and queue on your FiiO M6 from your phone.\","
     "\"icons\":[{\"src\":\"/icon-192.png\",\"sizes\":\"192x192\",\"type\":\"image/png\",\"purpose\":\"any\"},"
     "{\"src\":\"/icon-512.png\",\"sizes\":\"512x512\",\"type\":\"image/png\",\"purpose\":\"any\"},"
     "{\"src\":\"/icon-512.png\",\"sizes\":\"512x512\",\"type\":\"image/png\",\"purpose\":\"maskable\"}]}";

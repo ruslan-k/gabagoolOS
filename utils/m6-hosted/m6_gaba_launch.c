@@ -75,6 +75,17 @@ int main(int argc,char **argv) {
     keep_backlight_fd("/sys/class/backlight/pwm_backlight/brightness",M6_BRIGHTNESS_FD);
     keep_backlight_fd("/sys/class/backlight/pwm_backlight/bl_power",M6_POWER_FD);
     if(mount(NULL,path,NULL,MS_BIND|MS_REMOUNT|MS_RDONLY|MS_NOSUID|MS_NODEV|MS_NOEXEC,NULL)<0)fail("readonly sys");
+    /* Only the supplicant control directory crosses the sandbox; it may be empty at boot.
+     * It is the host's own directory: made root:1023 0775 here so the gid-1023 player
+     * can search it, and the supplicant, which rebuilds /run/ws every boot, must
+     * write it the same way (umask 002 in m6-wifi-service.sh). */
+    if(mkdir("/run/ws",0775)<0 && errno!=EEXIST)fail("host wifi ctrl dir");
+    if(chown("/run/ws",0,1023)<0)fail("wifi ctrl owner");
+    if(chmod("/run/ws",0775)<0)fail("wifi ctrl mode");
+    join(path,"run");directory(path);
+    join(path,"run/ws");directory(path);
+    if(mount("/run/ws",path,NULL,MS_BIND,NULL)<0)fail("bind wifi ctrl");
+    if(mount(NULL,path,NULL,MS_BIND|MS_REMOUNT|MS_RDONLY|MS_NOSUID|MS_NODEV|MS_NOEXEC,NULL)<0)fail("readonly wifi ctrl");
     /* Test hook: the RAM image mounts the card under the old root, where the
      * chroot hides it; bind it to the path the player expects first. The card
      * must be the real vfat mount: binding usr/data makes statfs() report
@@ -124,6 +135,7 @@ int main(int argc,char **argv) {
         struct stat st;struct statvfs fs;
         if(stat("/dev/mem",&st)==0 || stat("/dev/mmcblk0",&st)==0)fail("raw device exposed");
         if(statvfs("/sys",&fs)<0 || !(fs.f_flag&ST_RDONLY))fail("sys not readonly");
+        if(statvfs("/run/ws",&fs)<0 || !(fs.f_flag&ST_RDONLY))fail("wifi ctrl not readonly");
         if(statvfs("/proc",&fs)<0 || !(fs.f_flag&ST_RDONLY))fail("proc not readonly");
         if(statvfs("/sys/class/backlight/pwm_backlight/brightness",&fs)<0 || !(fs.f_flag&ST_RDONLY))fail("brightness mount writable");
         if(fcntl(M6_BRIGHTNESS_FD,F_GETFL)<0 ||

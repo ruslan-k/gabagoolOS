@@ -522,7 +522,7 @@
 { "battery", "batterij" },
 { "songs", "nummers" },
 { "albums", "albums" },
-{ "HiBy R1 · Sour Air Spring update", "HiBy R1 · Sour Air Spring-update" },
+{ "FiiO M6 · Sour Air Spring update", "FiiO M6 · Sour Air Spring-update" },
 { "APPEARANCE", "WEERGAVE" },
 { "WALLPAPERS", "ACHTERGRONDEN" },
 { "TEXT", "TEKST" },

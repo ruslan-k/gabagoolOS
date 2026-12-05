@@ -522,7 +522,7 @@
 { "battery", "バッテリー" },
 { "songs", "曲" },
 { "albums", "アルバム" },
-{ "HiBy R1 · Sour Air Spring update", "HiBy R1 · Sour Airスプリングアップデート" },
+{ "FiiO M6 · Sour Air Spring update", "FiiO M6 · Sour Airスプリングアップデート" },
 { "APPEARANCE", "外観" },
 { "WALLPAPERS", "壁紙" },
 { "TEXT", "テキスト" },

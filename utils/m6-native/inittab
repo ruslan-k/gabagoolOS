@@ -3,5 +3,7 @@
 ::respawn:/usr/sbin/m6-adbd
 ::respawn:/usr/sbin/m6-dropbear
 ::respawn:/bin/sh /etc/m6-hw-probe.sh
+::respawn:/bin/sh /etc/m6-wifi-service.sh
+::respawn:/bin/sh /etc/m6-bt-service.sh
 ::ctrlaltdel:/sbin/reboot
 ::respawn:/etc/m6-gabagool.sh

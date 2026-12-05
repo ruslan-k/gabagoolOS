@@ -17,7 +17,7 @@ S="$BT_STATE"
 PHONE=AA:BB:CC:DD:EE:01
 case "${1:-}" in
 show) if [ -f "$S/powered" ]; then printf '\tPowered: yes\n'; else printf '\tPowered: no\n'; fi
-      printf '\tAlias: %s\n\tPairable: yes\n\tDiscoverable: no\n' "$(cat "$S/alias" 2>/dev/null || echo 'HiBy R1')" ;;
+      printf '\tAlias: %s\n\tPairable: yes\n\tDiscoverable: no\n' "$(cat "$S/alias" 2>/dev/null || echo 'FiiO M6')" ;;
 power) if [ "$2" = on ] && { [ -f "$S/wedged" ] || [ -f "$S/asleep" ]; }; then echo "Failed to set power on: org.bluez.Error.Failed"; exit 1; fi
        if [ "$2" = on ]; then touch "$S/powered"; echo "Changing power on succeeded";
        else rm -f "$S/powered"; echo "Changing power off succeeded"; fi ;;
@@ -36,7 +36,7 @@ trust|pair) echo ok ;;
 discoverable) echo "$2" > "$S/discoverable"; echo "Changing discoverable $2 succeeded" ;;
 pairable) echo "$2" > "$S/pairable"; echo "Changing pairable $2 succeeded" ;;
 system-alias) echo "$2" > "$S/alias"; echo "Changing $2 succeeded" ;;
-reset-alias) echo "HiBy R1" > "$S/alias"; echo "Changing  succeeded" ;;
+reset-alias) echo "FiiO M6" > "$S/alias"; echo "Changing  succeeded" ;;
 *) cat > /dev/null ;;
 esac
 EOF

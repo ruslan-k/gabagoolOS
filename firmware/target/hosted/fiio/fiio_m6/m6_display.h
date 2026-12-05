@@ -14,6 +14,9 @@ int m6_display_update(struct m6_display *, unsigned x, unsigned y,
                       size_t stride_pixels);
 /* Submit the accumulated dirty region via the existing fenced DECON ABI. */
 int m6_display_present(struct m6_display *);
+struct m6_cmd { uint8_t kind, value; int16_t x, y; int32_t code; };
+extern struct m6_cmd m6_pending;
+extern volatile int m6_shot;
 /* Disable scanout and release resources; return -1 on a detected failure. */
 int m6_display_close(struct m6_display *);
 #endif

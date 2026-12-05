@@ -29,7 +29,7 @@ static void (*wf_get_done)(bool ok, const char *text, int len);
 /* a join asked for while another job runs; it starts when that one ends */
 static char wf_join_ssid[33], wf_join_psk[64];
 static bool wf_join_pending, wf_join_has_psk, wf_join_hidden;
-#if defined(HIBY_LINUX) && !defined(SIMULATOR)
+#if (defined(HIBY_LINUX) || defined(FIIO_M6_LINUX)) && !defined(SIMULATOR)
 static pthread_mutex_t wf_lock = PTHREAD_MUTEX_INITIALIZER;
 #define WF_LOCK() pthread_mutex_lock(&wf_lock)
 #define WF_UNLOCK() pthread_mutex_unlock(&wf_lock)
@@ -62,6 +62,9 @@ static void rx_poll(void);
 static void *wf_worker(void *unused)
 {
     (void)unused;
+#if defined(FIIO_M6_LINUX)
+    uint64_t work_at = sl_perf_now_us();
+#endif
     struct wf_result r;
     memset(&r, 0, sizeof r);
     r.job = wf_job;
@@ -108,6 +111,11 @@ static void *wf_worker(void *unused)
     wf_res = r;
     wf_done = true;
     WF_UNLOCK();
+#if defined(FIIO_M6_LINUX)
+    if (r.job == WF_JOB_SCAN || r.job == WF_JOB_CONNECT)
+        sl_log("wf worker job=%d thread=%lu dt=%lu ms ok=%d", r.job, (unsigned long)pthread_self(),
+               (unsigned long)((sl_perf_now_us() - work_at) / 1000), r.ok);
+#endif
     return NULL;
 }
 
@@ -129,6 +137,12 @@ static void wf_job_cb(lv_timer_t *timer)
     sl_sub_online(wf_st.connected);
     sl_abs_online(wf_st.connected);
     if (wf_st.connected && !was_connected) lyr_online();   /* lyrics that were waiting for it */
+#ifdef FIIO_M6_LINUX
+    /* One line per finished job: the page is the only witness of a scan, and
+     * a log line separates "never ran" from "ran and found nothing". */
+    sl_log("wifi job %d ok=%d count=%d error=%s", r.job, r.ok, r.count,
+           r.error[0] ? r.error : "-");
+#endif
     wf_busy = false;
     wf_job = WF_JOB_NONE;
     const char *msg = NULL;
@@ -245,6 +259,9 @@ static void wf_job_cb(lv_timer_t *timer)
     if (wf_page_obj && (changed || joining || (r.job != WF_JOB_STATUS && r.job != WF_JOB_NTP &&
                                                r.job != WF_JOB_GET))) wf_rebuild();
     wf_tick_update();
+#ifdef FIIO_M6_LINUX
+    if (!wf_st.on && !wf_busy && !wf_scan_requested) wf_scan_requested = true;   /* the radio never powers */
+#endif
     if (wf_scan_requested && wf_st.on && !wf_busy) {
         wf_scan_requested = false;
         wf_begin(WF_JOB_SCAN);
@@ -267,21 +284,32 @@ static bool wf_fetch(const char *url, size_t cap, void (*done)(bool ok, const ch
     wf_get_done = NULL;
     return false;
 }
+
 static bool wf_begin(int job)
 {
-    if (wf_busy || sl_net_wireless_unsupported()) return false;   /* an AIC8800 unit: no radio to ask */
+    if (wf_busy) return false;
+#if defined(FIIO_M6_LINUX)
+    uint64_t begin_at = sl_perf_now_us();
+    if (job == WF_JOB_SCAN || job == WF_JOB_CONNECT)
+        sl_log("wf begin job=%d thread=%lu", job, (unsigned long)pthread_self());
+#endif
     wf_busy = true;
     wf_job = job;
-#if defined(HIBY_LINUX) && !defined(SIMULATOR)
+#if (defined(HIBY_LINUX) || defined(FIIO_M6_LINUX)) && !defined(SIMULATOR)
     pthread_t t;
     if (pthread_create(&t, NULL, wf_worker, NULL)) { wf_busy = false; wf_job = WF_JOB_NONE; return false; }
     pthread_detach(t);
 #else
-    wf_worker(NULL);                      /* the pretend radio answers at once */
+    wf_worker(NULL);                      /* simulator's pretend radio answers at once */
 #endif
     if (!wf_job_timer) wf_job_timer = lv_timer_create(wf_job_cb, 100, NULL);
     lv_timer_reset(wf_job_timer);
     lv_timer_resume(wf_job_timer);
+#if defined(FIIO_M6_LINUX)
+    if (job == WF_JOB_SCAN || job == WF_JOB_CONNECT)
+        sl_log("wf begin done job=%d thread=%lu dt=%lu ms", job, (unsigned long)pthread_self(),
+               (unsigned long)((sl_perf_now_us() - begin_at) / 1000));
+#endif
     return true;
 }
 
@@ -463,7 +491,9 @@ static void wf_tick(lv_timer_t *timer)
     (void)timer;
     ap_poll();
     dl_poll();
+#ifndef FIIO_M6_LINUX
     if (sl_net_wireless_unsupported()) { lv_timer_pause(wf_tick_timer); return; }
+#endif
     if (!global_settings.sloppy_wifi) { wf_tick_update(); return; }   /* pauses once the audio has stopped */
     if (wf_rest_tick()) return;
     if (wf_busy) return;
@@ -538,8 +568,10 @@ static void wf_power_cb(lv_event_t *e)
 /* the control centre shortcut */
 static void qp_wifi_toggle(void)
 {
-    if (sl_net_wireless_unsupported()) { toast_warn("Wi-Fi isn't supported on this R1 yet"); return; }
     if (wf_busy) { toast_warn("Wi-Fi is busy. Please retry."); return; }
+#ifndef FIIO_M6_LINUX
+    if (sl_net_wireless_unsupported()) { toast_warn("Wi-Fi isn't supported on this R1 yet"); return; }
+#endif
     global_settings.sloppy_wifi = !global_settings.sloppy_wifi;
     wf_power_failures = 0;
     wf_power_retry_at = 0;
@@ -603,7 +635,7 @@ static void wf_join_ex(const char *ssid, const char *psk, bool hidden)
     strlcpy(wf_join_psk, psk ? psk : "", sizeof wf_join_psk);
     wf_join_pending = true;
     wf_join_next();                       /* or when the running job ends */
-    lv_async_call(wf_rebuild_async, NULL);
+    lv_async_call(wf_rebuild_async, NULL);   /* the row says Connecting… at once */
 }
 static void wf_join(const char *ssid, const char *psk) { wf_join_ex(ssid, psk, false); }
 static void wf_other_cb(lv_event_t *e) { (void)e; wf_other_page(); }
@@ -650,7 +682,9 @@ static void wf_rebuild(void)
     if (!wf_page_obj) return;
     int scroll = lv_obj_get_scroll_y(wf_body);
     lv_obj_clean(wf_body);
+#ifndef FIIO_M6_LINUX
     if (sl_net_wireless_unsupported()) { sl_wireless_gone(wf_body, IC_WIFI, "Wi-Fi isn't supported on this R1 yet"); return; }
+#endif
 
     char line[96];
     const char *state;
@@ -675,13 +709,19 @@ static void wf_rebuild(void)
     else
     {
         g = set_group(wf_body, "NETWORKS");
-        set_action(g, LV_SYMBOL_REFRESH, 0x0aa9c7, wf_job == WF_JOB_SCAN ? "Looking for networks..." : "Scan for networks",
-                   NULL, wf_scan_cb, NULL);
+        /* Joining takes up to 30 s with nothing moving on the page: say so in the row. */
+        char join_label[64];
+        if (wf_job == WF_JOB_CONNECT || wf_join_pending)
+            snprintf(join_label, sizeof join_label, "Connecting to %s...", wf_arg_ssid[0] ? wf_arg_ssid : wf_join_ssid);
+        else
+            strlcpy(join_label, wf_job == WF_JOB_SCAN ? "Looking for networks..." : "Scan for networks", sizeof join_label);
+        set_action(g, LV_SYMBOL_REFRESH, 0x0aa9c7, join_label, NULL, wf_scan_cb, NULL);
         for (int i = 0; i < wf_count; i++)
         {
             bool here = wf_st.connected && !strcmp(wf_st.ssid, wf_aps[i].ssid);
             char sub[80];
-            snprintf(sub, sizeof sub, "%s · %s", here ? sl_tr("Connected") : wf_aps[i].saved ? sl_tr("Saved") :
+            const char *joining = (wf_job == WF_JOB_CONNECT || wf_join_pending) && !strcmp(wf_aps[i].ssid, wf_join_ssid) ? sl_tr("Connecting…") : NULL;
+            snprintf(sub, sizeof sub, "%s · %s", joining ? joining : here ? sl_tr("Connected") : wf_aps[i].saved ? sl_tr("Saved") :
                      wf_aps[i].secure ? sl_tr("Password") : sl_tr("Open"), sl_tr(wf_bars(wf_aps[i].signal)));
             lv_obj_t *row = set_action_sub(g, LV_SYMBOL_WIFI,
                                            here ? C_ACCENT_UI : wf_aps[i].saved ? 0x0aa9c7 : 0x66738a,

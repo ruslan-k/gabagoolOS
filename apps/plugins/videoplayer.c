@@ -25,7 +25,7 @@
  * and feeds the PCM mixer. A clip too heavy for the processor loses
  * frames, never sound.
  *
- * Keys (HiBy R1):
+ * Keys (FiiO M6):
  *   Power         play / pause          Long Power  stop
  *   Play / Next   back / forward 10 s   Vol Up/Down volume
  *   Power + Next  turn the picture      Power + Play  how it fits

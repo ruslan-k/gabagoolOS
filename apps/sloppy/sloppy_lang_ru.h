@@ -522,7 +522,7 @@
 { "battery", "заряд" },
 { "songs", "песен" },
 { "albums", "альбомов" },
-{ "HiBy R1 · Sour Air Spring update", "HiBy R1 · обновление Sour Air Spring" },
+{ "FiiO M6 · Sour Air Spring update", "FiiO M6 · обновление Sour Air Spring" },
 { "APPEARANCE", "ВНЕШНИЙ ВИД" },
 { "WALLPAPERS", "ОБОИ" },
 { "TEXT", "ТЕКСТ" },

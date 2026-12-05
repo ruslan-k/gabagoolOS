@@ -129,7 +129,7 @@ static void er_page(void)
     er_row(g, LV_SYMBOL_EDIT, 0xe89a1c, "Logs", "The player's log and the battery history");
     g = set_group(body, "Kept");
     er_row(g, LV_SYMBOL_DIRECTORY, 0xe89a1c, "Your files", "Music, playlists, pictures, books, games and everything else on the card");
-    er_row(g, LV_SYMBOL_WIFI, 0x0aa9c7, "Wi-Fi and Bluetooth", "Saved networks and paired devices, which HiBy's own firmware shares");
+    er_row(g, LV_SYMBOL_WIFI, 0x0aa9c7, "Wi-Fi and Bluetooth", "Saved networks and paired devices, which the stock firmware shares");
     opt_note(body, "The player restarts and opens as it did the first time.");
     g = set_group(body, NULL);
     lv_obj_set_style_margin_top(g, SL_GUTTER + SL_SP_XS, 0);

@@ -522,7 +522,7 @@
 { "battery", "baterie" },
 { "songs", "skladeb" },
 { "albums", "alb" },
-{ "HiBy R1 · Sour Air Spring update", "HiBy R1 · aktualizace Sour Air Spring" },
+{ "FiiO M6 · Sour Air Spring update", "FiiO M6 · aktualizace Sour Air Spring" },
 { "APPEARANCE", "VZHLED" },
 { "WALLPAPERS", "TAPETY" },
 { "TEXT", "TEXT" },
