@@ -4180,6 +4180,7 @@ static void mini_update(void)
 static int volume_pct(void);
 static int volume_snap(int v);
 static void statusbar_update(void);
+static const struct tm *sl_clock(void);   /* one clock for the bar and the lock screen */
 #include "sloppy_lockplayer.inc"
 
 /* ----------------------------------------------------------- status bar */
@@ -4334,6 +4335,30 @@ static void sb_place(void)
     }
     else lv_obj_align(sb_batt, LV_ALIGN_RIGHT_MID, -16, 0);
 }
+static const struct tm *sl_clock(void)
+{
+    static struct tm base;
+    static uint32_t base_ms, next_ms;
+    static bool started;
+    uint32_t now = sl_ms();
+    if (!started || (int32_t)(now - next_ms) >= 0)
+    {
+        base = *get_time();
+        base_ms = now;
+        next_ms = now + 60000;
+        started = true;
+        return &base;
+    }
+    /* between reads the clock advances on the tick counter, not frozen */
+    static struct tm shown;
+    shown = base;
+    time_t t = mktime(&shown);
+    if (t == (time_t)-1) return &base;
+    t += (time_t)((now - base_ms) / 1000);
+    struct tm *moved = localtime(&t);
+    if (moved) shown = *moved;
+    return &shown;
+}
 static void statusbar_update(void)
 {
     char b[32];
@@ -4346,19 +4371,7 @@ static void statusbar_update(void)
     label_if_changed(sb_vol_n, b);
     const char *vt = lv_label_get_text(sb_vol);
     lv_obj_align(sb_vol_n, LV_ALIGN_LEFT_MID, 16 + lv_text_get_width(vt, strlen(vt), sf, 0) + space, 0);
-    /* The clock only has to keep up with a minute, and the system clock
-     * costs 252 ms a call here (measured in rtc_read_datetime): the time() in
-     * the player's libc blocks. Read it once and let the minute pass on the
-     * player's own tick counter. */
-    static struct tm clock_tm;
-    static int32_t clock_next_ms = -60000;
-    int32_t now_ms = (int32_t)sl_ms();
-    if (clock_tm.tm_year == 0 || (int32_t)(now_ms - clock_next_ms) >= 0)
-    {
-        clock_tm = *get_time();
-        clock_next_ms = now_ms + 45000;
-    }
-    clock_text(b, sizeof b, &clock_tm);
+    clock_text(b, sizeof b, sl_clock());
     label_if_changed(sb_clock, b);
     int level = battery_level();
     const char *icon = level > 80 ? LV_SYMBOL_BATTERY_FULL : level > 55 ? LV_SYMBOL_BATTERY_3 :

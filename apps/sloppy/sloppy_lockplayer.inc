@@ -211,7 +211,7 @@ static void lp_clock_update(void)
                                          "Thursday", "Friday", "Saturday" };
     static const char *const months[] = { "January", "February", "March", "April", "May",
         "June", "July", "August", "September", "October", "November", "December" };
-    struct tm *tm = get_time();
+    const struct tm *tm = sl_clock();
     char b[40];
     int hour = tm->tm_hour;
     if (global_settings.timeformat)
