@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Sandbox for the device deploy transaction: no root, no real targets."""
+import fcntl
 import hashlib
 import os
 import shutil
@@ -53,6 +54,7 @@ class Sandbox:
             new.append(f'{sha(cand)}  {name}')
         (self.here / 'old.sha256').write_text('\n'.join(old) + '\n')
         (self.here / 'new.sha256').write_text('\n'.join(new) + '\n')
+        shutil.copyfile(self.here / 'old.sha256', self.here / 'committed.sha256')
         if break_backup:
             # Corrupt the backup *and* its staged copy so only the manifest check
             # can catch it (a mismatch against the live target is caught earlier).
@@ -72,7 +74,7 @@ class Sandbox:
             shutil.copyfile(self.here / which / n, self.target(n))
 
     def env(self):
-        return dict(os.environ, M6_DEPLOY_POLL='0.2', M6_DEPLOY_TEST='1',
+        return dict(os.environ, M6_DEPLOY_POLL='0.2', M6_DEPLOY_RECOVER_WAIT='2', M6_DEPLOY_TEST='1',
                     M6_DEPLOY_DEBUG_STDERR='1',
                     M6_DEPLOY_ROOT=str(self.root), M6_DEPLOY_STOP=str(self.stopfile),
                     M6_POWER_LATCH=str(self.power_latch),
@@ -139,6 +141,39 @@ class DeployTest(unittest.TestCase):
         for n in NAMES:
             self.assertEqual(self.box.target(n).read_bytes(),
                              (self.box.here / 'new' / n).read_bytes(), n)
+
+    def test_test_mode_rejects_root_as_a_target(self):
+        env = self.box.env()
+        env['M6_DEPLOY_ROOT'] = '/'
+        out = subprocess.run(['/bin/sh', str(self.box.script), 'status'],
+                             capture_output=True, text=True, env=env)
+        self.assertNotEqual(out.returncode, 0)
+        self.assertIn('test root cannot be production', out.stdout)
+
+    def test_missing_committed_manifest_refuses_before_stop(self):
+        (self.box.here / 'committed.sha256').unlink()
+        out = self.box.start(2)
+        self.assertNotEqual(out.returncode, 0)
+        self.assertIn('old snapshot differs from committed triple', out.stdout)
+        self.assert_targets_original()
+
+    def test_drifted_restored_state_is_recovered_not_noop(self):
+        (self.box.here / 'state').write_text('RESTORED\n')
+        self.box.target('rockbox.m6').write_bytes(b'foreign\n')
+        out = self.box.cmd('recover')
+        self.assertIn('DEPLOY_RESTORED', out.stdout)
+        self.assert_targets_original()
+        self.assertEqual((self.box.here / 'committed.sha256').read_bytes(),
+                         (self.box.here / 'old.sha256').read_bytes())
+
+    def test_failed_state_write_before_stop_does_not_replace_targets(self):
+        (self.box.here / 'state.tmp').mkdir()
+        out = self.box.start(2)
+        self.assertNotEqual(out.returncode, 0)
+        for n in NAMES:
+            self.assertEqual(self.box.target(n).read_bytes(),
+                             (self.box.here / 'old' / n).read_bytes())
+        self.assertFalse(self.box.stopfile.exists())
 
     def test_check_passes_on_clean_tree(self):
         out = self.box.cmd('check')
@@ -285,12 +320,17 @@ class DeployTest(unittest.TestCase):
                              (self.box.here / 'old' / n).read_bytes(), n)
 
     def test_concurrent_session_is_refused(self):
-        (self.box.here / 'task').mkdir()
-        (self.box.here / 'task' / 'pid').write_text('1\n')
-        out = self.box.cmd('start', '2')
+        with (self.box.here / 'task.lock').open('w') as fd:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            out = self.box.cmd('start', '2')
         self.assertNotEqual(out.returncode, 0)
         self.assertIn('DEPLOY_BUSY', out.stdout)
-        self.box.cleanup_lock = True
+
+    def test_stale_task_file_does_not_block_crash_recovery(self):
+        (self.box.here / 'task.lock').write_text('stale\n')
+        out = self.box.start(2)
+        self.assertIn('DEPLOY_RESTORED', out.stdout)
+        self.assert_targets_original()
 
     def test_rollback_only_refuses_accept(self):
         env = self.box.env()
@@ -419,7 +459,10 @@ class DeployTest(unittest.TestCase):
             time.sleep(0.4)
             out = self.box.cmd('start', '2')
             self.assertIn('DEPLOY_PLAYER_RUNNING', out.stdout + out.stderr)
-            self.assert_targets_original()
+            for n in NAMES:
+                self.assertEqual(self.box.target(n).read_bytes(),
+                                 (self.box.here / 'old' / n).read_bytes())
+            self.assertTrue(self.box.stopfile.exists(), 'cannot release STOP while player owns EXEC')
         finally:
             holder.kill()
             holder.wait()
@@ -447,6 +490,94 @@ class DeployTest(unittest.TestCase):
         self.assertIn('::respawn:/etc/m6-brain.sh', inittab)
         self.assertNotIn('respawn:/etc/m6-gabagool.sh', inittab)
 
+
+    def test_recovery_after_runtime_filesystem_loss_uses_persistent_backup(self):
+        persistent = self.box.tmp / 'data/m6-deploy/prod'
+        persistent.parent.mkdir(parents=True)
+        shutil.copytree(self.box.here, persistent)
+        (persistent / 'state').write_text('INSTALLING\n')
+        (persistent / 'journal').write_text(
+            f'rockbox.m6 {sha((persistent / "new/rockbox.m6").read_bytes())}\n')
+        self.box.target('rockbox.m6').write_bytes((persistent / 'new/rockbox.m6').read_bytes())
+        driver = self.box.tmp / 'driver.sh'
+        shutil.copyfile(self.box.script, driver)
+        shutil.rmtree(self.box.here)
+        self.box.here.mkdir()  # /run was lost; persistent state did not move
+        env = self.box.env()
+        env['M6_DEPLOY_STATE_DIR'] = str(persistent)
+        out = subprocess.run(['/bin/sh', str(driver), 'recover'],
+                             capture_output=True, text=True, env=env, timeout=10)
+        self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
+        self.assertEqual((persistent / 'state').read_text(), 'RESTORED\n')
+        self.assertEqual((persistent / 'committed.sha256').read_bytes(),
+                         (persistent / 'old.sha256').read_bytes())
+        for n in NAMES:
+            self.assertEqual(self.box.target(n).read_bytes(), (persistent / 'old' / n).read_bytes())
+
+    def test_gate_and_deployer_cooperate_on_stop_and_recovery(self):
+        # Both real shell scripts, one transaction state and two actual flock
+        # locks. The fake supervisor is the only replacement: it honors STOP.
+        sup = self.box.target('m6-gabagool.sh')
+        flag = self.box.tmp / 'supervisor-starts'
+        sup.write_text(f'#!/bin/sh\necho started >> "{flag}"\n'
+                       f'while [ ! -e "{self.box.stopfile}" ]; do sleep 0.1; done\n')
+        sup.chmod(0o755)
+        shutil.copyfile(sup, self.box.here / 'old/m6-gabagool.sh')
+        man = (self.box.here / 'old.sha256').read_text().splitlines()
+        (self.box.here / 'old.sha256').write_text('\n'.join(
+            f'{sha(sup.read_bytes())}  m6-gabagool.sh'
+            if l.endswith('  m6-gabagool.sh') else l for l in man) + '\n')
+        shutil.copyfile(self.box.here / 'old.sha256', self.box.here / 'committed.sha256')
+        (self.box.here / 'state').write_text('RESTORED\n')
+        gate = (SCRIPT.parent.parent / 'm6-player-gate.sh').read_text()
+        substitutions = {
+            'SUP=/etc/m6-gabagool.sh': f'SUP={sup}',
+            'EXEC=/run/m6-player-exec.lock': f'EXEC={self.box.exec_lock}',
+            'DEPLOY=/run/m6-deploy.lock': f'DEPLOY={self.box.tmp / "deploy.lock"}',
+            'SESSION=/data/m6-deploy/prod': f'SESSION={self.box.here}',
+            'START=/run/m6-brain.start': f'START={self.box.tmp / "brain.start"}',
+            'LOG=/data/m6-gate.log': f'LOG={self.box.tmp / "gate.log"}',
+            'target=/data/local/br/opt/gabagool/rockbox.m6':
+                f'target={self.box.target("rockbox.m6")}',
+            'target=/usr/sbin/m6-gaba-launch':
+                f'target={self.box.target("m6-gaba-launch")}',
+        }
+        for before, after in substitutions.items():
+            self.assertIn(before, gate)
+            gate = gate.replace(before, after)
+        gate = gate.replace('sleep 5', 'sleep 0.1')
+        gate_path = self.box.tmp / 'gate.sh'
+        gate_path.write_text(gate)
+        first = subprocess.Popen(['/bin/sh', str(gate_path)], stdout=subprocess.DEVNULL,
+                                 stderr=subprocess.DEVNULL)
+        try:
+            end = time.monotonic() + 4
+            while not flag.exists() and time.monotonic() < end:
+                time.sleep(0.05)
+            self.assertTrue(flag.exists(), 'gate did not start the baseline supervisor')
+            run = self.box.cmd('start', '4', 'rollback-only', timeout=30)
+            self.assertIn('DEPLOY_INSTALLED', run.stdout + self.box.log())
+            self.assertIn('DEPLOY_RESTORED', run.stdout + self.box.log())
+            self.assertEqual(first.wait(timeout=3), 0)
+            self.assertEqual(self.box.state(), 'RESTORED')
+            self.assertEqual((self.box.here / 'committed.sha256').read_bytes(),
+                             (self.box.here / 'old.sha256').read_bytes())
+            self.assert_targets_original()
+            second = subprocess.Popen(['/bin/sh', str(gate_path)], stdout=subprocess.DEVNULL,
+                                      stderr=subprocess.DEVNULL)
+            try:
+                end = time.monotonic() + 4
+                while (not flag.exists() or len(flag.read_text().splitlines()) < 2) and time.monotonic() < end:
+                    time.sleep(0.05)
+                self.assertEqual(len(flag.read_text().splitlines()), 2)
+            finally:
+                if second.poll() is None:
+                    second.kill()
+                second.wait(timeout=3)
+        finally:
+            if first.poll() is None:
+                first.kill()
+            first.wait(timeout=3)
 
     def test_recovery_survives_a_lost_run_filesystem(self):
         # Everything the recovery needs must live in the session directory:
@@ -509,7 +640,7 @@ class DeployTest(unittest.TestCase):
         self.assertEqual(self.box.state(), 'MIXED')
         self.assertTrue(self.box.stopfile.exists(), 'hold dropped on a mixed tree')
 
-    def test_lock_refusal_leaves_state_and_hold_untouched(self):
+    def test_lock_refusal_preserves_persistent_restore_intent_and_hold(self):
         holder = subprocess.Popen(['flock', '-x', str(self.box.exec_lock), 'sleep', '20'])
         try:
             time.sleep(0.4)
@@ -518,8 +649,8 @@ class DeployTest(unittest.TestCase):
             out = self.box.cmd('restore')
             self.assertNotEqual(out.returncode, 0)
             self.assertIn('DEPLOY_ABORT NO_EXCLUSIVE_ACCESS', out.stdout)
-            self.assertEqual(self.box.state(), 'idle')
-            self.assertTrue(self.box.stopfile.exists(), 'pre-mutation abort must not drop a hold')
+            self.assertEqual(self.box.state(), 'RESTORING')
+            self.assertTrue(self.box.stopfile.exists(), 'restore intent must hold until the owner is gone')
         finally:
             holder.kill(); holder.wait()
 
@@ -536,6 +667,8 @@ class DeployTest(unittest.TestCase):
             if proc.poll() is None:
                 proc.kill()
         self.assertEqual(self.box.state(), 'ACCEPTED')
+        self.assertEqual((self.box.here / 'committed.sha256').read_bytes(),
+                         (self.box.here / 'new.sha256').read_bytes())
         self.assertFalse(self.box.stopfile.exists())
         out = self.box.cmd('recover')
         self.assertIn('DEPLOY_RECOVER_NOTHING state=ACCEPTED', out.stdout)
@@ -553,7 +686,7 @@ class DeployTest(unittest.TestCase):
         gate = (SCRIPT.parent.parent / 'm6-player-gate.sh').read_text()
         self.assertIn('/run/m6-deploy.lock', src)
         self.assertIn('$FLOCK -x -n 8', src)          # mutation takes it exclusive
-        self.assertIn('$FLOCK -s -n 8', src)          # prepare takes it shared
+        self.assertIn('set_st INSTALLING', src)       # intent precedes lock acquisition
         self.assertIn('exec 8>>"$DEPLOY"', gate)
         self.assertIn('flock -s -n 8', gate)
 
