@@ -293,7 +293,8 @@ bool ogg_file_init(struct ogg_file* file, int fd, int type, int remaining)
 
 #define B64_START_CHAR '+'
 /* maps char codes to BASE64 codes ('A': 0, 'B': 1,... '+': 62, '-': 63 */
-const char b64_codes[] =
+/* signed: an entry of -1 means the byte is not base64 at all */
+static const signed char b64_codes[] =
 {   /* Starts from first valid base 64 char '+' with char code 43 (B64_START_CHAR)
      * For valid base64 chars: index in 0..63; for invalid: -1, for =: -2 */
     62, -1, -1, -1, 63, /* 43-47 (+ /) */
@@ -326,14 +327,14 @@ size_t base64_decode(const char *in, size_t in_len, unsigned char *out)
             }
             break;
         }
-        int index = in[i] - B64_START_CHAR;
-#ifdef SIMULATOR
+        /* Every target needs the bounds check, not just the simulator: a
+         * code below '+' wraps unsigned and would index past the table. */
+        int index = (unsigned char)in[i] - B64_START_CHAR;
         if (index < 0 || index >= (int)ARRAYLEN(b64_codes) || b64_codes[index] < 0)
         {
             DEBUGF("Invalid base64 char: '%c', char code: %i.\n", in[i], in[i]);
             break;
         }
-#endif
         val = (val << 6) | b64_codes[index];
 
         if ((++i & 3) == 0)
