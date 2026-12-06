@@ -11,6 +11,12 @@
 #   XRUN in the log   -> audio broke; the soak proves nothing after that
 # Every abort writes the reason to the status file before stopping the pid.
 
+# One instance only: two monitors append to the same CSV and, worse, both act on
+# a fault. A third start on a live monitor exits quietly.
+LOCK=/data/local/gabagool/soak-monitor.lock
+exec 9>"$LOCK" || exit 1
+flock -n 9 || exit 0
+
 PID_FILE=/data/local/gabagool/soak.pid
 OUT=/data/local/gabagool/logs/soak.csv
 STATUS=/data/local/gabagool/logs/soak.status
