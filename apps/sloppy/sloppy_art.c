@@ -21,6 +21,7 @@
 #include <unistd.h>
 #include "string-extra.h"
 #include "kernel.h"
+#include "art_retry.inc"
 #include "file.h"
 #include "dir.h"
 #include "rbpaths.h"
@@ -100,7 +101,7 @@ static struct stb_job {
     int in_len;
     uint16_t *px;                    /* RGB565, out_w x out_h, fitted to the grid size */
     int out_w, out_h;
-    bool ok;
+    bool ok, oom, io;
     char source[MAX_PATH];
     pthread_t thread;
 } sj;
@@ -153,7 +154,7 @@ static void *stb_worker(void *arg)
     int w = 0, h = 0, comp = 0;
     unsigned char *rgb = stbi_load_from_memory(sj.in, sj.in_len, &w, &h, &comp, 3);
     free(sj.in); sj.in = NULL;
-    sj.ok = false;
+    sj.ok = false; sj.oom = sj.io = false;
     if (rgb && w > 0 && h > 0)
     {
         sj.px = stb_fit565(rgb, w, h, SL_ART_GRID, &sj.out_w, &sj.out_h);
@@ -239,6 +240,7 @@ static bool stb_start(int album, const char *path, long off, long size, bool ogg
     if (!in) return false;
     int fd = open(path, O_RDONLY);
     bool ok = fd >= 0 && lseek(fd, off, SEEK_SET) == off;
+    sj.io = !ok;
     /* a read blocks every Rockbox thread on the R1: 64 KiB at a time */
     for (long got = 0; ok && got < size; art_pause())
     {
@@ -248,6 +250,7 @@ static bool stb_start(int album, const char *path, long off, long size, bool ogg
     }
     if (fd >= 0) close(fd);
     if (ok && ogg_b64) ok = stb_ogg_picture(in, &size);
+    if (!ok) { sj.oom = !in; free(in); return false; }
     int w, h, comp;
     if (ok) ok = stbi_info_from_memory(in, (int)size, &w, &h, &comp) && w > 0 && h > 0;
     if (ok)
@@ -255,6 +258,7 @@ static bool stb_start(int album, const char *path, long off, long size, bool ogg
         long need_kb = (long)((uint64_t)w * h * 9 / 1024) + size / 1024;
         long avail = art_mem_available_kb();
         ok = avail < 0 ? (uint64_t)w * h <= 4000000u : need_kb + STB_HEADROOM_KB <= avail;
+        sj.oom = !ok;                   /* too big for the memory there is: not a miss */
         if (!ok) sl_log("art: %dx%d cover for album %d needs %ld KiB, %ld KiB free: skipped",
                         w, h, album, need_kb, avail);
     }
@@ -1250,7 +1254,7 @@ static void make_album(void)
     memset(&bm, 0, sizeof bm);
     size_t work_size = (size_t)SL_ART_GRID * SL_ART_GRID * 2 + JPEG_DECODE_OVERHEAD + 256 * 1024;
     unsigned char *work = malloc(work_size);
-    if (!work) { aj.again = true; aj.state = AJ_DONE; return; }
+    if (!work) { if (!art_retry_wanted(true, false, false, false)) miss_note(); aj.state = AJ_DONE; return; }
     bool decoded = decode_art(&aj, &bm, SL_ART_GRID, work, work_size);
     uint16_t *px = NULL;
     int w = bm.width, h = bm.height;
@@ -1266,7 +1270,7 @@ static void make_album(void)
     {
         if (stb_cand.have && stb_start(aj.album, stb_cand.path, stb_cand.off, stb_cand.size, stb_cand.ogg_b64))
         { aj.state = AJ_STB; return; }
-        miss_note();
+        if (!art_retry_wanted(!px && w > 0 && h > 0, false, sj.io, false)) miss_note();
     }
     else aj.ok = px && write_all_thumbs(px, w, h);
     free(px);
@@ -1287,7 +1291,7 @@ static void stb_finish(void)
             stamp_source(&aj.stamp, sj.source);
             aj.ok = write_all_thumbs(sj.px, sj.out_w, sj.out_h);
         }
-        if (!aj.ok) miss_note();
+        if (!aj.ok && !art_retry_wanted(sj.oom, !sj.ok && !sj.oom && !sj.io, sj.io, sj.ok)) miss_note();
     }
     free(sj.px); sj.px = NULL;
     sj_set(0);
