@@ -8359,6 +8359,21 @@ static void m6_cmd_poll(void)
     else if (!strcmp(w, "shot")) sl_screenshot();
     else if (!strcmp(w, "wifi")) sl_wifi_page();
     else if (!strcmp(w, "bluetooth")) sl_bt_page();
+    else if (!strncmp(w, "tap ", 4))
+    {
+        /* "tap <x> <y> [ms]": a finger down and up where the panel would
+         * report one, through the same path a real touch takes */
+        int x = -1, y = -1, ms = 80;
+        if (sscanf(w + 4, "%d %d %d", &x, &y, &ms) >= 2 && x >= 0 && y >= 0 && x < W && y < H)
+        {
+            /* queued like a real contact (a separate file: a command file
+             * cannot cross the player's own mount namespace) */
+            (void)ms;                     /* down and up in one report: a tap */
+            button_queue_post(BUTTON_TOUCHSCREEN, (intptr_t)((x << 16) | y));
+        }
+        else
+            sl_log("cmd: bad tap \"%s\"", w);
+    }
     else if (!strcmp(w, "bt-scan"))
     {
 #if defined(FIIO_M6_LINUX)
@@ -9540,11 +9555,12 @@ static void periodic(lv_timer_t *t)
     if (!wallpaper_screen_dark)
     {
         periodic_ui();
-        /* dark, the panel is only looked at for taps: nothing redraws, so
-         * nothing is presented, and the main loop can let the CPU rest
-         * between its own passes instead of spinning at the refresh rate */
-        sl_idle_rest = 1;
     }
+    /* dark, the panel is only looked at for taps: nothing redraws, so
+     * nothing is presented, and the main loop can let the CPU rest between
+     * its own passes instead of spinning at the refresh rate. The wait stays
+     * at the pass below this one, where a pass with a frame clears it. */
+    if (wallpaper_screen_dark) sl_idle_rest = 1;
     sl_mem_watch();                      /* dark too: the music plays on */
     q_poll();
     wv_poll();                           /* the waveform hears the song with the screen dark too */
