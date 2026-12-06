@@ -190,36 +190,42 @@ class BootGate(unittest.TestCase):
 class BootGuardTest(unittest.TestCase):
     """The 210 s guard must see the marker the supervisor actually writes."""
 
-    def run_guard(self, etc, run):
+    def run_guard(self, ready=None, old_etc=None, old_run=None):
         d = pathlib.Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, d, True)
         (d / 'etc').mkdir()
         (d / 'run').mkdir()
-        if etc:
-            (d / 'etc/m6-boot-accepted').write_text(etc)
-        if run is not None:
-            (d / 'run/m6-boot-accepted').write_text(run)
+        (d / 'boot_id').write_text('current-boot\n')
+        if ready is not None:
+            (d / 'ready').write_text(ready)
+        if old_etc is not None:
+            (d / 'etc/m6-boot-accepted').write_text(old_etc)
+        if old_run is not None:
+            (d / 'run/m6-boot-accepted').write_text(old_run)
         (d / 'etc/m6-gabagool-default').write_text('x')
-        src = (SRC / "m6-boot-guard.sh").read_text()
+        src = (SRC / 'm6-boot-guard.sh').read_text()
         src = src.replace('sleep 210', ':').replace('/etc/', f'{d}/etc/')
         src = src.replace('/run/', f'{d}/run/')
+        src = src.replace('/.m6-gabagool-ready', f'{d}/ready')
+        src = src.replace('/proc/sys/kernel/random/boot_id', f'{d}/boot_id')
         src = src.replace('exec /sbin/reboot -f', 'echo REBOOTED')
         r = subprocess.run(['/bin/sh', '-c', src], capture_output=True, text=True, timeout=10)
         kept = (d / 'etc/m6-gabagool-default').exists()
         return kept, 'REBOOTED' in r.stdout
 
-    def test_supervisor_marker_in_etc_keeps_the_default(self):
-        self.assertEqual(self.run_guard('M6_GABAGOOL_READY_V1\n', None), (True, False))
+    def test_current_boot_ready_keeps_default(self):
+        self.assertEqual(self.run_guard('current-boot\n'), (True, False))
 
-    def test_supervisor_marker_in_run_keeps_the_default(self):
-        self.assertEqual(self.run_guard(None, 'M6_GABAGOOL_READY_V1\n'), (True, False))
+    def test_old_markers_cannot_accept_a_missing_current_boot(self):
+        self.assertEqual(self.run_guard(old_etc='M6_GABAGOOL_READY_V1\n',
+                                        old_run='M6_GABAGOOL_READY_V1\n'), (False, True))
+        self.assertEqual(self.run_guard('previous-boot\n',
+                                        old_etc='M6_GABAGOOL_READY_V1\n'), (False, True))
 
-    def test_missing_marker_disables_the_default(self):
-        self.assertEqual(self.run_guard(None, None), (False, True))
-
-    def test_invalid_run_marker_does_not_accept_the_default(self):
-        self.assertEqual(self.run_guard(None, ''), (False, True))
-        self.assertEqual(self.run_guard(None, 'NOT_READY\n'), (False, True))
+    def test_missing_or_corrupt_ready_disables_default(self):
+        self.assertEqual(self.run_guard(), (False, True))
+        self.assertEqual(self.run_guard(''), (False, True))
+        self.assertEqual(self.run_guard('NOT_READY\n'), (False, True))
 
 
 if __name__ == '__main__':

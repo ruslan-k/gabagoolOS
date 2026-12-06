@@ -9,6 +9,7 @@ Statuses are `VERIFIED`, `FAILED`, `BLOCKED`, `NOT_TESTED`, `UNSUPPORTED`. Absen
 - `NOT_TESTED` Installed boot-accepted marker fix `d7ddd9d` on a launched player: the latest one-shot only exercised the selector and fail-closed gate. Physical audio/screen and long-term run remain open.
 - `VERIFIED` (host sandbox only) Review found that prod CLI rejection did not stop a manually injected `accept.req` in the watcher. Test demonstrated the bypass before a one-condition fix and passed after; **75/75** full host tests. The fix is not device-installed and production use is still NO-GO.
 - `VERIFIED` (source/host test only) The installed 210 s guard accepts an empty/corrupt `/run/m6-boot-accepted` merely because the file exists. Source now requires the exact marker; 76/76 host tests pass, but the carrier still has the earlier guard until a separately reviewed, backed-up install. The p28 selector's independent 180 s watchdog remains the primary fallback.
+- `BLOCKED` (P1, guard) Source guard now requires the per-boot ready marker, but it still reboots even if `rm -f /etc/m6-gabagool-default` fails, unlike the selector which parks on unlink failure. Must be fixed before any persistent default; installed carrier guard is unchanged.
 
 Entries below describe earlier revisions; check [PROGRESS.md](PROGRESS.md) for live state.
 
