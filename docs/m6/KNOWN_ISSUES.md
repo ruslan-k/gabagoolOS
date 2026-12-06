@@ -41,3 +41,26 @@ Entries below describe earlier revisions; check [PROGRESS.md](PROGRESS.md) for l
 - `VERIFIED` (host test + compile) The UI no longer waits unboundedly for a cover decode without the art thread: it gives up after 2 s (`ART_WAIT_SLEEPS`) and the cover finishes on a later collect. Not measured on device.
 - `BLOCKED` (P1, memory) Ogg/FLAC-comment covers allocate up to 8 MiB before any size check and keep that buffer while asking stb_image for the decode dimensions; the guard compares free RAM, not the M6's DMA zone, so it can pass the check and still fail to allocate. Needs an incremental reader to fix properly; workaround exists (no crash, the cover is retried).
 - `VERIFIED` (source + host test) FLAC PICTURE parsing and Ogg base64 decoding no longer walk past the buffer on malformed input; both were reachable from a plain file lying on the card. Device playback with such files untested.
+
+## 2026-12-07 — bootanimation drew over the player (fixed) and the display tap
+
+Two facts that cost a reboot each and should not be rediscovered.
+
+**The FiiO logo flickering over the player was `bootanimation`.** The player and
+Android's boot animation both paint `/dev/graphics/fb0`. `m6-hosted-run.sh` stops
+the framework but leaves `init.svc.bootanim` running, so the logo landed on the
+player for single frames — 10 jumps in 25 s measured from host camera capture,
+peak frames a solid white rectangle. Fixed in `utils/m6-hosted/start-player.sh`
+with `setprop service.bootanim.exit 1`. `stop bootanim` is *not* a substitute: it
+blanks the panel too (mean luminance 0.5 with the player still presenting).
+
+**Reading `/dev/graphics/fb0` reboots the device.** Both attempts produced
+`SCSC_PANIC_ORIGIN_FW` / `mxman_start: fw_init() failed -11`. `screencap` is not
+an alternative either — SurfaceFlinger is stopped, so it hangs. The only safe way
+to see the panel is the host camera (`/dev/video1`, Brio 101, 1920x1080).
+
+**The panel has its own off switch.** `android sys.boot_completed` and
+`settings put system screen_off_timeout` are irrelevant once the player owns the
+display; the panel is gated by `/sys/class/backlight/pwm_backlight/bl_power`
+(4 = off, 0 = on). `brightness` can read 255 while the panel is dark. Wake with
+`echo 0 > .../bl_power` before any capture.
