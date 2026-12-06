@@ -115,8 +115,26 @@ Open, proven by experiment:
 
 ## 2026-12-07 — host fuzzing restored, soak running, two review fixes
 
-**State:** branch `sync/1.2.9-m6` at `b9a59ac`, pushed.
+**State:** branch `sync/1.2.9-m6` at `aa6a0db`, pushed.
 
+### Fuzzing result (the first thing this project fuzzed)
+
+1080 mutants across nine seeds — three m4a plus FLAC, Ogg, WAV and the
+cross-page / malformed Vorbis files — then 640 more across wavpack, mp3,
+vorbis, aac, tta, aiff, au and asf. **One real defect, now fixed in `08fc424`,
+and otherwise nothing.**
+
+`wave.c` `parse_list_chunk` walked a LIST/INFO block with only `bp < endp` for
+a bound, then read an 8-byte chunk header: `SEGV in get_long_le`
+(metadata_common.c:164). The lengths come out of the file, so a truncated WAV —
+exactly what a card loses on a pulled cable — crashed the reader. On the
+release build that is a silent SIGSEGV in the player. Two bounds added: the
+walk needs a full header present, and the length passed to `convert_utf8` is
+clamped to the buffer, because `convert_utf8` reads `datasize` bytes unchecked.
+
+**Not covered, and this is not a safety claim:** ape, mpc, adx, dsd, mod, sid,
+spc, vgm, nsf, gbs, kss, ay, midi, smaf, oma, rm, sgc, vox, vtx, a52. ffmpeg
+here cannot produce them; fuzzing them needs samples from elsewhere.
 ### Device
 Soak on `043c229` (the fence-0 fix) still running at the time of writing:
 68 samples, 34 minutes, **RSS 10 520 kB in every sample**, VmHWM 11 156 kB,
