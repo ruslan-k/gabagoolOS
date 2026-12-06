@@ -152,6 +152,11 @@ ssize_t ogg_file_read(struct ogg_file* file, void* buffer, size_t buffer_size)
     }
     while (buffer_size > 0);
 
+    /* A short read means the packet ended before buffer_size bytes: report
+     * that as an error so callers that need exactly N bytes notice. */
+    if (count == 0 && buffer_size > 0)
+        count = -1;
+
     return (count < 0 ? count : done);
 }
 
@@ -395,7 +400,10 @@ long read_vorbis_tags(int fd, struct mp3entry *id3,
     
     comment_size += (int64_t)4 + len + 4;   /* a file-supplied len: widen to add */
 
-    for (i = 0; i < comment_count && comment_count > 0 && file.packet_remaining > 0; i++)
+    /* The loop runs over the declared count: packet_remaining hitting zero
+     * only means the next page holds the rest of the packet, and stopping
+     * there dropped every tag after one that ended on a page boundary. */
+    for (i = 0; i < comment_count && comment_count > 0; i++)
     {
         char name[TAG_NAME_LENGTH];
         int32_t read_len;
