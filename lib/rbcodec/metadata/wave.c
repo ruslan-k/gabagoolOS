@@ -264,7 +264,9 @@ static void parse_list_chunk(int fd, struct mp3entry* id3, int chunksize, bool i
         return;
 
     endp = bp + infosize;
-    while (bp < endp)
+    /* A chunk header is 8 bytes; without this a truncated INFO chunk reads
+     * get_long_le(bp + 4) past the buffer (fuzzer: SEGV at metadata_common.c:164). */
+    while (bp + 8 <= endp)
     {
         datasize = get_long_le(bp + 4);
         data_pos = bp + 8;
@@ -276,9 +278,13 @@ static void parse_list_chunk(int fd, struct mp3entry* id3, int chunksize, bool i
         {
             if (memcmp(bp, info_chunks[i].tag, 4) == 0)
             {
+                /* datasize comes straight from the file and can point past the
+                 * buffer; convert_utf8 trusts it. */
+                int avail = (int)(endp - data_pos);
                 *((char **)(((char*)id3) + info_chunks[i].offset)) = tag_pos;
                 tag_pos = convert_utf8(data_pos, tag_pos,
-                                       (datasize + 1 >= remain )? remain - 1 : datasize,
+                                       (datasize + 1 >= remain )? remain - 1 :
+                                       (datasize > avail ? avail : datasize),
                                        is_64);
                 *tag_pos++ = 0;
                 break;
