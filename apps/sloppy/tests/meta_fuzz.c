@@ -72,6 +72,19 @@ int main(int argc, char **argv)
             get_metadata(&id3, fd, path);
             alarm(0);
             close(fd);
+            /* A reader that rejects everything also never crashes. With
+             * iters < 0 the file is read unmodified, so the tags in it must
+             * come back — otherwise a "fix" could be a silent regression. */
+            if (iters < 0 && id3.title && !strcmp(id3.title, "TestTitle"))
+            {
+                if (!id3.artist || strcmp(id3.artist, "TestArtist"))
+                {
+                    fprintf(stderr, "TAG LOST: title ok, artist = %s\n",
+                            id3.artist ? id3.artist : "(null)");
+                    return 4;
+                }
+                printf("TAG OK: %s / %s\n", id3.title, id3.artist);
+            }
         }
         printf("%s: %d mutants read\n", argv[a], iters);
         free(m); free(seed);

@@ -246,7 +246,7 @@ static void parse_list_chunk(int fd, struct mp3entry* id3, int chunksize, bool i
     unsigned char *endp;
     unsigned char *data_pos;
     unsigned char *tag_pos  = id3->id3v2buf;
-    int datasize;
+    long datasize;
     int infosize;
     int remain;
     int i;
@@ -264,28 +264,28 @@ static void parse_list_chunk(int fd, struct mp3entry* id3, int chunksize, bool i
         return;
 
     endp = bp + infosize;
-    /* A chunk header is 8 bytes; without this a truncated INFO chunk reads
-     * get_long_le(bp + 4) past the buffer (fuzzer: SEGV at metadata_common.c:164). */
-    while (bp + 8 <= endp)
+    /* Every length below comes out of the file. A truncated INFO chunk used to
+     * walk past the buffer (fuzzer: SEGV in get_long_le), so nothing moves
+     * until the bytes it claims are proven to be there. */
+    while (endp - bp >= 8)
     {
-        datasize = get_long_le(bp + 4);
+        datasize = (long)get_long_le(bp + 4);
         data_pos = bp + 8;
         remain = ID3V2_BUF_SIZE - (tag_pos - (unsigned char*)id3->id3v2buf);
         if (remain < 1)
             break;
+        if (datasize < 0 || datasize > (long)(endp - data_pos))
+            break;  /* the chunk claims more than the buffer holds */
 
         for (i = 0; i < INFO_CHUNK_COUNT; i++)
         {
             if (memcmp(bp, info_chunks[i].tag, 4) == 0)
             {
-                /* datasize comes straight from the file and can point past the
-                 * buffer; convert_utf8 trusts it. */
-                int avail = (int)(endp - data_pos);
+                /* utf16LEdecode reads this many bytes and can write two per
+                 * unit, so the smaller of the two limits wins. */
+                int size = (datasize > remain - 1) ? remain - 1 : (int)datasize;
                 *((char **)(((char*)id3) + info_chunks[i].offset)) = tag_pos;
-                tag_pos = convert_utf8(data_pos, tag_pos,
-                                       (datasize + 1 >= remain )? remain - 1 :
-                                       (datasize > avail ? avail : datasize),
-                                       is_64);
+                tag_pos = convert_utf8(data_pos, tag_pos, size, is_64);
                 *tag_pos++ = 0;
                 break;
             }
