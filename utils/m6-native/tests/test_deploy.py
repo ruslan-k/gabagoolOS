@@ -438,12 +438,11 @@ class DeployTest(unittest.TestCase):
 
     def test_gate_starts_the_supervisor_and_excludes_deployers(self):
         gate = (SCRIPT.parent.parent / 'm6-player-gate.sh').read_text()
-        self.assertIn('flock -x 9', gate)          # holds EXEC for the player lifetime
-        self.assertLess(gate.index('flock -s -n 8'), gate.index('flock -x 9'))
-        self.assertIn('flock -s -n 8', gate)       # yields to an in-flight deployment
+        self.assertIn('flock -x -n 9', gate)      # nonblocking: no lock-order deadlock
+        self.assertLess(gate.index('flock -s -n 8'), gate.index('flock -x -n 9'))
+        self.assertIn('flock -s -n 8', gate)
         self.assertIn('exec "$SUP"', gate)
-        self.assertIn('player held', gate)
-        self.assertIn('PLAYER_HELD' if False else 'exec sleep 30', gate)
+        self.assertNotIn('exec sleep', gate)     # waiting must not count as a respawn
         inittab = (SCRIPT.parent.parent / 'inittab').read_text()
         self.assertIn('::respawn:/etc/m6-brain.sh', inittab)
         self.assertNotIn('respawn:/etc/m6-gabagool.sh', inittab)
@@ -555,7 +554,7 @@ class DeployTest(unittest.TestCase):
         self.assertIn('/run/m6-deploy.lock', src)
         self.assertIn('$FLOCK -x -n 8', src)          # mutation takes it exclusive
         self.assertIn('$FLOCK -s -n 8', src)          # prepare takes it shared
-        self.assertIn('exec 8>"$DEPLOY"', gate)
+        self.assertIn('exec 8>>"$DEPLOY"', gate)
         self.assertIn('flock -s -n 8', gate)
 
     def test_missing_state_is_not_clean(self):

@@ -1,60 +1,62 @@
 #!/bin/sh
-# Never-swapped boot stub. inittab starts THIS file; it hands over to the current
-# player gate. Because it is outside every deployable set, a failed deployment
-# can never leave init respawning into nothing.
-#
-# Recovery, in order:
-#   1. gate or supervisor missing / not executable -> restore the saved
-#      supervisor copy and SUPER_HOLD (start nothing until an operator accepts).
-#   2. too many quick starts inside a window -> crash loop: restore the saved
-#      supervisor copy and SUPER_HOLD.
-# The saved copy ($SUP_SAVED) is only written after a start lived LONG seconds,
-# so it can never be a broken candidate.
+# Boot entry outside the deployable triple. Only the deployer may change the
+# player, launcher or supervisor; a failed gate is held, never "repaired" here.
 set -u
 PATH=/bin:/sbin:/usr/bin:/usr/sbin
 GATE=/etc/m6-player-gate.sh
 SUP=/etc/m6-gabagool.sh
-SUP_SAVED=/etc/m6-gabagool.sh.lkg
 HOLD=/run/m6-super-hold
-COUNTER=/run/m6-brain.starts
-LONG=60          # a run this long marks the installed files as known-good
-MAX_STARTS=3     # quick starts inside WINDOW before declaring a crash loop
-WINDOW=600
+FAILURES=/run/m6-brain.failures
+START=/run/m6-brain.start
 LOG=/data/m6-gate.log
 
 say() { printf '%s brain: %s\n' "$(cut -d' ' -f1 /proc/uptime)" "$*" >> "$LOG" 2>/dev/null || true; }
-hold() { say "SUPER_HOLD $*"; printf 'brain %s\n' "$*" > "$HOLD" 2>/dev/null; exec sleep 30; }
-restore_saved() {
-    [ -x "$SUP_SAVED" ] || return 1
-    cp "$SUP_SAVED" "$SUP.new" && chmod 755 "$SUP.new" && mv -f "$SUP.new" "$SUP"
+hold() {
+    say "SUPER_HOLD $*"
+    (printf '%s\n' "$*" > "$HOLD") 2>/dev/null || :
+    while :; do sleep 30; done  # fail closed even if /run is not writable
 }
-
-# Refuse to start while a hold is in place; only an operator removes it.
-if [ -e "$HOLD" ]; then
-    say "held: $(cat "$HOLD" 2>/dev/null)"
-    exec sleep 30
-fi
-
-[ -x "$GATE" ] || { restore_saved && say "restored supervisor from lkg"; hold "gate missing"; }
-[ -x "$SUP" ]  || { restore_saved && say "restored supervisor from lkg"; hold "supervisor missing"; }
-
-# How long did the previous start live? init respawning this file means the last
-# run ended; quick endings count against the crash-loop budget.
 now=$(cut -d' ' -f1 /proc/uptime); now=${now%.*}
-last=$(cat /run/m6-brain.last 2>/dev/null || true)
-: > "$COUNTER.new"
-while read -r t _; do
-    [ -n "${t:-}" ] && [ $(( now - t )) -lt "$WINDOW" ] && echo "$t" >> "$COUNTER.new"
-done < "$COUNTER" 2>/dev/null
-{ [ -n "$last" ] && [ $(( now - last )) -lt "$LONG" ] && echo "$last"; } >> "$COUNTER.new"
-echo "$now" >> "$COUNTER.new"
-mv -f "$COUNTER.new" "$COUNTER"
-starts=$(grep -c . "$COUNTER" 2>/dev/null || echo 0)
-if [ "$starts" -gt "$MAX_STARTS" ]; then
-    restore_saved && say "crash loop ($starts quick starts), supervisor restored"
-    hold "crash loop"
+case $now in ''|*[!0-9]*) hold 'bad uptime' ;; esac
+[ -e "$HOLD" ] && hold "existing hold"
+[ -x "$GATE" ] && [ -x "$SUP" ] || hold 'gate or supervisor missing'
+
+# gate sets "supervisor <uptime>" immediately before exec. Waiting for a
+# deployment stays inside gate and does not create an init respawn.
+if [ -e "$START" ]; then
+    marker=$(cat "$START" 2>/dev/null) || hold 'bad start marker'
+    set -- $marker
+    [ "$#" -eq 2 ] || hold 'bad start marker'
+    phase=$1; started=$2
+    case $started in ''|*[!0-9]*) hold 'bad start timestamp' ;; esac
+    [ "$now" -ge "$started" ] || hold 'boot clock moved backwards'
+    case $phase in
+        gate) failed=1 ;;
+        supervisor) [ $((now - started)) -lt 60 ] && failed=1 || failed=0 ;;
+        *) hold 'bad start phase' ;;
+    esac
+else
+    failed=0
 fi
 
-printf '%s\n' "$$" > /run/m6-brain.pid
-echo "$now" > /run/m6-brain.last
+( : > "$FAILURES.tmp" ) || hold 'cannot write crash budget'
+if [ -e "$FAILURES" ]; then
+    entries=$(cat "$FAILURES" 2>/dev/null) || hold 'cannot read crash budget'
+    for t in $entries; do
+        case $t in ''|*[!0-9]*) hold 'bad crash budget' ;; esac
+        [ "$now" -ge "$t" ] || hold 'crash clock moved backwards'
+        if [ $((now - t)) -lt 600 ]; then
+            (printf '%s\n' "$t" >> "$FAILURES.tmp") || hold 'cannot prune crash budget'
+        fi
+    done
+fi
+if [ "$failed" = 1 ]; then
+    (printf '%s\n' "$now" >> "$FAILURES.tmp") || hold 'cannot record crash'
+fi
+mv -f "$FAILURES.tmp" "$FAILURES" || hold 'cannot commit crash budget'
+count=$(wc -l < "$FAILURES") || hold 'cannot read crash budget'
+[ "$count" -lt 4 ] || hold "crash loop ($count failures)"
+
+(printf 'gate %s\n' "$now" > "$START.tmp") &&
+    mv -f "$START.tmp" "$START" || hold 'cannot mark gate start'
 exec "$GATE"
