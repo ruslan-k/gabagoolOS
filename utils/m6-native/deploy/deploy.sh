@@ -83,38 +83,59 @@ LOCK=$here/lock
 CLEAR_POWER=${M6_DEPLOY_CLEAR_POWER-0}
 ROLLBACK_ONLY=${M6_DEPLOY_ROLLBACK_ONLY-0}
 DEBUG_STDERR=${M6_DEPLOY_DEBUG_STDERR-0}
-# The player gate holds this for the whole player lifetime; a deployment may
-# only run while it can take it, so no supervisor can start mid-swap.
+# Two global locks, the same files the gate uses:
+#   EXEC  — exclusive for the whole transaction; the gate holds it while a player
+#           runs, so taking it proves no player can start or exist.
+#   DEPLOY — proves "a transaction runs"; the gate takes it shared.
+# The files live in /run so a reboot clears them; the state they guard does not.
+DEPLOY_LOCK=${M6_DEPLOY_LOCK-/run/m6-deploy.lock}
+if [ -z "$EXEC_LOCK" ]; then
+    case $TOPMODE in
+        prod) EXEC_LOCK=/run/m6-player-exec.lock ;;
+        *) EXEC_LOCK=$here/player-exec.lock ;;
+    esac
+fi
 FLOCK=${M6_DEPLOY_FLOCK-flock}
 
 fail() { echo "DEPLOY_FAIL $*"; exit 1; }
-st() { cat "$here/state" 2>/dev/null || echo idle; }
+st() {
+    if [ -s "$here/state" ]; then cat "$here/state"
+    elif [ -e "$here/journal" ]; then echo unknown   # missing state is never "clean"
+    else echo idle
+    fi
+}
 set_st() { printf '%s\n' "$1" > "$here/state.tmp" && mv -f "$here/state.tmp" "$here/state"; }
 make_stop() { : > "$STOP" && [ -e "$STOP" ] || { echo DEPLOY_STOP_FAILED; return 1; }; sync; return 0; }
 take_lock() { mkdir "$LOCK" 2>/dev/null || { echo "DEPLOY_BUSY owner=$(cat "$LOCK/pid" 2>/dev/null)"; return 1; }; echo $$ > "$LOCK/pid"; }
-release_lock() {
-    # The execution lock is released by dropping the fd, never by deleting the
-    # file: a deleted lock file would let two owners hold different inodes.
-    [ -n "${exec_fd_open-}" ] && eval "exec ${exec_fd_open}>&-"
-    exec_fd_open=
-    rm -rf "$LOCK"
+take_deploy_lock() {  # shared: only proves a transaction is running
+    exec 8>>"$DEPLOY_LOCK" && $FLOCK -s -n 8 && return 0
+    echo DEPLOY_GLOBAL_BUSY; return 1
 }
-take_exec() {  # must be the last thing before a rename; gate holds it in normal run
-    [ -n "$EXEC_LOCK" ] || { echo DEPLOY_EXEC_LOCK_UNSET; return 1; }
-    # fd 7 is inherited by the watchdog subshell and closed by every command
-    # subprocess (POSIX: $() drops fds > 9, so we use 7 and rely on CLOEXEC-free
-    # ash semantics only for the shell itself).
+take_mutation_lock() {  # exclusive: no player may run while we hold it
+    exec 8>>"$DEPLOY_LOCK" && $FLOCK -x -n 8 || { echo DEPLOY_GLOBAL_BUSY; return 1; }
     exec 7>>"$EXEC_LOCK" || { echo DEPLOY_EXEC_LOCK_FAILED; return 1; }
     exec_fd_open=7
     command -v "${FLOCK%% *}" >/dev/null 2>&1 || { echo DEPLOY_FLOCK_MISSING; return 1; }
     $FLOCK -n -x 7 || { echo DEPLOY_PLAYER_RUNNING; return 1; }
     return 0
 }
-abandon() {  # $1 = reason: give up before mutating, never hold the tree
+release_lock() {
+    # Locks are released by dropping the fds, never by deleting the files: a
+    # deleted lock file would let two owners hold different inodes.
+    [ -n "${exec_fd_open-}" ] && eval "exec ${exec_fd_open}>&-" 2>/dev/null
+    exec_fd_open=
+    eval "exec 8>&-" 2>/dev/null
+    rm -rf "$LOCK"
+}
+abandon() {  # $1 = reason, $2 = state
+    # A hold is only removed for the state we can vouch for: `idle` means the
+    # originals are proven intact. MIXED/FAILED keep the hold, because a mixed
+    # tree must not be launched and must stay blocked until a real restore wins.
     echo "DEPLOY_ABORT $1"
-    rm -f "$STOP" "$(target_of rockbox.m6).deploy-new" \
-        "$(target_of m6-gaba-launch).deploy-new" "$(target_of m6-gabagool.sh).deploy-new"
+    for n in $NAMES; do rm -f "$(target_of "$n").deploy-new"; done
     set_st "$2"
+    [ "$2" = idle ] && rm -f "$STOP"
+    return 1
 }
 now() { cut -d' ' -f1 /proc/uptime | cut -d. -f1; }   # monotonic seconds; the wall clock can jump
 hash() { sha256sum "$1" 2>/dev/null | sed 's/ .*//'; }
@@ -197,34 +218,39 @@ launcher_quiet() {
     return 0
 }
 
+# Order: a restore must FIRST prove the machine is ours. Lock or player refusal
+# is a pre-mutation abort and leaves any existing hold alone (a hold on a mixed
+# tree is protective); only after exclusive ownership may the hold be dropped,
+# and only after all three originals are verified again.
 restore_originals() {
+    take_mutation_lock || { echo DEPLOY_ABORT NO_EXCLUSIVE_ACCESS; return 1; }
     set_st RESTORING || return 1
     make_stop || return 1
-    take_exec || { abandon NO_EXCLUSIVE_ACCESS idle; return 1; }
-    launcher_quiet || { abandon LAUNCHER_RUNNING FAILED; return 1; }
-    manifest_bad "$here/old.sha256" old && { abandon BACKUP_BAD FAILED; return 1; }
+    launcher_quiet || { abandon LAUNCHER_RUNNING MIXED; return 1; }
+    manifest_bad "$here/old.sha256" old && { abandon BACKUP_BAD MIXED; return 1; }
     if ! live_ok "$here/old.sha256"; then
         stage_from "$here/old" "$here/old.sha256" ||
             { sleep 1; stage_from "$here/old" "$here/old.sha256"; } ||
-            { drop_staged; echo DEPLOY_STAGE_FAILED; set_st FAILED; return 1; }
-        commit_staged || { echo DEPLOY_RENAME_FAILED; set_st FAILED; return 1; }
+            { drop_staged; echo DEPLOY_STAGE_FAILED; set_st MIXED; return 1; }
+        commit_staged || { echo DEPLOY_RENAME_FAILED; set_st MIXED; return 1; }
         sync
     fi
-    live_ok "$here/old.sha256" || { echo DEPLOY_RESTORE_UNVERIFIED; set_st FAILED; return 1; }
+    live_ok "$here/old.sha256" || { echo DEPLOY_RESTORE_UNVERIFIED; set_st MIXED; return 1; }
+    # Verified originals -> RESTORED must be on disk before the hold is released.
+    set_st RESTORED || { echo DEPLOY_STATE_UNVERIFIED; set_st MIXED; return 1; }
     # The power latch is an independent interlock; only an explicit request clears it.
     rm -f "$STOP"
     if [ "$CLEAR_POWER" = 1 ]; then rm -f "$POWER_LATCH"; fi
     sync
-    set_st RESTORED
     echo DEPLOY_RESTORED
     return 0
 }
 
 install_new() {
+    take_mutation_lock || { echo DEPLOY_ABORT NO_EXCLUSIVE_ACCESS; return 1; }
     set_st INSTALLING || return 1
     make_stop || return 1
-    take_exec || { abandon NO_EXCLUSIVE_ACCESS idle; return 1; }
-    launcher_quiet || { abandon LAUNCHER_RUNNING FAILED; return 1; }
+    launcher_quiet || { abandon LAUNCHER_RUNNING idle; return 1; }
     stage_from "$here/new" "$here/new.sha256" ||
         { sleep 1; stage_from "$here/new" "$here/new.sha256"; } ||
         { drop_staged; echo DEPLOY_STAGE_FAILED; set_st FAILED; return 1; }
@@ -234,16 +260,19 @@ install_new() {
     return 0
 }
 
-supervise() {  # $1 = seconds from transaction start
+supervise() {  # $1 = absolute deadline in monotonic seconds
     deadline=$1
     set_st ARMED
     while :; do
         case $(st) in
-            RESTORED|FAILED|ACCEPTED) return 0 ;;
+            RESTORED|ACCEPTED) return 0 ;;
+            # FAILED/MIXED stay, but the hold stays with them: nothing runs.
+            FAILED|MIXED) return 1 ;;
         esac
         if [ -e "$here/restore.req" ]; then
             rm -f "$here/restore.req"
-            restore_originals; return 0
+            restore_originals && return 0
+            return 1
         fi
         if [ "$ROLLBACK_ONLY" = 1 ] && [ -e "$here/accept.req" ]; then
             rm -f "$here/accept.req"
@@ -252,33 +281,51 @@ supervise() {  # $1 = seconds from transaction start
         if [ "$ROLLBACK_ONLY" = 0 ] && [ -e "$here/accept.req" ] && [ "$(now)" -lt "$deadline" ] &&
            { [ "$(st)" = ACTIVE ] || [ "$(st)" = ARMED ]; }; then
             if live_ok "$here/new.sha256"; then
-                rm -f "$STOP"
-                set_st ACCEPTED
-                echo "DEPLOY_ACCEPTED $(cat "$here/accept.req")"
-                return 0
+                # ACCEPTED is terminal and must be durable before the hold goes.
+                if set_st ACCEPTED; then
+                    rm -f "$STOP"
+                    sync
+                    echo "DEPLOY_ACCEPTED $(cat "$here/accept.req")"
+                    return 0
+                fi
+                echo DEPLOY_STATE_UNVERIFIED
+                restore_originals && return 1
+                return 1
             fi
             echo DEPLOY_ACCEPT_HASH_MISMATCH
-            restore_originals; return 1
+            restore_originals && return 1
+            return 1
         fi
         if live_ok "$here/new.sha256"; then
-            [ "$(st)" = ARMED ] && set_st ACTIVE
+            [ "$(st)" = ARMED ] && { set_st ACTIVE || return 1; }
         elif [ "$(st)" = ACTIVE ]; then
             echo DEPLOY_MISMATCH
-            restore_originals; return 1
+            restore_originals && return 1
+            return 1
         fi
         if [ "$(now)" -ge "$deadline" ]; then
             echo DEPLOY_TIMEOUT
-            restore_originals; return 1
+            restore_originals && return 1
+            return 1
         fi
         sleep "$POLL"
     done
 }
 
-# Boot-time (or operator) recovery, driven only by files on disk: safe to run
-# repeatedly and never needs a live supervisor.
+# Operator/boot recovery, driven only by files on disk. RESUMED is different from
+# install: it takes exclusive ownership first and never assumes a mixed tree is
+# fatal for the originals.
 recover() {
     case $(st) in
-        RESTORED|idle|none) echo "DEPLOY_RECOVER_NOTHING state=$(st)"; return 0 ;;
+        RESTORED) echo "DEPLOY_RECOVER_NOTHING state=RESTORED"; return 0 ;;
+        ACCEPTED)  # terminal, but only if the accepted triple is still on disk
+            if live_ok "$here/new.sha256"; then
+                echo "DEPLOY_RECOVER_NOTHING state=ACCEPTED"
+                return 0
+            fi
+            echo "DEPLOY_ACCEPTED_DRIFTED"
+            ;;
+        idle) [ -e "$here/old.sha256" ] || { echo "DEPLOY_RECOVER_NOTHING state=idle"; return 0; } ;;
     esac
     echo "DEPLOY_RECOVER_START state=$(st) journal=$(wc -l < "$here/journal" 2>/dev/null)"
     restore_originals
@@ -286,9 +333,6 @@ recover() {
 
 run_session() {  # $1 = seconds, $2 = rollback-only
     ROLLBACK_ONLY=${M6_DEPLOY_ROLLBACK_ONLY-0}
-DEBUG_STDERR=${M6_DEPLOY_DEBUG_STDERR-0}
-# The player gate holds this for the whole player lifetime; a deployment may
-# only run while it can take it, so no supervisor can start mid-swap.
     [ "${2-}" = rollback-only ] && ROLLBACK_ONLY=1
     if [ "$ROLLBACK_ONLY" = 1 ]; then
         [ "$TOPMODE" = prod ] && fail "rollback-only drills must run in a shadow directory"
@@ -298,9 +342,9 @@ DEBUG_STDERR=${M6_DEPLOY_DEBUG_STDERR-0}
     fi
     take_lock || exit 1
     deadline=$(( $(now) + $1 ))
-    manifest_bad "$here/old.sha256" old && fail "old manifest"
-    manifest_bad "$here/new.sha256" new && fail "new manifest"
-    live_ok "$here/old.sha256" || fail "targets are not the originals"
+    manifest_bad "$here/old.sha256" old && { release_lock; fail "old manifest"; }
+    manifest_bad "$here/new.sha256" new && { release_lock; fail "new manifest"; }
+    live_ok "$here/old.sha256" || { release_lock; fail "targets are not the originals"; }
     BUDGET=$1
     rm -f "$here/accept.req" "$here/restore.req"
     : > "$here/watchdog.log"
@@ -311,6 +355,7 @@ DEBUG_STDERR=${M6_DEPLOY_DEBUG_STDERR-0}
             if ! install_new; then
                 echo DEPLOY_INSTALL_FAILED
                 restore_originals
+                release_lock
                 exit 1
             fi
             supervise "$deadline"
@@ -341,7 +386,8 @@ accept() {
 
 request_restore() {
     case $(st) in
-        RESTORED|FAILED|idle) restore_originals ;;
+        RESTORED|FAILED|MIXED|idle) restore_originals ;;
+        ACCEPTED) fail "accepted deployment: roll back explicitly with 'recover' after moving state" ;;
         *) : > "$here/restore.req"; echo DEPLOY_RESTORE_REQUESTED ;;
     esac
 }
@@ -367,7 +413,7 @@ status() {
 
 BUDGET=${M6_DEPLOY_BUDGET-120}
 case "${1-}" in
-    start) recover >/dev/null 2>&1; run_session "${2-$BUDGET}" "${3-}" ;;
+    start) run_session "${2-$BUDGET}" "${3-}" ;;
     daemon) ( run_session "${2-$BUDGET}" ) & echo "DEPLOY_DAEMON_PID $!" ;;
     accept) shift; accept "$@" ;;
     restore) request_restore ;;

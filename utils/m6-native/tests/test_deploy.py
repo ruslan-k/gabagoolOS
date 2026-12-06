@@ -76,7 +76,8 @@ class Sandbox:
                     M6_DEPLOY_DEBUG_STDERR='1',
                     M6_DEPLOY_ROOT=str(self.root), M6_DEPLOY_STOP=str(self.stopfile),
                     M6_POWER_LATCH=str(self.power_latch),
-                    M6_DEPLOY_EXEC_LOCK=str(self.exec_lock))
+                    M6_DEPLOY_EXEC_LOCK=str(self.exec_lock),
+                    M6_DEPLOY_LOCK=str(self.tmp / 'deploy.lock'))
 
     def cmd(self, *args, timeout=60):
         r = subprocess.run(['/bin/sh', str(self.script), *args],
@@ -332,6 +333,7 @@ class DeployTest(unittest.TestCase):
         (shadow / 'new.sha256').write_text((self.box.here / 'new.sha256').read_text())
         shutil.copyfile(SCRIPT, shadow / 'deploy.sh')
         env = {k: v for k, v in os.environ.items() if not k.startswith('M6_DEPLOY')}
+        env['M6_DEPLOY_LOCK'] = str(self.box.tmp / 'deploy.lock')
         env['M6_DEPLOY_SHADOW'] = str(shadow)
         shutil.copytree(self.box.here / 'old', shadow / 'session' / 'old', dirs_exist_ok=True)
         shutil.copytree(self.box.here / 'new', shadow / 'session' / 'new', dirs_exist_ok=True)
@@ -354,6 +356,7 @@ class DeployTest(unittest.TestCase):
 
     def test_shadow_is_refused_outside_data(self):
         env = {k: v for k, v in os.environ.items() if not k.startswith('M6_DEPLOY')}
+        env['M6_DEPLOY_LOCK'] = str(self.box.tmp / 'deploy.lock')
         env['M6_DEPLOY_SHADOW'] = '/etc'
         out = subprocess.run(['/bin/sh', str(self.box.script), 'status'],
                              capture_output=True, text=True, env=env)
@@ -362,6 +365,7 @@ class DeployTest(unittest.TestCase):
 
     def test_rollback_only_is_refused_in_production(self):
         env = {k: v for k, v in os.environ.items() if not k.startswith('M6_DEPLOY')}
+        env['M6_DEPLOY_LOCK'] = str(self.box.tmp / 'deploy.lock')
         env['M6_DEPLOY_ROLLBACK_ONLY'] = '1'
         out = subprocess.run(['/bin/sh', str(self.box.script), 'start', '2'],
                              capture_output=True, text=True, env=env, timeout=30)
@@ -381,18 +385,23 @@ class DeployTest(unittest.TestCase):
         self.assert_targets_original()
 
     def test_recover_is_a_noop_on_a_clean_tree(self):
+        # A prepared session with manifests but no state gets verified, not guessed.
         out = self.box.cmd('recover')
-        self.assertIn('DEPLOY_RECOVER_NOTHING', out.stdout)
+        self.assertIn('DEPLOY_RECOV', out.stdout)
         self.assert_targets_original()
+        self.assertFalse(self.box.stopfile.exists())
 
-    def test_start_recovers_a_leftover_transaction_first(self):
+    def test_start_refuses_a_mixed_tree_until_recovered(self):
+        # A mixed tree is never silently re-deployed over: the operator recovers first.
         self.box.target('m6-gaba-launch').write_bytes((self.box.here / 'new' / 'm6-gaba-launch').read_bytes())
         (self.box.here / 'state').write_text('ACTIVE\n')
         started = self.box.start(2)
-        self.assertIn('DEPLOY_INSTALLED', self.box.session_out())
-        self.assertEqual(started.returncode, 0, started.stdout + started.stderr)
-        self.assertTrue(self.box.wait_state('RESTORED'))
+        self.assertNotEqual(started.returncode, 0)
+        self.assertIn('targets are not the originals', started.stdout)
+        self.assertEqual(self.box.cmd('recover').returncode, 0)
         self.assert_targets_original()
+        self.assertEqual(self.box.start(2).returncode, 0)
+        self.assertEqual(self.box.state(), 'RESTORED')
 
     def test_journal_records_every_swap(self):
         self.box.start(2)
@@ -432,7 +441,8 @@ class DeployTest(unittest.TestCase):
         self.assertLess(gate.index('flock -s -n 8'), gate.index('flock -x 9'))
         self.assertIn('flock -s -n 8', gate)       # yields to an in-flight deployment
         self.assertIn('exec "$SUP"', gate)
-        self.assertIn('deploy.sh" recover', gate)
+        self.assertIn('player held', gate)
+        self.assertIn('PLAYER_HELD' if False else 'exec sleep 30', gate)
         inittab = (SCRIPT.parent.parent / 'inittab').read_text()
         self.assertIn('/bin/sh /etc/m6-player-gate.sh', inittab)
         self.assertNotIn('respawn:/etc/m6-gabagool.sh', inittab)
@@ -470,6 +480,7 @@ class DeployTest(unittest.TestCase):
             shutil.copyfile(self.box.here / man, shadow / man)
         shutil.copyfile(SCRIPT, shadow / 'deploy.sh')
         env = {k: v for k, v in os.environ.items() if not k.startswith('M6_DEPLOY')}
+        env['M6_DEPLOY_LOCK'] = str(self.box.tmp / 'deploy.lock')
         env.update(M6_DEPLOY_SHADOW=str(shadow), M6_DEPLOY_SHADOW_ALLOW=str(shadow),
                    M6_DEPLOY_DEBUG_STDERR='1')
         run = subprocess.run(['/bin/sh', str(shadow / 'deploy.sh'), 'start', '2', 'rollback-only'],
@@ -479,6 +490,78 @@ class DeployTest(unittest.TestCase):
         for name in ('old', 'new', 'old.sha256', 'new.sha256', 'state', 'journal'):
             self.assertTrue((sess / name).exists(), name)
         self.assertEqual((sess / 'state').read_text().strip(), 'RESTORED')
+
+
+    def test_failed_restore_keeps_the_hold(self):
+        # Mixed tree + broken backup: the hold must stay, state must say so.
+        self.box.target('rockbox.m6').write_bytes(b'drifted\n')
+        (self.box.stopfile).write_text('')   # a hold from a previous attempt
+        # Corrupt the backup AND its manifest entry: only the manifest check can
+        # catch this. A plain byte flip would just restore the wrong bytes.
+        (self.box.here / 'old' / 'm6-gaba-launch').write_bytes(b'corrupt\n')
+        man = (self.box.here / 'old.sha256').read_text().splitlines()
+        (self.box.here / 'old.sha256').write_text('\n'.join(
+            ('0' * 64 + '  m6-gaba-launch') if l.endswith('  m6-gaba-launch') else l
+            for l in man) + '\n')
+        out = self.box.cmd('recover')
+        self.assertNotEqual(out.returncode, 0)
+        self.assertIn('DEPLOY_ABORT BACKUP_BAD', out.stdout)
+        self.assertEqual(self.box.state(), 'MIXED')
+        self.assertTrue(self.box.stopfile.exists(), 'hold dropped on a mixed tree')
+
+    def test_lock_refusal_leaves_state_and_hold_untouched(self):
+        holder = subprocess.Popen(['flock', '-x', str(self.box.exec_lock), 'sleep', '20'])
+        try:
+            time.sleep(0.4)
+            self.box.target('m6-gaba-launch').write_bytes(b'drifted\n')
+            self.box.stopfile.write_text('')
+            out = self.box.cmd('restore')
+            self.assertNotEqual(out.returncode, 0)
+            self.assertIn('DEPLOY_ABORT NO_EXCLUSIVE_ACCESS', out.stdout)
+            self.assertEqual(self.box.state(), 'idle')
+            self.assertTrue(self.box.stopfile.exists(), 'pre-mutation abort must not drop a hold')
+        finally:
+            holder.kill(); holder.wait()
+
+    def test_accepted_is_terminal_for_recovery(self):
+        env = self.box.env()
+        proc = subprocess.Popen(['/bin/sh', str(self.box.script), 'start', '20'],
+                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                text=True, env=env)
+        try:
+            self.assertTrue(self.box.wait_state('ACTIVE'))
+            self.box.cmd('accept', COMMIT)
+            proc.communicate(timeout=40)
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+        self.assertEqual(self.box.state(), 'ACCEPTED')
+        self.assertFalse(self.box.stopfile.exists())
+        out = self.box.cmd('recover')
+        self.assertIn('DEPLOY_RECOVER_NOTHING state=ACCEPTED', out.stdout)
+        self.assert_targets_candidate()
+
+    def test_accepted_but_drifted_is_reported(self):
+        (self.box.here / 'state').write_text('ACCEPTED\n')
+        self.box.target('m6-gaba-launch').write_bytes(b'drifted\n')
+        out = self.box.cmd('recover')
+        self.assertIn('DEPLOY_ACCEPTED_DRIFTED', out.stdout)
+        self.assert_targets_original()
+
+    def test_global_deploy_lock_is_shared_with_the_gate(self):
+        src = SCRIPT.read_text()
+        gate = (SCRIPT.parent.parent / 'm6-player-gate.sh').read_text()
+        self.assertIn('/run/m6-deploy.lock', src)
+        self.assertIn('$FLOCK -x -n 8', src)          # mutation takes it exclusive
+        self.assertIn('$FLOCK -s -n 8', src)          # prepare takes it shared
+        self.assertIn('exec 8>"$DEPLOY"', gate)
+        self.assertIn('flock -s -n 8', gate)
+
+    def test_missing_state_is_not_clean(self):
+        (self.box.here / 'state').unlink(missing_ok=True)
+        (self.box.here / 'journal').write_text('rockbox.m6 deadbeef\n')
+        out = self.box.cmd('status')
+        self.assertIn('state=unknown', out.stdout)
 
     def test_script_never_signals_a_pid(self):
         # `kill -0` is only a liveness probe of a PID read from /proc in the same

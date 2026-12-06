@@ -149,31 +149,48 @@ entry) is the agreed next step and is not implemented yet.
 
 ## Player gate (execution exclusion)
 
-`utils/m6-native/m6-player-gate.sh` becomes the inittab entry (replacing
-`::respawn:/etc/m6-gabagool.sh` with `::respawn:/bin/sh /etc/m6-player-gate.sh`)
-and is deliberately **not** part of the triple. It guarantees that a deployment
-can never swap a running player, and that an interrupted transaction is
-recovered before anything starts:
+`utils/m6-native/m6-player-gate.sh` replaces the inittab entry
+(`::respawn:/bin/sh /etc/m6-player-gate.sh`) and is deliberately **not** part of
+the triple. It guarantees a deployment can never swap a running player:
 
-1. `flock -s -n 8` on `/run/m6-deploy.lock` — if a deployment holds it, the gate
-   exits and lets init respawn it later.
+1. `flock -s -n 8` on `/run/m6-deploy.lock` — yields if a transaction is live.
 2. `flock -x 9` on `/run/m6-player-exec.lock` — held for the entire player
-   lifetime and inherited by the supervisor and player.
-3. `deploy.sh recover` for any session directory whose state is not
-   `idle`/`RESTORED`.
-4. `exec /etc/m6-gabagool.sh` — the lock fd is intentionally **not** closed, so
-   the exclusion survives the exec.
+   lifetime, inherited by supervisor and player.
+3. Refuses to start (`player held`, `sleep 30`) while any session under
+   `/run/m6-session/*` is not in a terminal state the deployer declared.
 
-Lock order is DEPLOY then EXEC for the gate, EXEC then DEPLOY for the deployer,
-so neither can deadlock; `take_exec` uses `flock -n -x` and aborts with
-`DEPLOY_PLAYER_RUNNING` (state stays `idle`, nothing is staged) when a player
-owns the machine.
+The gate does **not** run recovery. An earlier version did, which the review
+rejected: it discovered sessions in `/run` that vanish on reboot, invoked the
+deployer through a shadow path, took EXEC and then deadlocked against its own
+recovery, and ignored failures with `|| true`. Recovery is now an explicit,
+operator-driven command (`deploy.sh recover`) and the boot path fails closed.
 
-Device evidence (temporary `/etc/m6-player-gate.test.src`, removed afterwards):
-gate holds fd 9, a deployer-style `flock -n -x` on the same file fails
-(`OK: exec lock held by gate`), the lock is free after the supervisor exits, and
-the production files kept `cb0bb3c9…`, `e661581d…`, `06ed6338…` with the player
-still at PID 15393 and boot id unchanged.
+The deployer takes the same two files: shared DEPLOY while preparing anything,
+and **exclusive DEPLOY + exclusive EXEC for every mutation** (`take_mutation_lock`).
+A player running or starting therefore aborts a restore/install without touching
+anything (`DEPLOY_ABORT NO_EXCLUSIVE_ACCESS`).
+
+## States and what removes a hold
+
+`idle → INSTALLING → ARMED → ACTIVE → ACCEPTED` are forward; `RESTORING →
+RESTORED` is the only clean way back; `MIXED` and `FAILED` are honest failure
+states that **keep** the hold so nothing can launch a mixture.
+
+- `RESTORED` is written *before* the hold is removed, and only after all three
+  originals verify again.
+- `ACCEPTED` is written *before* the hold is removed, and only after all three
+  candidate hashes verify. It is terminal for `recover`; drift after acceptance
+  is reported (`DEPLOY_ACCEPTED_DRIFTED`) instead of being silently rolled back.
+- `abandon()` removes the hold only for `idle` (originals proven intact).
+- A missing `state` file next to an existing `journal` reads as `unknown`, never
+  as `idle`.
+- `start` refuses a tree that is not the originals; run `recover` first.
+
+## Interrupted transactions
+
+Every swap is journalled (name + digest) before the rename. `deploy.sh recover`
+is safe to run any number of times and is the only way back from `MIXED`.
+Session state lives in one directory (`<shadow>/session` or `$here`).
 
 ## First device exercise (shadow drill)
 
