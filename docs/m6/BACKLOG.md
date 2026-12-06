@@ -25,10 +25,12 @@ frame or a successful ALSA write is not that evidence.
 | P1-3 | Base64 album-art offset for every decoded offset mod 3 | `SOURCE_VERIFIED` | Defect proven: `vorbis.c` points the reader at `base64_encoded_size(pos+4)` (a group boundary), so a cover starting mid-group is read shifted by 1–2 bytes. Fix needs a partial-group mode in `jpeg_load.c`'s `base64_decode()`; end-to-end decode test required before commit. |
 | P1-4 | Ogg page framing for METADATA_BLOCK_PICTURE and long tags | `HOST_VERIFIED` | `7671fbd`: parsing is bounded by the real file size (segment-table skip, read skip, comment count, comment length); a 0x7fffffff length and a file truncated mid-packet both yield zero tags instead of reads past EOF. Device: `NOT_TESTED`. |
 | P1-5 | Ogg structural validation (version, serial, sequence, continuation flag consistency) | `TODO` | Cheap checks, no CRC: full-page CRC would defeat the current skipping of large comment payloads. Untested idea — no fixture yet proves a structural failure is caught. |
-| P1-5 | Remaining blocking waits on the UI thread for cover art (incl. the 2 s cap) | `TODO` | `4a29af13` bounds the wait at 2 s; the wait itself still exists. Needs a design that never sleeps on the UI thread. |
-| P1-6 | Bound peak memory when decoding covers | `TODO` | Check size arithmetic, `malloc` failures, oversized images against `id3->path` (512 B). |
-| P1-7 | Art worker lifetime, cancellation, join, sync, cleanup | `TODO` | `find_join()` fixed one case (`5dab295`); `sl_pic_start()` reuse still unjoined. |
-| P1-8 | Shutdown/reboot handoff without a busy loop | `TODO` | Capless player exits 80/81 → supervisor → power; needs a device run. |
+| P1-6 | `art_step()` wait loop (2 s cap on the UI loop when the cover thread is missing) | `NOT_A_DEFECT` | `make_album()` calls `stb_start()` itself and leaves `AJ_STB` before returning, so the loop's body never runs; with the thread present the call returns early. Left in place: removing it would change nothing observable, and it is the guard if `make_album()` ever becomes asynchronous. |
+| P1-7 | Vorbis album-art position rounded up to a base64 group | `NOT_A_DEFECT (for the shipped paths)` | `vorbis.c` stores `base64_encoded_size(pos+4)`, which can start 1-2 chars into a group and `base64_decode()` then loses the leading bytes — reproduced on the host (30 of 32 bytes). Both real consumers compensate: `sloppy_art.c` backs up `STB_OGG_BACK` bytes and finds the JPEG/PNG signature, and the stdlib path goes through `stb_b64_decode()`. Fixing `vorbis.c` would change a shared file for a case no shipped path observes. Revisit only with a device repro of a corrupted Ogg cover. |
+| P1-8 | Remaining blocking waits on the UI thread for cover art (incl. the 2 s cap) | `TODO` | `4a29af13` bounds the wait at 2 s; the wait itself still exists. Needs a design that never sleeps on the UI thread. |
+| P1-9 | Bound peak memory when decoding covers | `TODO` | Check size arithmetic, `malloc` failures, oversized images against `id3->path` (512 B). |
+| P1-10 | Art worker lifetime, cancellation, join, sync, cleanup | `TODO` | `find_join()` fixed one case (`5dab295`); `sl_pic_start()` reuse still unjoined. |
+| P1-11 | Shutdown/reboot handoff without a busy loop | `TODO` | Capless player exits 80/81 → supervisor → power; needs a device run. |
 
 ## P2 — functionality, UX, documentation
 
