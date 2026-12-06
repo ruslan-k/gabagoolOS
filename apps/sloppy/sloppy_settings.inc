@@ -2021,13 +2021,23 @@ static void fmt_khz(char *b, int n, unsigned long hz)
     if (hz % 1000) snprintf(b, n, "%lu.%lu kHz", hz / 1000, hz % 1000 / 100);
     else snprintf(b, n, "%lu kHz", hz / 1000);
 }
+/* The M6 exposes the jack only as a switch: state 0 is nothing plugged in.
+ * This says what is known and never claims a route it cannot see. */
+#ifdef FIIO_M6_LINUX
+#include "fiio_m6/button-fiio-m6.h"
+#endif
+static void m6_output_text(char *b, size_t n)
+{
+    if (m6_headphones_inserted()) strlcpy(b, "Output: wired headphones, 16-bit into the M6 DAC.", n);
+    else strlcpy(b, "Output: nothing plugged into the headphone jack.", n);
+}
 static void signal_path_text(char *b, int n)
 {
     struct mp3entry *id3 = (audio_status() & AUDIO_STATUS_PLAY) ? audio_current_track() : NULL;
     if (!id3 || !id3->frequency)
     {
 #ifdef FIIO_M6_LINUX
-        strlcpy(b, "Nothing playing. The active ALSA device determines the output rate.", n);
+        strlcpy(b, "Nothing playing. Each song opens the M6 output at its own sample rate.", n);
 #else
         strlcpy(b, "Nothing playing. Each song opens the DAC at its own sample rate, "
                    "from 44.1 up to 192 kHz, so nothing is converted on the way.", n);
@@ -2061,7 +2071,7 @@ static void signal_path_text(char *b, int n)
     }
     else
 #ifdef FIIO_M6_LINUX
-        strlcpy(b + len, sl_tr("Then through the M6 audio route to the headphone jack."), n - len);
+        m6_output_text(b + len, n - len);
 #else
         strlcpy(b + len, sl_tr("Then 16-bit into the CS43131, which sets the volume "
                                "itself and drives the headphone jack."), n - len);

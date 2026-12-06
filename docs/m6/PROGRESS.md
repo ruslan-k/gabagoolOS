@@ -10,6 +10,23 @@
 - Independent chatgpt-use review of `2a0e930` found P0: ordinary gate yield caused false permanent `SUPER_HOLD`; brain restored a single supervisor outside deployment locks/hashes; `/run` session lost on reboot. The previously claimed LKG auto-update after 60 s never existed. `04882950c941a89356752807dc1328cd720ae526` removes unsynchronized restore and false accounting, makes gate wait inside one process with nonblocking DEPLOY/EXEC locks, and counts only four actual quick exits in 600 s. Host 53/53 tests + shell syntax passed; behavioral test runs real brain and gate with flock. Device `/run`-isolated drill verified `DRILL_BUSY_HELD → DRILL_UNFINISHED_HELD → DRILL_RELEASED_AND_STARTED`; live trio and boot ID unchanged. **This fix is pushed but NOT installed in `/etc`**. Follow-up review request `m6-brain-gate-review-0488295-20261206` submitted; check status/resume.
 - The player shutdown change in `05aef73` bypasses cooperative waits under `FIIO_M6_LINUX`. It is installed as `a376a886…`, but no actual shutdown was attempted; claims of a proven root cause for the old spinner are stronger than current evidence. New idle sample: process ~14.3% of one core over 20 s, 4 threads, RSS ~11 MB; UI thread 1,192 ms CPU / 2,001 voluntary switches, second thread 793 ms / 2,018. Aggregate `/proc/stat` gave impossible deltas and must not be used for CPU totals here.
 
+
+## Session 2026-12-06 (later)
+
+- **Fixed a proven deploy defect:** `want_of()` used `grep -E` with `{64}`; BusyBox grep has `interval expressions` disabled, so the manifest never matched and every restore failed. Now `awk`.
+- **Second proven defect:** `install_new` re-staged unconditionally, overwriting a verify-proven tree with old bytes right before `commit_staged`. Staging is now skipped when `live_ok` passes.
+- Journal writes now fail loudly instead of dying in a subshell; `make_stop`/terminal recovery use `durable`; `accept` is refused in `prod` (it proves hashes, not a launch) and `DEPLOY_LOCK` is per-mode so an inherited variable cannot redirect it.
+- Supervisor now honours `DEPLOY_STOP` while the player runs (TERM to the exact launcher, hold instead of power), and clears ready markers; gate verifies `sha256sum` exit status.
+- Host suite **71/71 OK** (`python3 -m unittest discover -s utils/m6-native/tests -p 'test_*.py'`), `sh -n` on all four scripts. Commit `13e05b2`.
+- Device: isolated microSD shadow drill on `/run/m6-sd/m6-deploy-shadow-924ba75-p1` → `DEPLOY_INSTALLED → DEPLOY_TIMEOUT → DEPLOY_RESTORED`, `check installed=original`, production triple and boot ID `bd67f010…` unchanged.
+- New player built `dfdbc73c86480055979d4a586ac591b46665d4ce186f55b6e9d8761b232369b7` adds the M6 output line in Signal path, driven by the real jack switch (`/sys/class/switch/h2w/state`). **Not installed, not run.**
+
+## Blockers (unchanged)
+
+1. P0 protocol review items: immutable preimages, inherited lock FDs, lifecycle of the installed old supervisor (it ignores exit 80/81 and `DEPLOY_STOP`). A supervised swap needs a guarded path because the old supervisor cannot cooperate.
+2. No reboot and no physical poweroff until an independent recovery route is proven; SSH-after-failed-boot is unknown.
+3. Physical screen, audio, touch, Wi-Fi/BT remain **NOT_TESTED**; 24 h playback not run.
+
 ## Blockers / next steps
 
 1. **P0:** production session and backups/journal are under `/run/m6-session/prod` (tmpfs); after reboot gate could see no unfinished session and launch a mixed triple. Move production state into a verified persistent root directory and check terminal-state hashes before gate starts supervisor; add a test simulating `/run` loss. Also correct `deploy.sh` lock/STOP order: gate holds shared DEPLOY throughout player lifetime, while deployer asks for exclusive DEPLOY before setting STOP; production deployment cannot currently proceed. Initial migration from installed old supervisor (does not honor STOP) needs a separate guarded path. NO-GO production triple until solved.

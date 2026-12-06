@@ -223,3 +223,7 @@ bool headphones_inserted(void)
     sysfs_get_int("/sys/class/switch/h2w/state", &status);
     return status != 0;
 }
+
+/* Same read, exported for the player's pages: apps/ cannot see button.h's
+ * target prototype without pulling the whole button driver header. */
+bool m6_headphones_inserted(void) { return headphones_inserted(); }
