@@ -1765,7 +1765,10 @@ static bool find_retry_due(void)
     return !find_failed;
 }
 static int fj_state(void) { return __atomic_load_n(&fj.state, __ATOMIC_ACQUIRE); }
-#if defined(HIBY_R1) && !defined(SIMULATOR)
+#if !defined(SIMULATOR)
+/* Every hosted target mounts the card somewhere under /; the walk's access()
+ * needs the real path. Leaving this to HIBY_R1 made the M6 walk test
+ * "/Music/..." against the Linux root, find nothing, and mark albums done. */
 static bool find_exists(const char *path)
 {
     char real[MAX_PATH + 96];
@@ -1869,7 +1872,7 @@ static int find_pick(void)
     fj.epoch = art_epoch;
     fj.generation = thumb_generation;
     fj.cancel = false;
-#if defined(HIBY_R1) && !defined(SIMULATOR)
+#if !defined(SIMULATOR)
     strlcpy(fj.root, sl_net_card_root(), sizeof fj.root);
 #endif
     __atomic_store_n(&fj.state, 1, __ATOMIC_RELEASE);
