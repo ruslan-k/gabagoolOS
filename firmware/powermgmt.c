@@ -1058,12 +1058,26 @@ void shutdown_hw(enum shutdown_type sd_type)
             storage_spindown(1);
     }
 
+#if (CONFIG_PLATFORM & PLATFORM_HOSTED) && defined(FIIO_M6_LINUX)
+    /* The capless player cannot flush via Rockbox calls: audio_stop() above
+     * waits on the audio thread, and this host can leave it blocked in
+     * pthread_cond_wait. The kernel has the files; the root supervisor in the
+     * outer namespace does the sync and unmount. Leave now. */
+    (void)0;
+#else
     audiohw_close();
+#endif
 
+#if (CONFIG_PLATFORM & PLATFORM_HOSTED) && defined(FIIO_M6_LINUX)
+    /* Skipped on purpose: this loop is a Rockbox `sleep()`, i.e. the very
+     * cooperative path the player can no longer service once its audio thread
+     * is blocked. The supervisor outside the namespace owns the SD card. */
+#else
     /* If HD is still active we try to wait for spindown, otherwise the
        shutdown_timeout in power_thread_step will force a power off */
     while (storage_disk_is_active())
         sleep(HZ/10);
+#endif
 
 #ifndef HAVE_LCD_COLOR
     lcd_set_contrast(0);
