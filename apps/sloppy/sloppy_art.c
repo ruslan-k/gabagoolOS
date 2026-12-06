@@ -1968,6 +1968,8 @@ static void job_fill(int a)
     aj.ok = aj.again = aj.missed = false;
 }
 
+#define ART_WAIT_SLEEPS        40            /* x 50 ms: 2 s of a stuck decode */
+#define ART_WAIT_SLEEP_TICKS   (HZ / 20)
 /* A made album onto the screen. False while one is still being made. */
 static void art_made(int a, bool ok);
 static bool art_collect(void)
@@ -2037,6 +2039,14 @@ static bool art_pick(int *album, const char **phase)
     }
     aj.state = AJ_RUNNING;
     make_album();
+    /* A card that has stopped answering must cost the cover, not the loop:
+     * give the decode a bounded number of sleeps, then let it finish into a
+     * later collect instead of waiting on it here. */
+    for (int i = 0; aj.state == AJ_STB && i < ART_WAIT_SLEEPS; i++)
+    {
+        if (sj_state() == 2) break;
+        sleep(ART_WAIT_SLEEP_TICKS);
+    }
     art_collect();
     return true;
 }
