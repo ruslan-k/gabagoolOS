@@ -32,6 +32,16 @@ struct m6_display {
     struct surface s[2];
 };
 
+/* The vendor ioctl returns 0 to mean "no fence", not -1, and 0 is a live
+ * descriptor in this process (inherited /dev/null). Treat both as "nothing to
+ * wait on", and never hand 0 to close(): that would close stdin. A positive
+ * descriptor the driver has already reaped is also nothing to wait for. */
+static int fence_take(int fd) {
+    if (fd <= 0) return -1;
+    if (fcntl(fd,F_GETFD)<0) return -1;
+    return fd;
+}
+
 static int retire(struct surface *s) {
     if (s->fence < 0) return 0;
     char path[64], name[128];
@@ -62,7 +72,8 @@ int m6_display_close(struct m6_display *d) {
     if(d->frames) {
         struct m6_win_config_data off;memset(&off,0,sizeof off);off.fence=off.fd_odma=-1;
         if(ioctl(d->fb,M6_IOCTL_WIN_CONFIG,&off)<0) {perror("M6 disable");d->failed=1;}
-        if(off.fence>=0) {struct surface tmp={.fence=off.fence};if(retire(&tmp)<0){close(off.fence);d->failed=1;}}
+        off.fence=fence_take(off.fence);
+        if(off.fence>0) {struct surface tmp={.fence=off.fence};if(retire(&tmp)<0){close(off.fence);d->failed=1;}}
     }
     for(int i=0;i<2;i++) {
         int pending=d->s[i].fence>=0;
@@ -124,14 +135,7 @@ static int present(struct m6_display *d) {
        exit). WIN_CONFIG already succeeded, so the frame is on its way; a
        missing fence only means there is nothing to wait on. Neither case is
        fatal — the same rule the dead-fence path below follows. */
-    /* The vendor ioctl reports "no fence" as 0, not -1 (proved 2026-12-07:
-       "M6 retire unexpected fd=0 name=/dev/null" — 0 is a real fd in this
-       process, so the >=0 test kept it). Both zeros mean the same thing:
-       nothing to wait on. */
-    if(config.fence==0 || (config.fence>=0 && fcntl(config.fence,F_GETFD)<0)) {
-        if(config.fence>0) close(config.fence);
-        config.fence=-1;
-    }
+    config.fence=fence_take(config.fence);
     s->fence=config.fence;
     if(d->active>=0) {
         retire(&d->s[d->active]);   /* best effort: a dead fence is not fatal */

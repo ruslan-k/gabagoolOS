@@ -9790,14 +9790,14 @@ static void sl_log_sync(uint32_t now)
 static void sl_card_sync(uint32_t now)
 {
     static uint32_t synced_at;
-    /* No lines written since the last sync means nothing of ours is waiting in
-     * the kernel's cache: syncfs() every 10 s flushed the whole filesystem for
-     * an unchanged log. sl_log_sync() fsyncs the log itself; this one covers a
-     * card taken out by surprise, which is only worth it once there is
-     * something to lose. */
+    /* Unconditional on purpose: log_unsynced is cleared by sl_log_sync(), which
+     * runs just before this in the watchdog, so gating on it (tried in 966ba27)
+     * would skip the sync almost always. It also covers the card writes that
+     * are not log lines at all — settings, thumbnails, history, playlists.
+     * A cheap own counter of writes would be the way to narrow it, not the log
+     * flag. */
     if (log_held || now - synced_at < 10000) return;
     synced_at = now;
-    if (!log_unsynced) return;
     int fd = log_fd;
     uint32_t t0 = sl_ms();
 #ifdef SYS_syncfs
