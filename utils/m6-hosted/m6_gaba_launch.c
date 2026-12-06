@@ -51,6 +51,14 @@ static int wait_child(pid_t p) {
     while(waitpid(p,&status,0)<0)if(errno!=EINTR)fail("waitpid");
     return WIFEXITED(status)?WEXITSTATUS(status):128+WTERMSIG(status);
 }
+static void prepare_signals(sigset_t *blocked,sigset_t *previous) {
+    struct sigaction chld={.sa_handler=SIG_DFL};
+    sigemptyset(&chld.sa_mask);
+    if(sigaction(SIGCHLD,&chld,NULL)<0)fail("reset SIGCHLD");
+    sigemptyset(blocked);
+    sigaddset(blocked,SIGTERM);sigaddset(blocked,SIGINT);sigaddset(blocked,SIGHUP);
+    if(sigprocmask(SIG_BLOCK,blocked,previous)<0)fail("block signals");
+}
 static void directory(const char *s) {if(mkdir(s,0755)<0 && errno!=EEXIST)fail(s);}
 static void join(char out[512],const char *s) {if(snprintf(out,512,ROOT"/%s",s)>=512)fail("path length");}
 static void keep_backlight_fd(const char *path, int target) {
@@ -71,15 +79,13 @@ int main(int argc,char **argv) {
     if(unshare(CLONE_NEWNS|CLONE_NEWPID|CLONE_NEWUTS)<0)fail("unshare");
     if(mount(NULL,"/",NULL,MS_REC|MS_PRIVATE,NULL)<0)fail("mount private");
     sigset_t blocked,previous;
-    sigemptyset(&blocked);
-    sigaddset(&blocked,SIGTERM);sigaddset(&blocked,SIGINT);sigaddset(&blocked,SIGHUP);
-    if(sigprocmask(SIG_BLOCK,&blocked,&previous)<0)fail("block signals");
+    prepare_signals(&blocked,&previous);
     int ready[2];if(pipe2(ready,O_CLOEXEC)<0)fail("pipe");
     pid_t p=fork();if(p<0)fail("fork");
     if(p>0) {
         close(ready[1]);
         watch_child(p);
-        if(sigprocmask(SIG_SETMASK,&previous,NULL)<0)fail("unblock signals");
+        if(sigprocmask(SIG_UNBLOCK,&blocked,NULL)<0)fail("unblock signals");
         char marker;ssize_t n;
         do n=read(ready[0],&marker,1);while(n<0 && errno==EINTR);
         close(ready[0]);

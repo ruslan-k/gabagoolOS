@@ -3,7 +3,27 @@
 #include "../m6_gaba_launch.c"
 #undef main
 
+static int inherited_signals(void) {
+    signal(SIGCHLD,SIG_IGN);
+    sigset_t term,original,blocked,previous,now;
+    sigemptyset(&term);sigaddset(&term,SIGTERM);
+    if (sigprocmask(SIG_BLOCK,&term,&original) < 0) fail("test inherit TERM");
+    prepare_signals(&blocked,&previous);
+    struct sigaction sa;
+    if (sigaction(SIGCHLD,NULL,&sa) < 0 || sa.sa_handler != SIG_DFL) return 1;
+    pid_t child = fork();
+    if (child < 0) fail("fork ignored SIGCHLD");
+    if (!child) _exit(80);
+    watch_child(child);
+    if (sigprocmask(SIG_UNBLOCK,&blocked,NULL) < 0 ||
+        sigprocmask(SIG_BLOCK,NULL,&now) < 0 || sigismember(&now,SIGTERM) ||
+        wait_child(child) != 80) return 1;
+    if (sigprocmask(SIG_SETMASK,&original,NULL) < 0) fail("test restore mask");
+    return 0;
+}
+
 int main(void) {
+    if (inherited_signals()) return 1;
     for (int code = 80; code <= 81; code++) {
         pid_t child = fork();
         if (child < 0) fail("fork normal child");
