@@ -371,7 +371,7 @@ long read_vorbis_tags(int fd, struct mp3entry *id3,
     char *buf = id3->id3v2buf;
     int32_t comment_count;
     int32_t len;
-    long comment_size = 0;
+    int64_t comment_size = 0;
     int buf_remaining = sizeof(id3->id3v2buf) + sizeof(id3->id3v1buf);
     int i;
     
@@ -382,7 +382,8 @@ long read_vorbis_tags(int fd, struct mp3entry *id3,
     
     /* Skip vendor string */
 
-    if (!file_read_int32(&file, &len) || (ogg_file_read(&file, NULL, len) < 0))
+    if (!file_read_int32(&file, &len) || len < 0 || len > file.packet_remaining
+        || (ogg_file_read(&file, NULL, len) < 0))
     {
         return 0;
     }
@@ -392,9 +393,9 @@ long read_vorbis_tags(int fd, struct mp3entry *id3,
         return 0;
     }
     
-    comment_size += 4 + len + 4;
+    comment_size += (int64_t)4 + len + 4;   /* a file-supplied len: widen to add */
 
-    for (i = 0; i < comment_count && file.packet_remaining > 0; i++)
+    for (i = 0; i < comment_count && comment_count > 0 && file.packet_remaining > 0; i++)
     {
         char name[TAG_NAME_LENGTH];
         int32_t read_len;
@@ -404,7 +405,11 @@ long read_vorbis_tags(int fd, struct mp3entry *id3,
             return 0;
         }
         
-        comment_size += 4 + len;
+        if (len < 0 || len > file.packet_remaining)
+        {
+            return 0;   /* the comment claims more bytes than the packet has */
+        }
+        comment_size += (int64_t)4 + len;
         read_len = file_read_string(&file, name, sizeof(name), '=', len);
         
         if (read_len < 0)
@@ -477,5 +482,5 @@ long read_vorbis_tags(int fd, struct mp3entry *id3,
         }
     }
 
-    return comment_size;
+    return (long)comment_size;   /* bounded by the packet sizes added above */
 }
