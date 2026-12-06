@@ -75,9 +75,24 @@ def lace(packet_lens, ends_on_page):
     return bytes(segs)
 
 
-def write_page(seq, gran, serial, ver, flags, payload, ends_packet, split_at=None):
+def page_flags(flags, continued):
+    """Bit 0 says THIS page starts a packet that began on the previous page.
+
+    It is set when the page's first segment continues a packet, i.e. when the
+    previous page ended on a 255 segment — not because this page ends on one.
+    """
+    return (flags | 0x01) if continued else (flags & ~0x01)
+
+
+def write_page(seq, gran, serial, ver, flags, payload, ends_packet, split_at=None,
+               continued=False):
     """One page. `split_at` names the byte offsets where each packet ends
-    inside `payload`; by default the last packet runs to the end."""
+    inside `payload`; by default the last packet runs to the end.
+
+    A page whose last segment is 255 does not finish its packet, so it must
+    carry the continuation flag 0x01 — that is what the spec requires and what
+    a fixture has to prove.
+    """
     if split_at is None:
         split_at = [len(payload)]
     lens, starts = [], 0
@@ -87,6 +102,7 @@ def write_page(seq, gran, serial, ver, flags, payload, ends_packet, split_at=Non
     # a single 'ends on this page' decision: the page ends the last packet
     ends = [True] * (len(lens) - 1) + [ends_packet]
     segs = lace(lens, ends)
+    flags = page_flags(flags, continued)
     hdr = struct.pack('<4sBBqIIIB', b'OggS', ver, flags, gran, serial, seq, 0, len(segs))
     page = bytearray(hdr + segs + payload)
     page[22:26] = struct.pack('<I', crc(page))
@@ -103,7 +119,8 @@ def selfcheck(pages):
             acc += s
             if s < 255:
                 ends.append(acc)
-        out += write_page(seq, gran, serial, ver, flags, body, terminated, split_at=ends)
+        out += write_page(seq, gran, serial, ver, flags, body, terminated,
+                          split_at=ends, continued=bool(flags & 0x01))
     return bytes(out)
 
 
@@ -147,19 +164,22 @@ def main():
     head = pages[0]
     out = bytearray(write_page(0, head[1], head[2], head[3], head[4], head[6], True))
 
+    packet_pages = 1 + max(0, -(-len(packet) // (255 * 255)))
     seq = 1
-    rest = packet[255 * (cut // 255):]
-    first = packet[:255 * (cut // 255)]
-    out += write_page(seq, 0, serial, ver, page1[4], first, False)
+    split = 255 * (cut // 255)
+    rest = packet[split:]
+    out += write_page(seq, 0, serial, ver, page1[4], packet[:split], False)
     seq += 1
+    # every page after a page that ended on a 255 segment continues the packet
     while len(rest) > 255 * 255:
-        out += write_page(seq, 0, serial, ver, 0x00, rest[:255 * 255], False)
+        out += write_page(seq, 0, serial, ver, 0x00, rest[:255 * 255], False,
+                          continued=True)
         rest = rest[255 * 255:]
         seq += 1
-    # the last comment page also carries the setup packet, so the granule and
-    # continuation flags match the source layout
+    # the last comment page also carries the setup packet
     out += write_page(seq, page1[1], serial, ver, 0x00, rest + setup_pkt, True,
-                      split_at=[len(rest), len(rest) + len(setup_pkt)])
+                      split_at=[len(rest), len(rest) + len(setup_pkt)],
+                      continued=True)
     seq += 1
 
     for seq_, gran, ser, v, flags, segs, body, terminated in pages[2:]:
@@ -167,8 +187,9 @@ def main():
         seq += 1
 
     open(out_path, 'wb').write(out)
-    print('%s: title %d bytes, comment packet %d bytes over pages 1..%d'
-          % (out_path, len(title), len(packet), seq - 2))
+    print('%s: title %d bytes, comment packet %d bytes (first fragment %d, '
+          'so the packet spans more than one page)'
+          % (out_path, len(title), len(packet), 255 * (cut // 255)))
     return 0
 
 
