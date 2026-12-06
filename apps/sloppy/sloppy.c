@@ -256,6 +256,9 @@ static uint32_t sl_ms(void)
 
 static lv_obj_t *wallpaper_lock_obj;
 static bool wallpaper_screen_dark;
+/* Set by the dark-screen timer tick: nothing may draw now, so the main loop
+ * may rest. Cleared by any present (a wake draws before it clears the flag). */
+static bool sl_idle_rest;
 #include "sloppy_sfx.inc"
 static void radio_flush(void);
 static void hist_flush(void);
@@ -700,6 +703,7 @@ static void flush_cb(lv_display_t *d, const lv_area_t *area, uint8_t *map)
     if (a->y2 > dirty_y2) dirty_y2 = a->y2;
     if (lv_display_flush_is_last(d))
     {
+        sl_idle_rest = false;            /* something is on its way to the glass */
         lcd_update_rect(dirty_x1, dirty_y1, dirty_x2 - dirty_x1 + 1, dirty_y2 - dirty_y1 + 1);
         dirty_x1 = dirty_y1 = 0x7fff;
         dirty_x2 = dirty_y2 = -1;
@@ -9536,6 +9540,10 @@ static void periodic(lv_timer_t *t)
     if (!wallpaper_screen_dark)
     {
         periodic_ui();
+        /* dark, the panel is only looked at for taps: nothing redraws, so
+         * nothing is presented, and the main loop can let the CPU rest
+         * between its own passes instead of spinning at the refresh rate */
+        sl_idle_rest = 1;
     }
     sl_mem_watch();                      /* dark too: the music plays on */
     q_poll();
@@ -10213,6 +10221,10 @@ static void sloppy_run(void)
                      busy ? (long)wait * HZ / 1000 : ((long)wait * HZ + 999) / 1000;
         if (ticks > cap) ticks = cap;
         if (wallpaper_screen_dark && ticks < cap) ticks = cap;   /* never busier than before */
+        /* Dark with nothing drawn: the refresh timer only fires to find none.
+         * Rest a few passes instead of waking the CPU for each one; a key or
+         * a touch still wakes button_get_w_tmo at once. */
+        if (sl_idle_rest && ticks < 20) ticks = 20;
         if (ticks < 1)
             yield();
         else
