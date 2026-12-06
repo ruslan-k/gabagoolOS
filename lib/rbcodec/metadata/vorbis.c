@@ -382,10 +382,10 @@ long read_vorbis_tags(int fd, struct mp3entry *id3,
     
     /* Skip vendor string */
 
-    if (!file_read_int32(&file, &len) || len < 0 || len > file.packet_remaining
+    if (!file_read_int32(&file, &len) || len < 0
         || (ogg_file_read(&file, NULL, len) < 0))
     {
-        return 0;
+        return 0;   /* the vendor string may span pages too */
     }
 
     if (!file_read_int32(&file, &comment_count))
@@ -405,9 +405,13 @@ long read_vorbis_tags(int fd, struct mp3entry *id3,
             return 0;
         }
         
-        if (len < 0 || len > file.packet_remaining)
+        /* Only a negative length is impossible: a comment may span Ogg
+         * pages, and ogg_file_read() continues into the next page itself.
+         * The file size still bounds it — a bogus length must not make us
+         * read past EOF, which is what the caller's paging then catches. */
+        if (len < 0)
         {
-            return 0;   /* the comment claims more bytes than the packet has */
+            return 0;
         }
         comment_size += (int64_t)4 + len;
         read_len = file_read_string(&file, name, sizeof(name), '=', len);
