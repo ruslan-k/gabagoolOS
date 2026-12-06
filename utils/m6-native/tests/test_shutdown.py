@@ -2,6 +2,7 @@
 """Exercise the shipped root supervisor's shutdown branch without root or PMIC."""
 import os
 import re
+import signal
 import subprocess
 import tempfile
 import unittest
@@ -41,8 +42,7 @@ class ShutdownTest(unittest.TestCase):
                 (mock / tool).symlink_to('stub')
             case = ''.join(hold + function + guard)
             for original, replacement in (('/run/m6-sd', tmp / 'card'),
-                                          ('/sbin/poweroff', 'poweroff'),
-                                          ('/sbin/reboot', 'reboot')):
+                                          ('/sbin/"$action"', '"$action"')):
                 self.assertIn(original, case)
                 case = case.replace(original, str(replacement))
             test = (f'rc={code}\nREADY="{ready}"\nPOWER_LATCH="{latch}"\n{case}'
@@ -63,6 +63,7 @@ class ShutdownTest(unittest.TestCase):
                 self.assertEqual(proc.returncode, 97, proc.stderr)
                 self.assertNotIn('FELL_THROUGH', proc.stdout)
                 self.assertIn(f'{name} ', cmds)
+                self.assertIn(f'GABA_NATIVE_POWER_BACKEND_RETURN action={name} rc=0', proc.stdout)
                 self.assertIn('umount ', '\n'.join(cmds))
                 self.assertTrue(ready and accepted and latch)  # watchdog markers stay valid
 
@@ -86,7 +87,7 @@ class ShutdownTest(unittest.TestCase):
     def test_failed_backend_blocks_respawn(self):
         proc, cmds, ready, accepted, latch = self.run_case(81, backend_fail=True)
         self.assertEqual(proc.returncode, 97, proc.stderr)
-        self.assertIn('GABA_NATIVE_REBOOT_FAILED', proc.stdout)
+        self.assertIn('GABA_NATIVE_POWER_BACKEND_RETURN action=reboot rc=1', proc.stdout)
         self.assertIn('reboot ', cmds)
         self.assertTrue(ready and accepted and latch)
 
@@ -97,23 +98,52 @@ class ShutdownTest(unittest.TestCase):
         self.assertEqual(cmds, ['sleep 60'])
         self.assertTrue(ready and accepted and latch)
 
-    def test_power_request_at_first_frame_timeout_is_not_lost(self):
+    def test_power_request_before_or_at_first_frame_timeout_is_not_lost(self):
         source = SCRIPT.read_text()
-        loop = source[source.index('i=0\nwhile [ "$i" -lt 60 ]; do'):]
+        loop = source[source.index('i=0\nwhile [ "$i" -le 60 ]; do'):]
         for code in (80, 81):
-            with self.subTest(code=code):
-                script = (f'pid=123; LOG=/dev/null; i=0; code={code}\n'
-                          'grep() { return 1; }\n'
-                          'kill() { test "$i" -lt 60; }\n'
-                          'sleep() { :; }\n'
-                          'wait() { return "$code"; }\n'
-                          'm6_power_request() { echo "HANDOFF=$1"; exit 0; }\n'
-                          + loop)
-                result = subprocess.run(['/bin/sh', '-eu', '-c', script],
-                                        capture_output=True, text=True, timeout=5)
-                self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertIn(f'HANDOFF={code}', result.stdout)
-                self.assertNotIn('GABA_NATIVE_NO_FRAME', result.stdout)
+            for stop in (5, 60):
+                with self.subTest(code=code, stop=stop):
+                    script = (f'pid=123; LOG=/dev/null; i=0; code={code}; stop={stop}\n'
+                              'grep() { return 1; }\n'
+                              'kill() { test "$i" -lt "$stop"; }\n'
+                              'sleep() { :; }\n'
+                              'wait() { return "$code"; }\n'
+                              'm6_power_request() { echo "HANDOFF=$1"; exit 0; }\n'
+                              + loop)
+                    result = subprocess.run(['/bin/sh', '-eu', '-c', script],
+                                            capture_output=True, text=True, timeout=5)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertIn(f'HANDOFF={code}', result.stdout)
+                    self.assertNotIn('GABA_NATIVE_NO_FRAME', result.stdout)
+
+    def test_alive_launcher_at_timeout_is_reaped_before_supervisor_exit(self):
+        source = SCRIPT.read_text()
+        loop = source[source.index('i=0\nwhile [ "$i" -le 60 ]; do'):]
+        script = ('LOG=/dev/null; grep() { return 1; }; sleep() { :; }; '
+                  'm6_power_request() { :; }; m6_hold() { exit 1; }; '
+                  '/bin/sleep 20 & pid=$!; echo "LAUNCHER=$pid"\n' + loop)
+        proc = subprocess.Popen(['/bin/sh', '-eu', '-c', script],
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                text=True, start_new_session=True)
+        try:
+            try:
+                out, err = proc.communicate(timeout=3)
+            except subprocess.TimeoutExpired:
+                self.fail('supervisor exited with a live launcher still holding stdout')
+            self.assertEqual(proc.returncode, 1, err)
+            self.assertIn('GABA_NATIVE_NO_FRAME', out)
+            match = re.search(r'LAUNCHER=(\d+)', out)
+            assert match is not None, out
+            child = int(match.group(1))
+            with self.assertRaises(ProcessLookupError):
+                os.kill(child, 0)
+        finally:
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            proc.communicate()
 
     def test_player_uses_matching_exit_codes_without_host_power_applet(self):
         player = PLAYER.read_text()

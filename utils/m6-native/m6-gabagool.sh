@@ -20,11 +20,10 @@ m6_power_request()
                 echo GABA_NATIVE_POWER_LATCH_FAILED
             elif sync && umount /run/m6-sd && sync; then
                 # Keep this boot's ready markers for the 180/210-second guards.
-                if [ "$1" -eq 80 ]; then
-                    /sbin/poweroff || echo GABA_NATIVE_POWEROFF_FAILED
-                else
-                    /sbin/reboot || echo GABA_NATIVE_REBOOT_FAILED
-                fi
+                if [ "$1" -eq 80 ]; then action=poweroff; else action=reboot; fi
+                echo "GABA_NATIVE_POWER_BACKEND_CALL action=$action"
+                if /sbin/"$action"; then rc=0; else rc=$?; fi
+                echo "GABA_NATIVE_POWER_BACKEND_RETURN action=$action rc=$rc"
             else
                 echo GABA_NATIVE_POWER_GUARD_FAILED
             fi
@@ -57,7 +56,7 @@ echo GABA_NATIVE_SANDBOX_OK
 /usr/sbin/m6-gaba-launch --keep-card &
 pid=$!
 i=0
-while [ "$i" -lt 60 ]; do
+while [ "$i" -le 60 ]; do
     if grep -q 'M6_PRESENT frames=1$' "$LOG" && kill -0 "$pid" 2>/dev/null; then
         printf 'M6_GABAGOOL_READY_V1\n' > /run/m6-boot-accepted
         printf '%s\n' "$BOOT" > "$READY.new"
@@ -73,13 +72,20 @@ while [ "$i" -lt 60 ]; do
         exit "$rc"
     fi
     if ! kill -0 "$pid" 2>/dev/null; then break; fi
+    [ "$i" -lt 60 ] || break
     sleep 1; i=$((i + 1))
 done
-if ! kill -0 "$pid" 2>/dev/null; then
-    if wait "$pid"; then rc=0; else rc=$?; fi
-    m6_power_request "$rc"
-    echo "GABA_NATIVE_LAUNCH_EXIT rc=$rc"
-    exit 1
+if kill -0 "$pid" 2>/dev/null; then
+    echo GABA_NATIVE_NO_FRAME
+    kill -TERM "$pid" 2>/dev/null || true
+    j=0
+    while [ "$j" -lt 3 ] && kill -0 "$pid" 2>/dev/null; do
+        sleep 1; j=$((j + 1))
+    done
+    if kill -0 "$pid" 2>/dev/null; then kill -KILL "$pid" 2>/dev/null || true; fi
 fi
-echo GABA_NATIVE_NO_FRAME
+if wait "$pid"; then rc=0; else rc=$?; fi
+m6_power_request "$rc"
+echo "GABA_NATIVE_LAUNCH_EXIT rc=$rc"
+[ "$i" -lt 60 ] || m6_hold
 exit 1

@@ -5,7 +5,7 @@ Statuses are `VERIFIED`, `FAILED`, `BLOCKED`, `NOT_TESTED`, `UNSUPPORTED`. Absen
 ## P0
 
 - `FAILED` **Installed old code: power off leaves a running dark player at ~100% of one CPU core.** On boot `bd67f010-4a1d-4811-a45d-2e9340135a83`, player PID 27823 remained 4+ hours after `power: off, the card let go` and `M6_DISPLAY_CLOSED`. It is capless and runs as PID 1 in a private namespace; `system-fiio-m6.c:power_off()` calls `system("poweroff")` and unconditionally spins afterward. The candidate root handoff presented a software first frame on M6, then was automatically rolled back (exact old hashes verified); actual power request, SD cleanup, and cold start remain untested. Failure reason at syscall/PMIC level is inferred; an actual syscall trace was not taken.
-- `NOT_TESTED` Early shutdown before the 180/210-second acceptance guards could race marker removal and select Android rescue or trigger a reboot. A safe design must account for this; no boot partition changes are permitted.
+- `BLOCKED` Early power request before a first frame may fail to unmount the SD or fail in the power backend, then enter hold with no accepted ready marker; the p28 selector at 180 s and secondary guard at 210 s can still disable native default and reboot. Source analysis confirmed the gap; the installed old pair is unaffected by this not-yet-deployed handoff, but a future deployment needs a safe policy. No boot partition changes are permitted. Physical poweroff is also blocked until an independent way to turn the M6 on again is verified.
 - `NOT_TESTED` FAT32 remains mounted after the stuck player exits its screen; clean unmount and persistent settings/metadata must be checked before physical shutdown.
 
 ## P1
