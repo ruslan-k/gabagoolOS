@@ -96,6 +96,24 @@ static bool file_read_page_header(struct ogg_file* file)
 }
 
 
+/* Skip exactly count bytes, or fail. A short read is legal for the streaming
+ * JPEG decoder, so callers that need an exact skip check here instead. */
+static bool ogg_file_skip(struct ogg_file* file, size_t count)
+{
+    ssize_t done = 0;
+
+    while ((size_t)done < count)
+    {
+        ssize_t n = ogg_file_read(file, NULL, count - done);
+
+        if (n <= 0)
+            return false;
+        done += n;
+    }
+    return true;
+}
+
+
 /* Read (up to) buffer_size of data from the file. If buffer is NULL, just
  * skip ahead buffer_size bytes (like lseek). Returns number of bytes read,
  * 0 if there is no more data to read (in the packet or the file), < 0 if a
@@ -152,10 +170,9 @@ ssize_t ogg_file_read(struct ogg_file* file, void* buffer, size_t buffer_size)
     }
     while (buffer_size > 0);
 
-    /* A short read means the packet ended before buffer_size bytes: report
-     * that as an error so callers that need exactly N bytes notice. */
-    if (count == 0 && buffer_size > 0)
-        count = -1;
+    /* A short read is legal: the JPEG decoder streams a picture through this
+     * function and needs the bytes that exist. Callers that need an exact
+     * count check the return value themselves. */
 
     return (count < 0 ? count : done);
 }
@@ -216,16 +233,13 @@ static long file_read_string(struct ogg_file* file, char* buffer,
         }
         else if (eos == -1)
         {
-            /* No point in reading any more, skip remaining data */
-            if (ogg_file_read(file, NULL, size) < 0)
+            /* No point in reading any more, skip the rest exactly */
+            if (!ogg_file_skip(file, size))
             {
                 read_bytes = -1;
+                break;
             }
-            else
-            {
-                read_bytes += size;
-            }
-            
+            read_bytes += size;
             break;
         }
     }
@@ -388,7 +402,7 @@ long read_vorbis_tags(int fd, struct mp3entry *id3,
     /* Skip vendor string */
 
     if (!file_read_int32(&file, &len) || len < 0
-        || (ogg_file_read(&file, NULL, len) < 0))
+        || !ogg_file_skip(&file, len))
     {
         return 0;   /* the vendor string may span pages too */
     }

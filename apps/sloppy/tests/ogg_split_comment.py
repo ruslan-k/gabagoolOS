@@ -152,13 +152,38 @@ def main():
             ends.append(acc)
     comment_pkt, setup_pkt = body[:ends[0]], body[ends[0]:ends[1]]
 
-    # a comment packet with one TITLE long enough to need several pages
-    vend_len = struct.unpack('<I', comment_pkt[7:11])[0]
-    vendor = comment_pkt[11:11 + vend_len]
-    title = b'TITLE=' + b'Tag that crosses the page. ' * (cut // 27 + 1)
+    # Rebuild the comment packet from the parsed fields (not by copying raw
+    # bytes): vendor, then encoder/title/artist. ffprobe must still show the
+    # artist afterwards, which is the test's own oracle for a valid fixture.
+    off = 11 + struct.unpack('<I', comment_pkt[7:11])[0]
+    count = struct.unpack('<I', comment_pkt[off:off + 4])[0]
+    off += 4
+    fields = []
+    for _ in range(count):
+        flen = struct.unpack('<I', comment_pkt[off:off + 4])[0]
+        fields.append(comment_pkt[off + 4:off + 4 + flen])
+        off += 4 + flen
+    vendor = comment_pkt[11:11 + struct.unpack('<I', comment_pkt[7:11])[0]]
+    assert count == 3, 'fixture source layout changed: %d comments' % count
+    artist = b'ARTIST=After the page'
+
+    split_at = 255 * (cut // 255)
+    prefix_len = 7 + 4 + len(vendor) + 4 + 4 + len(fields[0])
+    if '--cross' in args:
+        # --cross: the TITLE value itself straddles the page boundary, which is
+        # the layout that made the old `len > packet_remaining` guard drop every
+        # tag. The ARTIST length stays on the boundary for the loop-exit case.
+        title = b'TITLE=' + b'T' * (split_at - prefix_len)      # ends ~4 bytes later
+    else:
+        # TITLE ends exactly on the boundary: the ARTIST length field starts
+        # the next page, which is the layout the old loop exit gave up on.
+        title = b'TITLE=' + b'T' * (split_at - prefix_len - 4 - len('TITLE='))
     packet = (b'\x03vorbis' + struct.pack('<I', len(vendor)) + vendor
-              + struct.pack('<I', 1)
-              + struct.pack('<I', len(title)) + title + b'\x01')
+              + struct.pack('<I', 3)
+              + struct.pack('<I', len(fields[0])) + fields[0]
+              + struct.pack('<I', len(title)) + title
+              + struct.pack('<I', len(artist)) + artist
+              + b'\x01')
 
     serial, ver = page1[2], page1[3]
     head = pages[0]
@@ -166,7 +191,7 @@ def main():
 
     packet_pages = 1 + max(0, -(-len(packet) // (255 * 255)))
     seq = 1
-    split = 255 * (cut // 255)
+    split = split_at
     rest = packet[split:]
     out += write_page(seq, 0, serial, ver, page1[4], packet[:split], False)
     seq += 1

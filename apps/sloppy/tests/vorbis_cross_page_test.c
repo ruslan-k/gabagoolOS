@@ -139,13 +139,13 @@ int main(int argc, char **argv)
     }
     close(fd);
 
-    /* the title is 3030 bytes and the fixture splits the comment packet over
-     * four pages: a reader that compares a comment length against the current
-     * page's bytes loses the tags entirely */
-    CHECK(strncmp(title, "Tag that crosses", 16) == 0);
+    /* TITLE is 2740 bytes and its last byte is the last byte of the first
+     * comment page; ARTIST starts on the next page. Two separate defects
+     * would each lose it: the old length guard (no tags at all) and the old
+     * loop exit at packet_remaining == 0 (TITLE read, ARTIST dropped). */
+    CHECK(strncmp(title, "TTTT", 4) == 0);
     CHECK(strlen(title) == 255);
-    /* the fixture writes one comment (TITLE); the base file's ARTIST is gone */
-    (void)artist;
+    CHECK(strcmp(artist, "After the page") == 0);
 
     if (failures)
     {

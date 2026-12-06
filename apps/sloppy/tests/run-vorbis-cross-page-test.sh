@@ -25,11 +25,15 @@ fi
 # a comment packet that really spans pages, built from $FIXTURE. The generator
 # refuses to emit anything unless it can reproduce its input byte for byte.
 python3 apps/sloppy/tests/ogg_split_comment.py "$FIXTURE" --selfcheck >/dev/null
+CROSS=/tmp/vorbis-cross.ogg
 python3 apps/sloppy/tests/ogg_split_comment.py "$FIXTURE" "$SPLIT" --cut 3000 >/dev/null
-ffmpeg -v error -i "$SPLIT" -f null - 2>/dev/null || {
-    echo "fixture does not decode: $SPLIT"
-    exit 1
-}
+python3 apps/sloppy/tests/ogg_split_comment.py "$FIXTURE" "$CROSS" --cut 3000 --cross >/dev/null
+for f in "$SPLIT" "$CROSS"; do
+    ffmpeg -v error -i "$f" -f null - 2>/dev/null || {
+        echo "fixture does not decode: $f"
+        exit 1
+    }
+done
 
 extract() {
     python3 - "$1" "$INC" <<'PY'
@@ -41,6 +45,7 @@ def grab(start):
 frag = ''.join(grab(s) for s in (
     'static bool file_read_page_header(',
     'ssize_t ogg_file_read(',
+    'static bool ogg_file_skip(',
     'static bool file_read_int32(',
     'static long file_read_string(',
     'bool ogg_file_init(',
@@ -56,26 +61,44 @@ build_and_run() {
     extract "$1"
     $cc -Wall -Wextra -Wno-unused-parameter -Wno-sign-compare -O1 -std=gnu99 \
         -I apps/sloppy/tests \
-        -o /tmp/vorbis_cross_page_test apps/sloppy/tests/vorbis_cross_page_test.c
-    /tmp/vorbis_cross_page_test "$SPLIT"
+        -o /tmp/vorbis_cross_page_test apps/sloppy/tests/vorbis_cross_page_test.c || return 2
+    /tmp/vorbis_cross_page_test "$2"
 }
 
-build_and_run lib/rbcodec/metadata/vorbis.c
+build_and_run lib/rbcodec/metadata/vorbis.c "$SPLIT"
+build_and_run lib/rbcodec/metadata/vorbis.c "$CROSS"
 
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
-python3 - lib/rbcodec/metadata/vorbis.c "$tmp/vorbis.c" <<'PY'
+
+# RED 1: the old length guard dropped every tag once a comment was longer than
+# the current page.
+python3 - lib/rbcodec/metadata/vorbis.c "$tmp/guard.c" <<'PY2'
 import pathlib, sys
 src = pathlib.Path(sys.argv[1]).read_text()
 old = src.replace('        if (len < 0)\n',
                   '        if (len < 0 || len > file.packet_remaining)\n', 1)
 assert old != src, 'the old guard is not in this source any more'
 pathlib.Path(sys.argv[2]).write_text(old)
-PY
-if build_and_run "$tmp/vorbis.c" > "$tmp/red.log" 2>&1; then
-    echo "RED CHECK FAILED: the test passes with the bug restored"
-    cat "$tmp/red.log"
-    exit 1
+PY2
+if build_and_run "$tmp/guard.c" "$CROSS" > "$tmp/guard.log" 2>&1; then
+    echo "RED 1 FAILED: the test passes with the old length guard restored"
+    cat "$tmp/guard.log"; exit 1
 fi
-echo "red check ok: the old guard fails the test"
-echo "  with the old guard: $(grep -m1 FAIL "$tmp/red.log" || echo 'no FAIL line')"
+echo "red 1 ok: old length guard -> $(grep -m1 -o 'read_vorbis_tags(fd, &id3, 0) > 0' "$tmp/guard.log")"
+
+# RED 2: the loop exited as soon as packet_remaining hit zero, so a tag that
+# started on the next page was never read.
+python3 - lib/rbcodec/metadata/vorbis.c "$tmp/loop.c" <<'PY2'
+import pathlib, sys
+src = pathlib.Path(sys.argv[1]).read_text()
+old = src.replace('    for (i = 0; i < comment_count && comment_count > 0; i++)',
+                  '    for (i = 0; i < comment_count && comment_count > 0 && file.packet_remaining > 0; i++)', 1)
+assert old != src, 'the loop condition is not in this source any more'
+pathlib.Path(sys.argv[2]).write_text(old)
+PY2
+if build_and_run "$tmp/loop.c" "$SPLIT" > "$tmp/loop.log" 2>&1; then
+    echo "RED 2 FAILED: the test passes with the page-local loop exit restored"
+    cat "$tmp/loop.log"; exit 1
+fi
+echo "red 2 ok: old loop exit -> $(grep -m1 -o 'strcmp(artist, "After the page") == 0' "$tmp/loop.log")"
