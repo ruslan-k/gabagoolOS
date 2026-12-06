@@ -41,6 +41,24 @@ while [ "$i" -lt 60 ]; do
         sync
         echo "GABA_NATIVE_FIRST_FRAME launcher=$pid"
         if wait "$pid"; then rc=0; else rc=$?; fi
+        # Exit 80/81 is the capless player's request to the host, not a crash.
+        case "$rc" in
+            80|81)
+                echo "GABA_NATIVE_POWER_REQUEST rc=$rc"
+                if sync && umount /run/m6-sd &&
+                   rm -f /run/m6-boot-accepted "$READY" && sync; then
+                    if [ "$rc" -eq 80 ]; then
+                        /sbin/poweroff || echo GABA_NATIVE_POWEROFF_FAILED
+                    else
+                        /sbin/reboot || echo GABA_NATIVE_REBOOT_FAILED
+                    fi
+                else
+                    echo GABA_NATIVE_POWER_GUARD_FAILED
+                fi
+                # Do not return to BusyBox init's respawn if shutdown failed.
+                while :; do sleep 60; done
+                ;;
+        esac
         rm -f /run/m6-boot-accepted "$READY"
         sync
         echo "GABA_NATIVE_PLAYER_EXIT rc=$rc"

@@ -8,6 +8,13 @@
 - `VERIFIED` security boundary: PID 27823 UID 0, GID 1023, CapEff/CapBnd 0, PID namespace differs from global PID 1. The supervisor and launcher are root-owned; the SD is a vfat RW mount `/run/m6-sd` owned uid/gid 1023.
 - `NOT_TESTED` today: fresh physical playback, shutdown/reboot after patch, cold start, Wi-Fi, BT, UI p50/p95/p99, current draw, leak stress and 24-hour playback. Previous owner-confirmed headphone MP3 playback (2026-12-05) is historical evidence only; it does not certify all formats/routes.
 
+## 2026-12-06 P0 shutdown candidate (host only; hardware NOT_TESTED)
+
+- Minimal M6-only code: `system-fiio-m6.c` exits 80/81 instead of invoking BusyBox power applets in the capless namespace; existing launcher propagates the exit code; root `m6-gabagool.sh` syncs, checks ordinary SD unmount, clears ready markers, and asks the global init to shut down/reboot. On cleanup/backend error it sleeps instead of re-entering BusyBox `::respawn`. No change to launcher, p28, kernel, bootloader, or user data.
+- `VERIFIED` five host tests of the **actual shell branch** using mocked `sync`, `umount`, `poweroff`, `reboot` and `sleep`: success 80/81, nonrequests 0/1/127/137/139/255, failed unmount and failed backend; no-respawn behavior; matching M6 `_exit` codes. `sh -n` and `git diff --check` passed. Tests mock the privileged backend, not the device PMIC.
+- `VERIFIED` clean isolated ARM32 musl build from `port-active` in `m6-arm-active` (not the dirty `port-pinned` tree); ELF 32-bit ARM EABI5 PIE; candidate SHA-256 `4d190872cf6eae5976a9d559974b6d32c42fb6ae49f72b0c70ae2864d1ccaa1f`, 11,418,824 bytes. Full build log: host-local `~/.hermes/cache/scratch/m6-build-active.log`; 141 warnings across the whole existing tree; compare warnings before calling any of them newly introduced. Device install/physical shutdown **not yet performed**.
+- Regression: M6 BT snapshot parser and generic BT/tick-stall tests passed in a pre-existing Ubuntu 22.04 container with working ASan/UBSan runtimes. Library test fails to compile (`strlcpy` undeclared in its fixture); tagcache USB fixture links with undefined `__threads` on this host; EQ test requires unavailable old revision `6e7387fb29`. These are test-harness limitations, not physical successes.
+
 ## Consultation
 
 - chatgpt-use reviewed remote commit `e4e41756` and suggested addressing PCM START failure. Independent follow-up on real shutdown evidence identified the more urgent privilege-namespace handoff bug; it recommended exact exit codes through the existing launcher, root-only shutdown, checked SD unmount, and no change to kernel/p28. Its review did not test the physical unit. See [progress](PROGRESS.md).

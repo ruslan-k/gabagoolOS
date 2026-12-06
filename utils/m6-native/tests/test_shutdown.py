@@ -1,0 +1,99 @@
+#!/usr/bin/env python3
+"""Exercise the shipped root supervisor's shutdown branch without root or PMIC."""
+import os
+import re
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[3]
+SCRIPT = ROOT / 'utils/m6-native/m6-gabagool.sh'
+PLAYER = ROOT / 'firmware/target/hosted/fiio/fiio_m6/system-fiio-m6.c'
+
+
+class ShutdownTest(unittest.TestCase):
+    def run_case(self, code, umount_fail=False, backend_fail=False):
+        source = SCRIPT.read_text()
+        branch = re.findall(r'(?ms)^        case "\$rc" in\n.*?^        esac\n', source)
+        self.assertEqual(len(branch), 1)
+        with tempfile.TemporaryDirectory(dir=os.environ.get('TMPDIR')) as directory:
+            tmp = Path(directory)
+            ready, accepted = tmp / 'ready', tmp / 'accepted'
+            ready.write_text('ready')
+            accepted.write_text('accepted')
+            mock = tmp / 'bin'
+            mock.mkdir()
+            helper = ('#!/bin/sh\necho "${0##*/} $*" >> "$M6_TEST_LOG"\n'
+                      'case "${0##*/}" in\n'
+                      '  sleep) exit 97;;\n'
+                      '  umount) test "$M6_UMOUNT_FAIL" != 1;;\n'
+                      '  poweroff|reboot) test "$M6_BACKEND_FAIL" != 1;;\n'
+                      'esac\n')
+            (mock / 'stub').write_text(helper)
+            (mock / 'stub').chmod(0o755)
+            for tool in ('sync', 'umount', 'poweroff', 'reboot', 'sleep'):
+                (mock / tool).symlink_to('stub')
+            case = branch[0]
+            for original, replacement in (('/run/m6-sd', tmp / 'card'),
+                                          ('/run/m6-boot-accepted', accepted),
+                                          ('/sbin/poweroff', 'poweroff'),
+                                          ('/sbin/reboot', 'reboot')):
+                self.assertIn(original, case)
+                case = case.replace(original, str(replacement))
+            test = f'rc={code}\nREADY="{ready}"\n{case}\necho FELL_THROUGH\n'
+            env = dict(os.environ, PATH=f'{mock}:{os.environ["PATH"]}',
+                       M6_TEST_LOG=str(tmp / 'commands'),
+                       M6_UMOUNT_FAIL=str(int(umount_fail)),
+                       M6_BACKEND_FAIL=str(int(backend_fail)))
+            proc = subprocess.run(['/bin/sh', '-eu', '-c', test], env=env,
+                                  text=True, capture_output=True, timeout=5)
+            commands = (tmp / 'commands').read_text().splitlines() if (tmp / 'commands').exists() else []
+            return proc, commands, ready.exists(), accepted.exists()
+
+    def test_poweroff_and_reboot_do_not_respawn(self):
+        for code, name in ((80, 'poweroff'), (81, 'reboot')):
+            with self.subTest(code=code):
+                proc, cmds, ready, accepted = self.run_case(code)
+                self.assertEqual(proc.returncode, 97, proc.stderr)
+                self.assertNotIn('FELL_THROUGH', proc.stdout)
+                self.assertIn(f'{name} ', cmds)
+                self.assertIn('umount ', '\n'.join(cmds))
+                self.assertFalse(ready)
+                self.assertFalse(accepted)
+
+    def test_non_requests_fall_through(self):
+        for code in (0, 1, 127, 137, 139, 255):
+            with self.subTest(code=code):
+                proc, cmds, ready, accepted = self.run_case(code)
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+                self.assertIn('FELL_THROUGH', proc.stdout)
+                self.assertEqual(cmds, [])
+                self.assertTrue(ready and accepted)
+
+    def test_failed_unmount_keeps_card_and_blocks_respawn(self):
+        proc, cmds, ready, accepted = self.run_case(80, umount_fail=True)
+        self.assertEqual(proc.returncode, 97, proc.stderr)
+        self.assertIn('GABA_NATIVE_POWER_GUARD_FAILED', proc.stdout)
+        self.assertFalse(any(c.startswith('poweroff ') for c in cmds))
+        self.assertTrue(ready and accepted)
+
+    def test_failed_backend_blocks_respawn(self):
+        proc, cmds, ready, accepted = self.run_case(81, backend_fail=True)
+        self.assertEqual(proc.returncode, 97, proc.stderr)
+        self.assertIn('GABA_NATIVE_REBOOT_FAILED', proc.stdout)
+        self.assertIn('reboot ', cmds)
+        self.assertFalse(ready or accepted)
+
+    def test_player_uses_matching_exit_codes_without_host_power_applet(self):
+        player = PLAYER.read_text()
+        for function, code in (('power_off', 80), ('system_reboot', 81)):
+            body = re.search(rf'void {function}\(void\)\s*\{{([^}}]+)\}}', player)
+            if body is None:
+                self.fail(f'{function} not found')
+            self.assertIn(f'_exit({code})', body.group(1))
+            self.assertNotIn('system(', body.group(1))
+
+
+if __name__ == '__main__':
+    unittest.main()

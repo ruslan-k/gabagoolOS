@@ -10,9 +10,8 @@
 
 ## Next safe actions
 
-1. Inventory menu constructors/settings in `FUNCTIONAL_MATRIX.md` without pretending all options have been exercised.
-2. Add a minimal 80/81 handoff in the M6-only system glue and native root script. Host mock tests for 80/81, non-magic/signal statuses, failed unmount/backend and no respawn. Review every `power_off`/`system_reboot` caller; no changes on other devices.
-3. Build an isolated ARM32 M6 candidate from this exact branch (do not reuse the `port-pinned` object tree). Back up the real player and supervisor to the host, stage atomic replacements with SHA-256 readback and an independent restore/watchdog, then test via exact process restart; observe a real first frame and healthy idle before attempting actual shutdown. Check early watchdog status. On failure restore exact preimages.
-4. Commit/push each verified stage and request chatgpt-use re-review with new SHA/diff and physical output. Then address PCM START and the remainder of the functional/performance matrix. Never mark a 24-hour test complete without an actual monitored 24-hour run.
+1. P0 shutdown candidate in this worktree: host test `python3 -m unittest discover -s utils/m6-native/tests -p 'test_*.py' -v` (5 tests green), `sh -n utils/m6-native/m6-gabagool.sh` and isolated `make -C /home/ruslan/m6-build/gabagoolos/m6-arm-active -j4` (candidate hash `4d190872cf6eae5976a9d559974b6d32c42fb6ae49f72b0c70ae2864d1ccaa1f`). Commit/push and ask chatgpt-use to review this *new* SHA before install.
+2. Back up the real player and supervisor to the host, stage atomic replacements with SHA-256 readback and an independent restore/watchdog, then test via exact process restart; observe a real first frame and healthy idle before attempting actual shutdown. Check early watchdog status. On failure restore exact preimages.
+3. After hardware verification commit/push measured results and request chatgpt-use re-review with new SHA/diff. Then address PCM START and the remainder of the functional/performance matrix. Never mark a 24-hour test complete without an actual monitored 24-hour run.
 
 **Safety:** no p28/kernel/DTB/recovery/bootloader/raw eMMC writes. No copied Wi-Fi PSK or pairing token. Do not truncate a live player log or open `/dev/graphics/fb0` while it owns the display.

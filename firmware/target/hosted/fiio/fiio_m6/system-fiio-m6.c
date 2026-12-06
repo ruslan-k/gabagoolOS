@@ -56,8 +56,7 @@ void power_off(void)
 {
     backlight_hw_off();
     sync();
-    system("poweroff");
-    while (1);
+    _exit(80); /* the capless player cannot power off the host; root supervisor does */
 }
 
 void system_init(void)
@@ -87,8 +86,7 @@ void system_reboot(void)
 {
     backlight_hw_off();
     sync();
-    system("reboot");
-    while (1);       /* halt */
+    _exit(81); /* root supervisor handles reboot outside the PID namespace */
 }
 
 void system_exception_wait(void)
