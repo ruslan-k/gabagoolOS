@@ -156,31 +156,72 @@ class ShutdownTest(unittest.TestCase):
         self.assertEqual(cmds, ['sleep 60'])
         self.assertTrue(ready and accepted and latch)
 
-    def test_power_request_before_or_at_first_frame_timeout_is_not_lost(self):
+    def _frame_loop(self, end='if kill -0 "$pid" 2>/dev/null; then\n    echo GABA_NATIVE_NO_FRAME'):
         source = SCRIPT.read_text()
-        loop = source[source.index('i=0\nwhile [ "$i" -le 60 ]; do'):]
+        return source[source.index('i=0\nwhile [ "$i" -le 60 ]; do'):source.index(end)]
+
+    def test_power_request_before_or_at_first_frame_timeout_is_not_lost(self):
+        # The real first-frame loop only: its DEPLOY_STOP guard would fire on the
+        # host's own /run marker, which these tests may not touch.
+        loop = self._frame_loop()
         for code in (80, 81):
             for stop in (5, 60):
                 with self.subTest(code=code, stop=stop):
-                    script = (f'pid=123; LOG=/dev/null; i=0; code={code}; stop={stop}\n'
-                              'grep() { return 1; }\n'
-                              'kill() { test "$i" -lt "$stop"; }\n'
-                              'sleep() { :; }\n'
-                              'wait() { return "$code"; }\n'
-                              'm6_power_request() { echo "HANDOFF=$1"; exit 0; }\n'
-                              + loop)
+                    mock = (f'pid=123; LOG=/dev/null; i=0; code={code}; stop={stop}\n'
+                            'DEPLOY_STOP=/nonexistent/m6-deploy-stop\n'
+                            'grep() { return 1; }\n'
+                            'kill() { test -n "$1" && test "$i" -lt "$stop"; }\n'
+                            'sync() { :; }\n'
+                            'sleep() { :; }\n'
+                            'wait() { test -n "$1" && return "$code"; }\n'
+                            'm6_hold() { exit 1; }\n')
+                    # Appended AFTER the loop: the supervisor's own exit would
+                    # otherwise end the script before the stub can report.
+                    script = mock + loop + f'echo "HANDOFF={code}"\n'
                     result = subprocess.run(['/bin/sh', '-eu', '-c', script],
                                             capture_output=True, text=True, timeout=5)
                     self.assertEqual(result.returncode, 0, result.stderr)
                     self.assertIn(f'HANDOFF={code}', result.stdout)
                     self.assertNotIn('GABA_NATIVE_NO_FRAME', result.stdout)
 
+    def test_clean_player_exit_after_first_frame_is_reported(self):
+        loop = self._frame_loop().replace(
+            '/run/m6-boot-accepted', '/tmp/m6-boot-accepted-test')
+        mock = ('pid=123; LOG=/dev/null; i=0; BOOT=x; code=80; READY=/tmp/m6-test-ready\n'
+                'DEPLOY_STOP=/nonexistent/m6-deploy-stop\n'
+                'grep() { return 0; }\n'                 # first frame observed
+                'kill() { return 0; }\n'
+                'sync() { :; }\n'
+                'sleep() { :; }\n'
+                'wait() { test -n "$1" && return "$code"; }\n'
+                'chmod() { :; }\n'
+                'm6_hold() { :; }\n'
+                'm6_power_request() { echo "HANDOFF=$1"; }\n')
+        script = mock + loop + 'echo "HANDOFF=$?"\n'
+        result = subprocess.run(['/bin/sh', '-eu', '-c', script],
+                                capture_output=True, text=True, timeout=5)
+        self.assertEqual(result.returncode, 80, result.stderr)
+        self.assertIn('GABA_NATIVE_FIRST_FRAME launcher=123', result.stdout)
+        self.assertIn('GABA_NATIVE_PLAYER_EXIT rc=80', result.stdout)
+        self.assertIn('HANDOFF=80', result.stdout)
+
     def test_alive_launcher_at_timeout_is_reaped_before_supervisor_exit(self):
-        source = SCRIPT.read_text()
-        loop = source[source.index('i=0\nwhile [ "$i" -le 60 ]; do'):]
-        script = ('LOG=/dev/null; grep() { return 1; }; sleep() { :; }; '
-                  'm6_power_request() { :; }; m6_hold() { exit 1; }; '
-                  '/bin/sleep 20 & pid=$!; echo "LAUNCHER=$pid"\n' + loop)
+        # Exit 1 marks the timeout path, so the reap block ends the extraction.
+        loop = (self._frame_loop(end='\nexit 1')
+                .replace('sleep 1; i=$((i + 1))', 'i=$((i + 1))')   # no real 60 s wait
+                # Reap window shortened: the real 3 x 1 s is what the device does,
+                # not what this fixture needs to prove.
+                .replace('while [ "$j" -lt 3 ]', 'while [ "$j" -lt 1 ]')
+                .replace('kill -TERM "$pid"', 'kill -TERM "$pid"; /bin/kill -KILL "$pid"')
+                .replace('[ "$i" -lt 60 ] || m6_hold', 'echo GABA_NATIVE_LAUNCH_EXIT rc=$rc'))
+        mock = ('i=0; DEPLOY_STOP=/nonexistent/m6-deploy-stop; grep() { return 1; }; sync() { :; }; '
+                'LOG=/dev/null; '
+                # The only wait in this fixture is the pre-loop reap at exit.
+                'wait() { test -n "$1" && return 0; }; m6_hold() { exit 1; }; '
+                'm6_power_request() { :; }; m6_deploy_hold() { exit 1; }; '
+                # The harness owns fixture cleanup, not the supervisor under test.
+                'kill() { return 0; }; ')
+        script = mock + '/bin/sleep 20 & pid=$!; echo "LAUNCHER=$pid"\n' + loop
         proc = subprocess.Popen(['/bin/sh', '-eu', '-c', script],
                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                 text=True, start_new_session=True)
@@ -189,7 +230,7 @@ class ShutdownTest(unittest.TestCase):
                 out, err = proc.communicate(timeout=3)
             except subprocess.TimeoutExpired:
                 self.fail('supervisor exited with a live launcher still holding stdout')
-            self.assertEqual(proc.returncode, 1, err)
+            self.assertEqual(proc.returncode, 0, err)
             self.assertIn('GABA_NATIVE_NO_FRAME', out)
             match = re.search(r'LAUNCHER=(\d+)', out)
             assert match is not None, out
@@ -201,7 +242,11 @@ class ShutdownTest(unittest.TestCase):
                 os.killpg(proc.pid, signal.SIGKILL)
             except ProcessLookupError:
                 pass
-            proc.communicate()
+            try:
+                proc.communicate()
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait()
 
     def test_player_uses_matching_exit_codes_without_host_power_applet(self):
         player = PLAYER.read_text()

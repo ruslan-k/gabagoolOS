@@ -142,6 +142,15 @@ class DeployTest(unittest.TestCase):
             self.assertEqual(self.box.target(n).read_bytes(),
                              (self.box.here / 'new' / n).read_bytes(), n)
 
+    def test_inherited_deploy_lock_cannot_redirect_production(self):
+        env = {k: v for k, v in os.environ.items() if not k.startswith('M6_')}
+        env['DEPLOY_LOCK'] = str(self.box.tmp / 'wrong-lock')
+        out = subprocess.run(['/bin/sh', '-x', str(self.box.script), 'status'],
+                             capture_output=True, text=True, env=env, timeout=5)
+        self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
+        self.assertIn('DEPLOY_LOCK=/run/m6-deploy.lock', out.stderr)
+        self.assertFalse((self.box.tmp / 'wrong-lock').exists())
+
     def test_production_flock_override_is_rejected_without_touching_targets(self):
         env = {k: v for k, v in os.environ.items() if not k.startswith('M6_')}
         env['M6_DEPLOY_FLOCK'] = 'true'
@@ -163,7 +172,7 @@ class DeployTest(unittest.TestCase):
         (self.box.here / 'committed.sha256').unlink()
         out = self.box.start(2)
         self.assertNotEqual(out.returncode, 0)
-        self.assertIn('old snapshot differs from committed triple', out.stdout)
+        self.assertIn('missing committed triple', out.stdout)
         self.assert_targets_original()
 
     def test_drifted_restored_state_is_recovered_not_noop(self):

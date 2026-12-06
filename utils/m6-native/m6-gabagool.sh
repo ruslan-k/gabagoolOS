@@ -20,13 +20,34 @@ m6_deploy_hold() {
     echo GABA_NATIVE_DEPLOY_RELEASED
     exit 0
 }
+# Player owns the launcher command string; STOP asks it to finish normally.
+m6_player_pid() {
+    for f in /proc/[0-9]*/cmdline; do
+        c=$(tr '\0' ' ' < "$f" 2>/dev/null) || continue
+        case $c in
+            '/usr/sbin/m6-gaba-launch --keep-card '*) printf '%s\n' "${f#/proc/}"; return 0 ;;
+        esac
+    done
+    return 1
+}
+m6_stop_player() {
+    my=$(cat "/proc/$$/cmdline" 2>/dev/null | tr '\0' ' ') || return 0
+    only=$(m6_player_pid) || return 1
+    [ -n "$only" ] && [ "$only" != "${my% *}" ] || return 1
+    echo "GABA_NATIVE_DEPLOY_STOP_PLAYER pid=$only"
+    kill -TERM "$only" 2>/dev/null || return 0
+    n=0
+    while [ "$n" -lt 10 ] && [ -e "/proc/$only/cmdline" ]; do sleep 1; n=$((n + 1)); done
+    if [ -e "/proc/$only/cmdline" ]; then kill -KILL "$only" 2>/dev/null || true; fi
+    return 0
+}
 # An armed power latch (exit 80/81) keeps respawn from restarting the player
 # even while the smoke gate is still set.
 if [ -e "$POWER_LATCH" ]; then echo GABA_NATIVE_POWER_LATCHED; m6_hold; fi
 # The smoke hold only blocks restarts; it must exist before a power call can run.
 if [ -e "$SMOKE_HOLD" ]; then echo GABA_NATIVE_SMOKE_LATCHED; m6_hold; fi
 # A deployment rollback sets this so respawn cannot relaunch a mixed triple.
-if [ -e "$DEPLOY_STOP" ]; then m6_deploy_hold; fi
+if [ -e "$DEPLOY_STOP" ]; then m6_stop_player; m6_deploy_hold; fi
 m6_power_request()
 {
     case "$1" in
@@ -78,10 +99,16 @@ if ! (umask 077; : > /run/m6-smoke-request) 2>/dev/null; then
     echo GABA_NATIVE_SMOKE_ARM_FAILED; exit 1
 fi
 echo GABA_NATIVE_SMOKE_ARMED
+[ -e "$DEPLOY_STOP" ] && { m6_stop_player; m6_deploy_hold; }
 /usr/sbin/m6-gaba-launch --keep-card &
 pid=$!
 i=0
 while [ "$i" -le 60 ]; do
+    if [ -e "$DEPLOY_STOP" ]; then
+        echo GABA_NATIVE_DEPLOY_STOPPED
+        kill -TERM "$pid" 2>/dev/null || true
+        break
+    fi
     if grep -q 'M6_PRESENT frames=1$' "$LOG" && kill -0 "$pid" 2>/dev/null; then
         printf 'M6_GABAGOOL_READY_V1\n' > /run/m6-boot-accepted
         printf '%s\n' "$BOOT" > "$READY.new"
@@ -90,6 +117,12 @@ while [ "$i" -le 60 ]; do
         sync
         echo "GABA_NATIVE_FIRST_FRAME launcher=$pid"
         if wait "$pid"; then rc=0; else rc=$?; fi
+        if [ -e "$DEPLOY_STOP" ]; then
+            rm -f /run/m6-boot-accepted "$READY"
+            sync
+            echo "GABA_NATIVE_PLAYER_EXIT rc=$rc"
+            m6_deploy_hold
+        fi
         m6_power_request "$rc"
         rm -f /run/m6-boot-accepted "$READY"
         sync
@@ -110,6 +143,13 @@ if kill -0 "$pid" 2>/dev/null; then
     if kill -0 "$pid" 2>/dev/null; then kill -KILL "$pid" 2>/dev/null || true; fi
 fi
 if wait "$pid"; then rc=0; else rc=$?; fi
+# A requested deployment stop is not a playback exit and must not reach power.
+if [ -e "$DEPLOY_STOP" ]; then
+    rm -f /run/m6-boot-accepted "$READY"
+    sync
+    echo "GABA_NATIVE_PLAYER_EXIT rc=$rc"
+    m6_deploy_hold
+fi
 m6_power_request "$rc"
 echo "GABA_NATIVE_LAUNCH_EXIT rc=$rc"
 [ "$i" -lt 60 ] || m6_hold

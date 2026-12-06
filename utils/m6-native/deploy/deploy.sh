@@ -70,7 +70,6 @@ if [ -n "${M6_DEPLOY_SHADOW-}" ]; then
     POWER_LATCH=$SHADOW/power-request
     STOP=$SHADOW/deploy-stop
     EXEC_LOCK=$SHADOW/player-exec.lock
-    DEPLOY_LOCK=$SHADOW/deploy.lock
 elif [ "${M6_DEPLOY_TEST-0}" = 1 ]; then
     [ -n "${M6_DEPLOY_ROOT-}" ] || { echo "DEPLOY_FAIL test mode needs M6_DEPLOY_ROOT"; exit 1; }
     ROOT=$(cd "$M6_DEPLOY_ROOT" 2>/dev/null && pwd -P) || exit 1
@@ -103,7 +102,11 @@ DEBUG_STDERR=${M6_DEPLOY_DEBUG_STDERR-0}
 #           runs, so taking it proves no player can start or exist.
 #   DEPLOY — proves "a transaction runs"; the gate takes it shared.
 # The files live in /run so a reboot clears them; the state they guard does not.
-DEPLOY_LOCK=${DEPLOY_LOCK:-${M6_DEPLOY_LOCK-/run/m6-deploy.lock}}
+case $TOPMODE in
+    prod) DEPLOY_LOCK=/run/m6-deploy.lock ;;
+    shadow) DEPLOY_LOCK=$SHADOW/deploy.lock ;;
+    test) DEPLOY_LOCK=${M6_DEPLOY_LOCK-/run/m6-deploy.lock} ;;
+esac
 if [ -z "$EXEC_LOCK" ]; then
     case $TOPMODE in
         prod) EXEC_LOCK=/run/m6-player-exec.lock ;;
@@ -134,7 +137,10 @@ publish_committed() {  # $1 = manifest, while we own the exclusive mutation lock
     live_hash=$(hash "$here/committed.sha256") || return 1
     [ "$src_hash" = "$live_hash" ]
 }
-make_stop() { : > "$STOP" && [ -e "$STOP" ] || { echo DEPLOY_STOP_FAILED; return 1; }; sync; return 0; }
+make_stop() {
+    ( : > "$STOP" ) && [ -e "$STOP" ] || { echo DEPLOY_STOP_FAILED; return 1; }
+    durable
+}
 clear_stop() { rm -f "$STOP" && [ ! -e "$STOP" ]; }
 take_lock() {
     # A kernel lock is released after SIGKILL/reboot; a persistent mkdir owner
@@ -186,7 +192,9 @@ target_of() {
         *) return 1 ;;
     esac
 }
-want_of() { grep -E "^[0-9a-f]{64}  $2\$" "$1" 2>/dev/null | sed 's/ .*//'; }
+want_of() {  # manifest entries look like "<64 hex>  <name>"
+    awk -v n="$2" 'NF == 2 && $2 == n && length($1) == 64 { print $1; exit }' "$1" 2>/dev/null
+}
 
 manifest_bad() {  # $1 = manifest, $2 = staged dir; 0 means bad (readable as `&&`)
     [ -s "$1" ] || return 0
@@ -232,10 +240,11 @@ commit_staged() {
     ( : > "$here/journal" ) && durable || return 1
     for n in $NAMES; do
         dst=$(target_of "$n")
-        # Persist the intent before each rename, including the corresponding
-        # staged bytes. After a crash the persistent backup remains authoritative.
-        (printf '%s %s\n' "$n" "$(hash "$dst.deploy-new")" >> "$here/journal") &&
-            durable || return 1
+        # Journal the verified staged bytes before each rename; live_ok proved
+        # them, so a missing file here is a bug, not a retry.
+        staged=$(hash "$dst.deploy-new") || { echo "DEPLOY_JOURNAL_MISSING $n"; return 1; }
+        printf '%s %s\n' "$n" "$staged" | cat >> "$here/journal" || return 1
+        durable || return 1
         mv -f "$dst.deploy-new" "$dst" && durable || { echo DEPLOY_RENAME_FAILED; return 1; }
     done
     return 0
@@ -307,9 +316,11 @@ install_new() {
     done
     own_exec=1
     launcher_quiet || { abandon LAUNCHER_RUNNING MIXED; return 1; }
-    stage_from "$here/new" "$here/new.sha256" ||
-        { sleep 1; stage_from "$here/new" "$here/new.sha256"; } ||
-        { drop_staged; echo DEPLOY_STAGE_FAILED; set_st FAILED; return 1; }
+    if ! live_ok "$here/new.sha256"; then
+        stage_from "$here/new" "$here/new.sha256" ||
+            { sleep 1; stage_from "$here/new" "$here/new.sha256"; } ||
+            { drop_staged; echo DEPLOY_STAGE_FAILED; set_st FAILED; return 1; }
+    fi
     commit_staged || { echo DEPLOY_RENAME_FAILED; set_st FAILED; return 1; }
     sync
     echo DEPLOY_INSTALLED
@@ -354,7 +365,7 @@ supervise() {  # $1 = absolute deadline in monotonic seconds
             return 1
         fi
         if live_ok "$here/new.sha256"; then
-            [ "$(st)" = ARMED ] && { set_st ACTIVE || return 1; }
+            [ "$(st)" = ARMED ] && { set_st ACTIVE || { echo DEPLOY_STATE_UNVERIFIED; restore_originals; return 1; }; }
         elif [ "$(st)" = ACTIVE ]; then
             echo DEPLOY_MISMATCH
             restore_originals && return 1
@@ -413,16 +424,21 @@ run_session() {  # $1 = seconds, $2 = rollback-only
     deadline=$(( $(now) + $1 ))
     manifest_bad "$here/old.sha256" old && { release_lock; fail "old manifest"; }
     manifest_bad "$here/new.sha256" new && { release_lock; fail "new manifest"; }
-    [ -s "$here/committed.sha256" ] &&
-        [ "$(hash "$here/committed.sha256")" = "$(hash "$here/old.sha256")" ] ||
+    [ -s "$here/committed.sha256" ] || { release_lock; fail "missing committed triple"; }
+    committed_hash=$(hash "$here/committed.sha256") || { release_lock; fail "committed hash unavailable"; }
+    old_hash=$(hash "$here/old.sha256") || { release_lock; fail "old hash unavailable"; }
+    [ "$committed_hash" = "$old_hash" ] ||
         { release_lock; fail "old snapshot differs from committed triple"; }
     if [ "$TOPMODE" = prod ]; then
         case $(st) in RESTORED|ACCEPTED) ;; *) release_lock; fail "production session not terminal" ;; esac
     fi
     live_ok "$here/committed.sha256" || { release_lock; fail "targets are not the originals"; }
+    durable || { release_lock; fail "snapshot not durable"; }
     BUDGET=$1
-    rm -f "$here/accept.req" "$here/restore.req"
-    : > "$here/watchdog.log"
+    rm -f "$here/accept.req" "$here/restore.req" &&
+        [ ! -e "$here/accept.req" ] && [ ! -e "$here/restore.req" ] && durable ||
+        { release_lock; fail "cannot clear stale requests"; }
+    ( : > "$here/watchdog.log" ) || { release_lock; fail "cannot log transaction"; }
     echo "DEPLOY_SESSION_STARTED here=$here budget=$BUDGET"
     if [ "$DEBUG_STDERR" = 1 ]; then
         {
@@ -455,9 +471,13 @@ run_session() {  # $1 = seconds, $2 = rollback-only
 
 accept() {
     [ $# -eq 1 ] || fail "accept needs a commit id"
+    # shortcut: ACTIVE proves hashes, not playback; enable production accept only after live candidate validation exists.
+    [ "$TOPMODE" != prod ] || fail "production accept disabled: candidate has no runtime proof"
     [ "$(st)" = ACTIVE ] || fail "not ACTIVE (state=$(st))"
     [ -e "$here/accept.req" ] && fail "accept already requested"
-    printf '%s\n' "$1" > "$here/accept.req"
+    (printf '%s\n' "$1" > "$here/accept.req.tmp") &&
+        mv -f "$here/accept.req.tmp" "$here/accept.req" &&
+        [ "$(cat "$here/accept.req")" = "$1" ] && durable || fail "accept request not durable"
     echo "DEPLOY_ACCEPT_REQUESTED $1"
 }
 
@@ -465,7 +485,10 @@ request_restore() {
     case $(st) in
         RESTORED|FAILED|MIXED|idle) recover ;;
         ACCEPTED) fail "accepted deployment: roll back explicitly with 'recover' after moving state" ;;
-        *) : > "$here/restore.req"; echo DEPLOY_RESTORE_REQUESTED ;;
+        *) ( : > "$here/restore.req.tmp" ) &&
+           mv -f "$here/restore.req.tmp" "$here/restore.req" &&
+           [ -e "$here/restore.req" ] && durable || fail "restore request not durable"
+           echo DEPLOY_RESTORE_REQUESTED ;;
     esac
 }
 

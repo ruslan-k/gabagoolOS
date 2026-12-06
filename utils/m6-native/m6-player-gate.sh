@@ -34,7 +34,8 @@ committed_ok() {
         line=$(grep -E "^[0-9a-f]{64}  $name\$" "$manifest" 2>/dev/null) || return 1
         [ -f "$target" ] && [ -x "$target" ] || return 1
         want=${line%% *}
-        got=$(sha256sum "$target" 2>/dev/null | cut -d' ' -f1)
+        raw=$(sha256sum "$target" 2>/dev/null) || return 1
+        got=${raw%% *}
         [ "$want" = "$got" ] || return 1
     done
 }
