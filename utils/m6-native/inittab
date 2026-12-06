@@ -7,4 +7,4 @@
 ::respawn:/bin/sh /etc/m6-dhcp-service.sh
 ::respawn:/bin/sh /etc/m6-bt-service.sh
 ::ctrlaltdel:/sbin/reboot
-::respawn:/bin/sh /etc/m6-player-gate.sh
+::respawn:/etc/m6-brain.sh

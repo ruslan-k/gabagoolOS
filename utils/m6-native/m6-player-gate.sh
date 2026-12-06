@@ -1,17 +1,17 @@
 #!/bin/sh
-# Stable player gate: the ONLY party that may hand the machine to the player.
+# Player gate: the ONLY party that may hand the machine to the player.
 #
-# Deliberately NOT part of the deployable triple (player, launcher, supervisor).
-# BusyBox init runs it instead of the supervisor, so a deployment can never race
-# a running player:
+# inittab runs /etc/m6-brain.sh (a stub that is never replaced). The brain runs
+# this gate; if the gate or an installed candidate misbehaves, the brain noticed
+# how much uptime it got and reprovisions the supervisor.
 #
 #   normal:     gate -> EXEC held for the player lifetime -> supervisor
-#   deployment: deployer holds EXEC for the whole transaction -> gate yields
+#   deployment: deployer holds EXEC for a whole transaction -> gate yields
 #
-# The gate never recovers a session itself: a deployment session lives in a
-# directory the deployer owns, and resuming it from init would mean acting on
-# state nobody re-verified. A left-over session instead makes the gate REFUSE to
-# start the player (`player held`), and the operator runs `deploy.sh recover`.
+# The gate never recovers a session: a session lives in a directory the deployer
+# owns and resuming it here would act on state nobody re-verified. A left-over
+# session makes the gate REFUSE to start the player (`player held`); the
+# operator then runs `deploy.sh recover`.
 set -eu
 PATH=/bin:/sbin:/usr/bin:/usr/sbin
 SUP=/etc/m6-gabagool.sh
@@ -24,7 +24,7 @@ say() { printf '%s gate: %s\n' "$(cut -d' ' -f1 /proc/uptime)" "$*" >> "$LOG" 2>
 
 # flock(1) is the platform primitive here; a mkdir fallback would reintroduce the
 # stale-owner handling this gate exists to avoid.
-command -v flock >/dev/null 2>&1 || { say "flock missing, refusing to start player"; exit 1; }
+command -v flock >/dev/null 2>&1 || { say "flock missing, refusing to start player"; exec sleep 30; }
 
 # 1. Wait for the global deployment lock. Order is DEPLOY then EXEC so the
 #    deployer (EXEC then DEPLOY) can never deadlock against the gate.

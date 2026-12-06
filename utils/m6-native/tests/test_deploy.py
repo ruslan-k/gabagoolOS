@@ -445,7 +445,7 @@ class DeployTest(unittest.TestCase):
         self.assertIn('player held', gate)
         self.assertIn('PLAYER_HELD' if False else 'exec sleep 30', gate)
         inittab = (SCRIPT.parent.parent / 'inittab').read_text()
-        self.assertIn('/bin/sh /etc/m6-player-gate.sh', inittab)
+        self.assertIn('::respawn:/etc/m6-brain.sh', inittab)
         self.assertNotIn('respawn:/etc/m6-gabagool.sh', inittab)
 
 
