@@ -13,15 +13,20 @@ PLAYER = ROOT / 'firmware/target/hosted/fiio/fiio_m6/system-fiio-m6.c'
 
 
 class ShutdownTest(unittest.TestCase):
-    def run_case(self, code, umount_fail=False, backend_fail=False):
+    def run_case(self, code, umount_fail=False, backend_fail=False, latch_present=False):
         source = SCRIPT.read_text()
-        branch = re.findall(r'(?ms)^        case "\$rc" in\n.*?^        esac\n', source)
-        self.assertEqual(len(branch), 1)
+        hold = re.findall(r'(?m)^m6_hold\(\).*\n', source)
+        function = re.findall(r'(?ms)^m6_power_request\(\)\n\{\n.*?^\}\n', source)
+        guard = re.findall(r'(?m)^if \[ -e "\$POWER_LATCH" \]; then.*\n', source)
+        self.assertEqual((len(hold), len(function), len(guard)), (1, 1, 1))
+        self.assertEqual(source.count('m6_power_request "$rc"'), 2)  # early and post-frame
         with tempfile.TemporaryDirectory(dir=os.environ.get('TMPDIR')) as directory:
             tmp = Path(directory)
-            ready, accepted = tmp / 'ready', tmp / 'accepted'
+            ready, accepted, latch = tmp / 'ready', tmp / 'accepted', tmp / 'power-request'
             ready.write_text('ready')
             accepted.write_text('accepted')
+            if latch_present:
+                latch.touch()
             mock = tmp / 'bin'
             mock.mkdir()
             helper = ('#!/bin/sh\necho "${0##*/} $*" >> "$M6_TEST_LOG"\n'
@@ -34,14 +39,14 @@ class ShutdownTest(unittest.TestCase):
             (mock / 'stub').chmod(0o755)
             for tool in ('sync', 'umount', 'poweroff', 'reboot', 'sleep'):
                 (mock / tool).symlink_to('stub')
-            case = branch[0]
+            case = ''.join(hold + function + guard)
             for original, replacement in (('/run/m6-sd', tmp / 'card'),
-                                          ('/run/m6-boot-accepted', accepted),
                                           ('/sbin/poweroff', 'poweroff'),
                                           ('/sbin/reboot', 'reboot')):
                 self.assertIn(original, case)
                 case = case.replace(original, str(replacement))
-            test = f'rc={code}\nREADY="{ready}"\n{case}\necho FELL_THROUGH\n'
+            test = (f'rc={code}\nREADY="{ready}"\nPOWER_LATCH="{latch}"\n{case}'
+                    'm6_power_request "$rc"\necho FELL_THROUGH\n')
             env = dict(os.environ, PATH=f'{mock}:{os.environ["PATH"]}',
                        M6_TEST_LOG=str(tmp / 'commands'),
                        M6_UMOUNT_FAIL=str(int(umount_fail)),
@@ -49,41 +54,48 @@ class ShutdownTest(unittest.TestCase):
             proc = subprocess.run(['/bin/sh', '-eu', '-c', test], env=env,
                                   text=True, capture_output=True, timeout=5)
             commands = (tmp / 'commands').read_text().splitlines() if (tmp / 'commands').exists() else []
-            return proc, commands, ready.exists(), accepted.exists()
+            return proc, commands, ready.exists(), accepted.exists(), latch.exists()
 
     def test_poweroff_and_reboot_do_not_respawn(self):
         for code, name in ((80, 'poweroff'), (81, 'reboot')):
             with self.subTest(code=code):
-                proc, cmds, ready, accepted = self.run_case(code)
+                proc, cmds, ready, accepted, latch = self.run_case(code)
                 self.assertEqual(proc.returncode, 97, proc.stderr)
                 self.assertNotIn('FELL_THROUGH', proc.stdout)
                 self.assertIn(f'{name} ', cmds)
                 self.assertIn('umount ', '\n'.join(cmds))
-                self.assertFalse(ready)
-                self.assertFalse(accepted)
+                self.assertTrue(ready and accepted and latch)  # watchdog markers stay valid
 
     def test_non_requests_fall_through(self):
         for code in (0, 1, 127, 137, 139, 255):
             with self.subTest(code=code):
-                proc, cmds, ready, accepted = self.run_case(code)
+                proc, cmds, ready, accepted, latch = self.run_case(code)
                 self.assertEqual(proc.returncode, 0, proc.stderr)
                 self.assertIn('FELL_THROUGH', proc.stdout)
                 self.assertEqual(cmds, [])
                 self.assertTrue(ready and accepted)
+                self.assertFalse(latch)
 
     def test_failed_unmount_keeps_card_and_blocks_respawn(self):
-        proc, cmds, ready, accepted = self.run_case(80, umount_fail=True)
+        proc, cmds, ready, accepted, latch = self.run_case(80, umount_fail=True)
         self.assertEqual(proc.returncode, 97, proc.stderr)
         self.assertIn('GABA_NATIVE_POWER_GUARD_FAILED', proc.stdout)
         self.assertFalse(any(c.startswith('poweroff ') for c in cmds))
-        self.assertTrue(ready and accepted)
+        self.assertTrue(ready and accepted and latch)
 
     def test_failed_backend_blocks_respawn(self):
-        proc, cmds, ready, accepted = self.run_case(81, backend_fail=True)
+        proc, cmds, ready, accepted, latch = self.run_case(81, backend_fail=True)
         self.assertEqual(proc.returncode, 97, proc.stderr)
         self.assertIn('GABA_NATIVE_REBOOT_FAILED', proc.stdout)
         self.assertIn('reboot ', cmds)
-        self.assertFalse(ready or accepted)
+        self.assertTrue(ready and accepted and latch)
+
+    def test_latch_blocks_restart_without_mount_or_player(self):
+        proc, cmds, ready, accepted, latch = self.run_case(80, latch_present=True)
+        self.assertEqual(proc.returncode, 97, proc.stderr)
+        self.assertIn('GABA_NATIVE_POWER_LATCHED', proc.stdout)
+        self.assertEqual(cmds, ['sleep 60'])
+        self.assertTrue(ready and accepted and latch)
 
     def test_player_uses_matching_exit_codes_without_host_power_applet(self):
         player = PLAYER.read_text()

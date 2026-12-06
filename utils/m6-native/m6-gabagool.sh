@@ -6,7 +6,32 @@ export PATH=/bin:/sbin:/usr/bin:/usr/sbin
 BOOT=$(cat /proc/sys/kernel/random/boot_id)
 LOG="/.m6-gabagool-native-$BOOT-$$.log"
 READY=/.m6-gabagool-ready
+POWER_LATCH=/run/m6-power-request
 exec >>"$LOG" 2>&1
+m6_hold() { while :; do sleep 60; done; }
+# A returned power applet or a killed supervisor must never restart the player.
+if [ -e "$POWER_LATCH" ]; then echo GABA_NATIVE_POWER_LATCHED; m6_hold; fi
+m6_power_request()
+{
+    case "$1" in
+        80|81)
+            echo "GABA_NATIVE_POWER_REQUEST rc=$1"
+            if ! (umask 077; : > "$POWER_LATCH"); then
+                echo GABA_NATIVE_POWER_LATCH_FAILED
+            elif sync && umount /run/m6-sd && sync; then
+                # Keep this boot's ready markers for the 180/210-second guards.
+                if [ "$1" -eq 80 ]; then
+                    /sbin/poweroff || echo GABA_NATIVE_POWEROFF_FAILED
+                else
+                    /sbin/reboot || echo GABA_NATIVE_REBOOT_FAILED
+                fi
+            else
+                echo GABA_NATIVE_POWER_GUARD_FAILED
+            fi
+            m6_hold
+            ;;
+    esac
+}
 rm -f "$READY" /run/m6-boot-accepted
 echo "GABA_NATIVE_BEGIN boot=$BOOT"
 
@@ -41,30 +66,18 @@ while [ "$i" -lt 60 ]; do
         sync
         echo "GABA_NATIVE_FIRST_FRAME launcher=$pid"
         if wait "$pid"; then rc=0; else rc=$?; fi
-        # Exit 80/81 is the capless player's request to the host, not a crash.
-        case "$rc" in
-            80|81)
-                echo "GABA_NATIVE_POWER_REQUEST rc=$rc"
-                if sync && umount /run/m6-sd &&
-                   rm -f /run/m6-boot-accepted "$READY" && sync; then
-                    if [ "$rc" -eq 80 ]; then
-                        /sbin/poweroff || echo GABA_NATIVE_POWEROFF_FAILED
-                    else
-                        /sbin/reboot || echo GABA_NATIVE_REBOOT_FAILED
-                    fi
-                else
-                    echo GABA_NATIVE_POWER_GUARD_FAILED
-                fi
-                # Do not return to BusyBox init's respawn if shutdown failed.
-                while :; do sleep 60; done
-                ;;
-        esac
+        m6_power_request "$rc"
         rm -f /run/m6-boot-accepted "$READY"
         sync
         echo "GABA_NATIVE_PLAYER_EXIT rc=$rc"
         exit "$rc"
     fi
-    kill -0 "$pid" 2>/dev/null || { echo GABA_NATIVE_LAUNCH_EXIT; exit 1; }
+    if ! kill -0 "$pid" 2>/dev/null; then
+        if wait "$pid"; then rc=0; else rc=$?; fi
+        m6_power_request "$rc"
+        echo "GABA_NATIVE_LAUNCH_EXIT rc=$rc"
+        exit 1
+    fi
     sleep 1; i=$((i + 1))
 done
 echo GABA_NATIVE_NO_FRAME
