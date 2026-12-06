@@ -186,7 +186,8 @@ class ShutdownTest(unittest.TestCase):
 
     def test_clean_player_exit_after_first_frame_is_reported(self):
         loop = self._frame_loop().replace(
-            '/run/m6-boot-accepted', '/tmp/m6-boot-accepted-test')
+            '/run/m6-boot-accepted', '/tmp/m6-boot-accepted-test').replace(
+            '/etc/m6-boot-accepted', '/tmp/m6-boot-accepted-test-persist')
         mock = ('pid=123; LOG=/dev/null; i=0; BOOT=x; code=80; READY=/tmp/m6-test-ready\n'
                 'DEPLOY_STOP=/nonexistent/m6-deploy-stop\n'
                 'grep() { return 0; }\n'                 # first frame observed

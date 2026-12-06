@@ -2,6 +2,7 @@
 """Execute the real M6 boot scripts against a disposable tree and real flock."""
 import fcntl
 import hashlib
+import pathlib
 import os
 import shutil
 import subprocess
@@ -184,6 +185,37 @@ class BootGate(unittest.TestCase):
         self.assertIsNone(p.poll())
         self.assertFalse(self.started.exists())
         self.verify_triple_untouched()
+
+
+class BootGuardTest(unittest.TestCase):
+    """The 210 s guard must see the marker the supervisor actually writes."""
+
+    def run_guard(self, etc, run):
+        d = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, d, True)
+        (d / 'etc').mkdir()
+        (d / 'run').mkdir()
+        if etc:
+            (d / 'etc/m6-boot-accepted').write_text(etc)
+        if run:
+            (d / 'run/m6-boot-accepted').write_text(run)
+        (d / 'etc/m6-gabagool-default').write_text('x')
+        src = (SRC / "m6-boot-guard.sh").read_text()
+        src = src.replace('sleep 210', ':').replace('/etc/', f'{d}/etc/')
+        src = src.replace('/run/', f'{d}/run/')
+        src = src.replace('exec /sbin/reboot -f', 'echo REBOOTED')
+        r = subprocess.run(['/bin/sh', '-c', src], capture_output=True, text=True, timeout=10)
+        kept = (d / 'etc/m6-gabagool-default').exists()
+        return kept, 'REBOOTED' in r.stdout
+
+    def test_supervisor_marker_in_etc_keeps_the_default(self):
+        self.assertEqual(self.run_guard('M6_GABAGOOL_READY_V1\n', None), (True, False))
+
+    def test_supervisor_marker_in_run_keeps_the_default(self):
+        self.assertEqual(self.run_guard(None, 'M6_GABAGOOL_READY_V1\n'), (True, False))
+
+    def test_missing_marker_disables_the_default(self):
+        self.assertEqual(self.run_guard(None, None), (False, True))
 
 
 if __name__ == '__main__':

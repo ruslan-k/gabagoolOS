@@ -73,7 +73,7 @@ m6_power_request()
             ;;
     esac
 }
-rm -f "$READY" /run/m6-boot-accepted
+rm -f "$READY" /run/m6-boot-accepted /etc/m6-boot-accepted
 echo "GABA_NATIVE_BEGIN boot=$BOOT"
 
 i=0
@@ -110,7 +110,9 @@ while [ "$i" -le 60 ]; do
         break
     fi
     if grep -q 'M6_PRESENT frames=1$' "$LOG" && kill -0 "$pid" 2>/dev/null; then
+        # The guard lives outside this tmpfs, so it reads the persistent copy.
         printf 'M6_GABAGOOL_READY_V1\n' > /run/m6-boot-accepted
+        printf 'M6_GABAGOOL_READY_V1\n' > /etc/m6-boot-accepted
         printf '%s\n' "$BOOT" > "$READY.new"
         chmod 0600 "$READY.new"
         mv -f "$READY.new" "$READY"
@@ -118,13 +120,13 @@ while [ "$i" -le 60 ]; do
         echo "GABA_NATIVE_FIRST_FRAME launcher=$pid"
         if wait "$pid"; then rc=0; else rc=$?; fi
         if [ -e "$DEPLOY_STOP" ]; then
-            rm -f /run/m6-boot-accepted "$READY"
+            rm -f /run/m6-boot-accepted /etc/m6-boot-accepted "$READY"
             sync
             echo "GABA_NATIVE_PLAYER_EXIT rc=$rc"
             m6_deploy_hold
         fi
         m6_power_request "$rc"
-        rm -f /run/m6-boot-accepted "$READY"
+        rm -f /run/m6-boot-accepted /etc/m6-boot-accepted "$READY"
         sync
         echo "GABA_NATIVE_PLAYER_EXIT rc=$rc"
         exit "$rc"
@@ -145,7 +147,7 @@ fi
 if wait "$pid"; then rc=0; else rc=$?; fi
 # A requested deployment stop is not a playback exit and must not reach power.
 if [ -e "$DEPLOY_STOP" ]; then
-    rm -f /run/m6-boot-accepted "$READY"
+    rm -f /run/m6-boot-accepted /etc/m6-boot-accepted "$READY"
     sync
     echo "GABA_NATIVE_PLAYER_EXIT rc=$rc"
     m6_deploy_hold
