@@ -1,3 +1,25 @@
+## 2026-12-06 deploy protocol v2 + space reclamation (7d3b8af)
+
+- `VERIFIED` (host) 49/49 `unittest discover` pass, two consecutive runs, after
+  the fail-closed protocol rewrite (global DEPLOY/EXEC locks, terminal states,
+  hold-preserving failures, single production session dir).
+- `VERIFIED` (device, temporary copy in `/run`) gate hold semantics: unfinished
+  `INSTALLING`/`ARMED` session → gate alive but EXEC released (so `recover` can
+  run); `RESTORED` → supervisor starts and a deployer cannot take DEPLOY or EXEC;
+  after the player exits both locks are free.
+- `VERIFIED` (device) shadow drill on the microSD still passes end to end
+  (`DEPLOY_INSTALLED → DEPLOY_TIMEOUT → DEPLOY_RESTORED`), production triple
+  unchanged (`cb0bb3c9…`, `e661581d…`, `06ed6338…`), player PID 15393.
+- `VERIFIED` (device) space reclamation moved 5 player backups (57 MB) and two
+  BT experiment dirs to `/run/m6-sd/m6-backups/2026-12-06/` with per-file digest
+  readback; `/data/local/br/opt/gabagool` dropped from 78 MB to 11 MB. The live
+  player digest was unchanged before and after. `df` is unusable for the root
+  filesystem here (`df /m6-cache` errors, `/` reports empty), so free space must
+  be judged by `du` and by real writes.
+- `BLOCKED` installing the gate: review `7b76703` requires a non-atomic fallback
+  if the inittab rename fails and a verified way back that does not depend on the
+  new gate; not designed yet.
+
 # M6 test results
 
 ## 2026-12-06 baseline (native prepared unit)
