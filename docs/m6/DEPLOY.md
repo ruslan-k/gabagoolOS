@@ -112,7 +112,8 @@ is ever signalled".
 Three modes decide which tree a command may touch; nothing else can change it.
 
 - `prod` — neither variable set. Targets under `/`, markers in `/run`.
-- `shadow` — `M6_DEPLOY_SHADOW=<dir>` (must resolve inside `/data`; the target
+- `shadow` — `M6_DEPLOY_SHADOW=<dir>` (must resolve inside `/data` or the
+  mounted microSD `/run/m6-sd`; the target
   tree, both markers, the lock and the state all live inside it). Nothing
   outside the shadow directory is ever named, so a drill cannot reach the
   player. `M6_DEPLOY_SHADOW_ALLOW=<same dir>` exists only so tests can exercise

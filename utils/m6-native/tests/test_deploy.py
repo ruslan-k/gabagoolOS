@@ -358,7 +358,7 @@ class DeployTest(unittest.TestCase):
         out = subprocess.run(['/bin/sh', str(self.box.script), 'status'],
                              capture_output=True, text=True, env=env)
         self.assertNotEqual(out.returncode, 0)
-        self.assertIn('shadow must live under /data', out.stdout)
+        self.assertIn('shadow must live under /data or /run/m6-sd', out.stdout)
 
     def test_rollback_only_is_refused_in_production(self):
         env = {k: v for k, v in os.environ.items() if not k.startswith('M6_DEPLOY')}

@@ -6,6 +6,16 @@ All CPU figures are **per core** and normalized using target `/proc/stat` (two c
 |---|---|---|---|---|
 | 2026-12-06, dark screen, playback stopped after attempted shutdown | boot ID `bd67f010-4a1d-4811-a45d-2e9340135a83`, PID 27823; `bl_power=4`, PCM `SETUP`; installed player SHA-256 `cb0bb3c94d30909f83fa16fe89f19452382c8738c6b68915a9a5e96aa878e231` | main thread +1212 ticks / 12.15s = **99.8%** of one core; other 3 threads 0.0% | VmRSS 19,480 kB, VmHWM 21,548 kB, 4 threads, 9 fd, MemAvailable 579,076→579,176 kB | `FAILED` — not a normal idle baseline: player stuck after power-off request |
 
+| 2026-12-06 08:44, **installed baseline**, screen dark, player idle | boot ID `bd67f010…`, PID 15393 (`libc.so ./opt/gabagool/rockbox.m6`), `bl_power=4`, 10 fd, installed SHA `cb0bb3c9…` | utime+stime **frozen** over 10 s (1133502/4537 → identical) → **player CPU ≈ 0%**; system 0.51 core over 10 s; `ctxt` 29,639,593→29,642,567 (297/s); `procs_running` 3 | VmRSS 9,200 kB, VmHWM 11,260 kB, 4 threads | `VERIFIED` for this state |
+| 2026-12-06 08:44, same run, per-process attribution | same boot | `m6-bt-service.sh` (PID 1546) **8.5%** of one core from a 1-second `sleep` poll loop; kernel `kworker/0:0` 7.5%; adbd 1.2%; dropbear 0.6% | — | `VERIFIED`, fix pending |
+
+**Important instrumentation trap.** The first samples reported "471%" / "541%" for the
+player because `awk` on this busybox misparses `$14/$15` of `/proc/<pid>/stat`
+(shifts by one field) and because the uptime baseline was read through `read -r`.
+CPU numbers for this device must come from plain field splitting on the host
+side (`m6-cpu-sample.py`, `m6-proc-cpu2.py` in the scratch dir) and be sanity
+checked against `/proc/stat`.
+
 The previous player log ended `power: off, the card let go`; launcher stderr ended `M6_DISPLAY_CLOSED frames=1394 retired=1394 failed=0`; the player remained running in a distinct PID namespace with `CapEff=0`. Source `system-fiio-m6.c:power_off()` calls `system("poweroff")` then `while(1)`. This supports, but does not by itself prove, the failure mechanism. Neither USB power draw nor a healthy idle/playback CPU baseline is yet measured.
 
 Guarded candidate PID 14967 (same boot, on-screen software first frame) was sampled over 13.02 seconds: main thread +143 ticks (11.0% of one core), second thread +43 ticks (3.3%), other two 0; fd 16→16, MemAvailable 564,644→564,816 kB, backlight `0`, PCM `SETUP` at the sample boundary. A one-time `/proc/14967/status` read showed VmRSS 11,132 kB, VmHWM 11,144 kB and four threads. These are **brief screen-on observations**, not healthy idle/playback baselines or a matched optimization comparison. The unattended watchdog restored the old pair after 120 seconds. The current host sample script misparses RSS/HWM fields as `None`; use the direct status read until corrected. Raw sample: host-local `~/.hermes/cache/scratch/m6-baseline-20261206.json` (last invocation).

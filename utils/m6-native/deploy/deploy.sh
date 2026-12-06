@@ -40,9 +40,10 @@ if [ -n "${M6_DEPLOY_SHADOW-}" ]; then
     [ "$SHADOW" = "$(cd "$M6_DEPLOY_SHADOW" && pwd -P)" ] || { echo "DEPLOY_FAIL shadow resolves oddly"; exit 1; }
     # Tests exercise the same checks against a temporary directory.
     case ${M6_DEPLOY_SHADOW_ALLOW-} in
-        "") case $SHADOW in
-                /data/*) ;;
-                *) echo "DEPLOY_FAIL shadow must live under /data"; exit 1 ;;
+        "") # /data and the mounted microSD are user storage; /run and / are not
+            case $SHADOW in
+                /data/*|/run/m6-sd/*) ;;
+                *) echo "DEPLOY_FAIL shadow must live under /data or /run/m6-sd"; exit 1 ;;
             esac ;;
         "$SHADOW") ;;
         *) echo "DEPLOY_FAIL shadow allow-list mismatch"; exit 1 ;;
