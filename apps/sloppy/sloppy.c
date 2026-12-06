@@ -8336,6 +8336,19 @@ static void rm_set(int on);
 static void rm_code_row(lv_obj_t *card, const char *url);
 static bool m6_remote_once = true;   /* the remote starts by itself on every launch */
 static unsigned m6_cmd_ticks;        /* passes of the loop that read /run/m6-cmd */
+/* A tap asked for by the host: press is queued at once, the release on the
+ * next pass, as a real contact reaches the button thread. */
+static uint32_t sl_cmd_tap_at;
+/* The press is already queued; the release goes a frame later, the way a
+ * real contact reaches the button thread (a press and release in one pass
+ * is read as nothing: proved on the M6, 2026-12-06). */
+static void sl_cmd_tap_release(void)
+{
+    if (!sl_cmd_tap_at) return;
+    if (sl_ms() - (sl_cmd_tap_at & ~1u) < 40) return;
+    sl_cmd_tap_at = 0;
+    button_queue_post(BUTTON_NONE, 0);
+}
 /* The host reaches the UI through a file beside the log, on the card the
  * player and the host both see: FIFOs cannot cross the player's own mount
  * namespace, files can. One word a line; the file is truncated once acted on. */
@@ -8366,10 +8379,14 @@ static void m6_cmd_poll(void)
         int x = -1, y = -1, ms = 80;
         if (sscanf(w + 4, "%d %d %d", &x, &y, &ms) >= 2 && x >= 0 && y >= 0 && x < W && y < H)
         {
-            /* queued like a real contact (a separate file: a command file
-             * cannot cross the player's own mount namespace) */
-            (void)ms;                     /* down and up in one report: a tap */
+            /* Through the same call the button thread makes: a real contact
+             * is data and then release, and a one-shot report is not seen as
+             * a touch (proved on the M6, 2026-12-06). */
+            (void)ms;
             button_queue_post(BUTTON_TOUCHSCREEN, (intptr_t)((x << 16) | y));
+            /* the release follows this pass: the reader must have been woken
+             * by the press first, or the pair collapses into nothing */
+            sl_cmd_tap_at = sl_ms() | 1;
         }
         else
             sl_log("cmd: bad tap \"%s\"", w);
@@ -10256,6 +10273,7 @@ static void sloppy_run(void)
                        (unsigned)(waited / 1000));
             }
             else lag_wait((uint32_t)(ticks * 1000 / HZ), (uint32_t)(waited / 1000));
+            sl_cmd_tap_release();
             if (btn != BUTTON_NONE) { touch_wake_event(btn, button_get_data()); handle_button(btn); }
         }
     }

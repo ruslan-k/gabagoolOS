@@ -40,3 +40,16 @@
 3. After P0 protocol is sound, exercise actual boot only with an independent recovery route and confirmation that SSH/ADB survive; physical poweroff still cannot be trialled without proven power-on. Test PCM START errors, headphone playback, screen/input, UI percentiles, functional matrix and long-run resource/sound stability independently.
 
 **Safety:** no bootloader/kernel/DTB/recovery/p28/raw partition writes; no media/config deletion; never claim physical screen or audio from `M6_PRESENT` alone. `ROADMAP.md` and `FUNCTIONAL_MATRIX.md` remain mostly `NOT_TESTED`.
+
+## Tap channel for the host (2026-12-06)
+
+- `sloppy` now takes `tap <x> <y>` on its command file: the press is queued with `button_queue_post()` and the
+  release follows ~40 ms later from the main loop, as the button thread reports a real contact.
+- A press and release queued in the same pass is read as nothing (proved on the M6: three taps, no frame, no
+  power change). The one-shot press-only form also does nothing.
+- **Not verified:** with the press and release in separate passes, a tap on the dark screen still did not wake the
+  player in the runs after the reboot; the reason is not yet proven. Do not treat this channel as a working
+  "remote finger" until a tap here produces a frame and a `power:` line.
+- Two rebuilds lost their move to the device because the installer was still running in the background while the
+  next build finished; the running player then no longer matched the expected hash. Always let the install finish
+  and check `sha256sum` before rebuilding.
