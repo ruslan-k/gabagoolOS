@@ -28,18 +28,27 @@
 #define M6_POWER_FD 71
 static volatile sig_atomic_t child_pid;
 static void fail(const char *s) { perror(s);_exit(1); }
-/* Namespace PID 1 can ignore TERM; stop it before waitpid can block. */
-static void stop_child(int sig) { (void)sig; if(child_pid>0)kill(child_pid,SIGKILL); }
-static int wait_child(pid_t p) {
+/* Namespace PID 1 can ignore TERM; stop it before waitid can block. */
+static void stop_child(int sig) {
+    int saved_errno=errno;
+    (void)sig;
+    if(child_pid>0)kill(child_pid,SIGKILL);
+    errno=saved_errno;
+}
+static void watch_child(pid_t p) {
     child_pid=p;
     struct sigaction sa={.sa_handler=stop_child};
     sigemptyset(&sa.sa_mask);
     if(sigaction(SIGTERM,&sa,NULL)||sigaction(SIGINT,&sa,NULL)||
        sigaction(SIGHUP,&sa,NULL))fail("signal handler");
     fprintf(stderr,"M6_SANDBOX_CHILD=%ld\n",(long)p);
+}
+static int wait_child(pid_t p) {
+    siginfo_t si={0};
+    while(waitid(P_PID,p,&si,WEXITED|WNOWAIT)<0)if(errno!=EINTR)fail("waitid");
+    child_pid=0; /* Zombie keeps its PID reserved until the final reap. */
     int status;
     while(waitpid(p,&status,0)<0)if(errno!=EINTR)fail("waitpid");
-    child_pid=0;
     return WIFEXITED(status)?WEXITSTATUS(status):128+WTERMSIG(status);
 }
 static void directory(const char *s) {if(mkdir(s,0755)<0 && errno!=EEXIST)fail(s);}
@@ -61,10 +70,16 @@ int main(int argc,char **argv) {
                  expected.st_uid != 0 || (expected.st_mode & 022))) fail("expected Gabagool binary");
     if(unshare(CLONE_NEWNS|CLONE_NEWPID|CLONE_NEWUTS)<0)fail("unshare");
     if(mount(NULL,"/",NULL,MS_REC|MS_PRIVATE,NULL)<0)fail("mount private");
+    sigset_t blocked,previous;
+    sigemptyset(&blocked);
+    sigaddset(&blocked,SIGTERM);sigaddset(&blocked,SIGINT);sigaddset(&blocked,SIGHUP);
+    if(sigprocmask(SIG_BLOCK,&blocked,&previous)<0)fail("block signals");
     int ready[2];if(pipe2(ready,O_CLOEXEC)<0)fail("pipe");
     pid_t p=fork();if(p<0)fail("fork");
     if(p>0) {
         close(ready[1]);
+        watch_child(p);
+        if(sigprocmask(SIG_SETMASK,&previous,NULL)<0)fail("unblock signals");
         char marker;ssize_t n;
         do n=read(ready[0],&marker,1);while(n<0 && errno==EINTR);
         close(ready[0]);
@@ -72,6 +87,7 @@ int main(int argc,char **argv) {
         return wait_child(p);
     }
     close(ready[0]);
+    if(sigprocmask(SIG_SETMASK,&previous,NULL)<0)fail("child signals");
     if(prctl(PR_SET_PDEATHSIG,SIGKILL)<0)fail("PDEATHSIG");
     char path[512];
     join(path,"dev");if(mount("tmpfs",path,"tmpfs",MS_NOSUID,"size=1m,mode=755")<0)fail("private dev");

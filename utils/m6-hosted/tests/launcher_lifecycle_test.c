@@ -8,6 +8,7 @@ int main(void) {
         pid_t child = fork();
         if (child < 0) fail("fork normal child");
         if (!child) _exit(code);
+        watch_child(child);
         if (wait_child(child) != code) return 1;
     }
     pid_t child = fork();
@@ -20,9 +21,35 @@ int main(void) {
     pid_t sender = fork();
     if (sender < 0) fail("fork sender");
     if (!sender) { usleep(100000); kill(getppid(),SIGTERM); _exit(0); }
+    watch_child(child);
     int rc = wait_child(child), status;
     if (waitpid(sender,&status,0) != sender || !WIFEXITED(status) ||
         rc != 137 || kill(child,0) == 0 || errno != ESRCH) return 1;
-    puts("launcher wait: exit80, exit81, TERM-ignoring child SIGKILL/reap OK");
+
+    int ready[2];
+    if (pipe2(ready,O_CLOEXEC) < 0) fail("test pipe");
+    sigset_t blocked,previous;
+    sigemptyset(&blocked);sigaddset(&blocked,SIGTERM);
+    if (sigprocmask(SIG_BLOCK,&blocked,&previous) < 0) fail("test block");
+    child = fork();
+    if (child < 0) fail("fork handshake child");
+    if (!child) {
+        close(ready[0]);
+        prctl(PR_SET_PDEATHSIG,SIGKILL);
+        usleep(500000);
+        write(ready[1],"R",1);
+        _exit(0);
+    }
+    close(ready[1]);watch_child(child);
+    sender = fork();
+    if (sender < 0) fail("fork handshake sender");
+    if (!sender) { usleep(100000); kill(getppid(),SIGTERM); _exit(0); }
+    if (sigprocmask(SIG_SETMASK,&previous,NULL) < 0) fail("test unblock");
+    char marker;ssize_t n;
+    do n=read(ready[0],&marker,1);while(n<0 && errno==EINTR);
+    close(ready[0]);
+    rc=wait_child(child);
+    if (waitpid(sender,&status,0) != sender || n != 0 || rc != 137) return 1;
+    puts("launcher wait: exit80/81, TERM-ignoring child, TERM during handshake OK");
     return 0;
 }
