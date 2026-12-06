@@ -50,9 +50,20 @@ if [ -n "${M6_DEPLOY_SHADOW-}" ]; then
     [ -d "$SHADOW/new" ] && [ -d "$SHADOW/old" ] || { echo "DEPLOY_FAIL shadow needs old/ and new/"; exit 1; }
     ROOT=$SHADOW/root
     mkdir -p "$ROOT" || exit 1
-    here=$SHADOW
+    # Durable state lives in exactly one directory, so a reboot leaves a session
+    # that recovery can still finish.
+    here=$SHADOW/session
+    mkdir -p "$here" || exit 1
+    for d in old new; do
+        [ -d "$SHADOW/$d" ] && [ ! -d "$here/$d" ] && cp -a "$SHADOW/$d" "$here/$d"
+        [ -d "$here/$d" ] || { echo "DEPLOY_FAIL shadow needs old/ and new/"; exit 1; }
+    done
+    for m in old.sha256 new.sha256; do
+        [ -s "$here/$m" ] || cp -a "$SHADOW/$m" "$here/$m" 2>/dev/null
+        [ -s "$here/$m" ] || { echo "DEPLOY_FAIL shadow needs $m"; exit 1; }
+    done
     TOPMODE=shadow
-    LOCK=$here/lock
+    LOCK=$SHADOW/lock
     POWER_LATCH=$SHADOW/power-request
     STOP=$SHADOW/deploy-stop
     [ -n "$EXEC_LOCK" ] || EXEC_LOCK=$SHADOW/player-exec.lock

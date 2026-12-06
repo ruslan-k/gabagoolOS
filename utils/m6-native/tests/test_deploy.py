@@ -333,6 +333,10 @@ class DeployTest(unittest.TestCase):
         shutil.copyfile(SCRIPT, shadow / 'deploy.sh')
         env = {k: v for k, v in os.environ.items() if not k.startswith('M6_DEPLOY')}
         env['M6_DEPLOY_SHADOW'] = str(shadow)
+        shutil.copytree(self.box.here / 'old', shadow / 'session' / 'old', dirs_exist_ok=True)
+        shutil.copytree(self.box.here / 'new', shadow / 'session' / 'new', dirs_exist_ok=True)
+        for man in ('old.sha256', 'new.sha256'):
+            shutil.copyfile(self.box.here / man, shadow / 'session' / man)
         env['M6_DEPLOY_SHADOW_ALLOW'] = str(shadow)
         env['M6_DEPLOY_DEBUG_STDERR'] = '1'
         run = lambda *a: subprocess.run(['/bin/sh', str(shadow / 'deploy.sh'), *a],
@@ -432,6 +436,49 @@ class DeployTest(unittest.TestCase):
         inittab = (SCRIPT.parent.parent / 'inittab').read_text()
         self.assertIn('/bin/sh /etc/m6-player-gate.sh', inittab)
         self.assertNotIn('respawn:/etc/m6-gabagool.sh', inittab)
+
+
+    def test_recovery_survives_a_lost_run_filesystem(self):
+        # Everything the recovery needs must live in the session directory:
+        # simulate a reboot by deleting /run-style runtime state only.
+        self.box.start(2)
+        self.assertEqual(self.box.state(), 'RESTORED')
+        self.box.target('m6-gaba-launch').write_bytes((self.box.here / 'new' / 'm6-gaba-launch').read_bytes())
+        (self.box.here / 'state').write_text('INSTALLING\n')
+        for stray in ('lock', 'deploy-stop', 'accept.req', 'restore.req'):
+            p = self.box.here / stray
+            if p.is_dir():
+                shutil.rmtree(p)
+            else:
+                p.unlink(missing_ok=True)
+        out = self.box.cmd('recover')
+        self.assertIn('DEPLOY_RESTORED', out.stdout)
+        self.assert_targets_original()
+
+    def test_shadow_drill_populates_the_session_directory(self):
+        shadow = self.box.tmp / 'shadow2'
+        (shadow / 'old').mkdir(parents=True)
+        (shadow / 'new').mkdir()
+        (shadow / 'root').mkdir()
+        for n in NAMES:
+            shutil.copyfile(self.box.here / 'old' / n, shadow / 'old' / n)
+            shutil.copyfile(self.box.here / 'new' / n, shadow / 'new' / n)
+            dst = shadow / 'root' / M6_PATHS[n]
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(self.box.here / 'old' / n, dst)
+        for man in ('old.sha256', 'new.sha256'):
+            shutil.copyfile(self.box.here / man, shadow / man)
+        shutil.copyfile(SCRIPT, shadow / 'deploy.sh')
+        env = {k: v for k, v in os.environ.items() if not k.startswith('M6_DEPLOY')}
+        env.update(M6_DEPLOY_SHADOW=str(shadow), M6_DEPLOY_SHADOW_ALLOW=str(shadow),
+                   M6_DEPLOY_DEBUG_STDERR='1')
+        run = subprocess.run(['/bin/sh', str(shadow / 'deploy.sh'), 'start', '2', 'rollback-only'],
+                             capture_output=True, text=True, env=env, timeout=60)
+        self.assertIn('DEPLOY_RESTORED', run.stdout)
+        sess = shadow / 'session'
+        for name in ('old', 'new', 'old.sha256', 'new.sha256', 'state', 'journal'):
+            self.assertTrue((sess / name).exists(), name)
+        self.assertEqual((sess / 'state').read_text().strip(), 'RESTORED')
 
     def test_script_never_signals_a_pid(self):
         # `kill -0` is only a liveness probe of a PID read from /proc in the same
