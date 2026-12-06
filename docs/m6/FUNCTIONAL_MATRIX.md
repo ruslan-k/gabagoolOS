@@ -41,7 +41,8 @@ Status vocabulary: **VERIFIED**, **FAILED**, **BLOCKED**, **NOT_TESTED**, **UNSU
 - **NOT_TESTED** — Physical buttons, touch, gestures, lock.
 - **NOT_TESTED** — Screen sleep, dim/wake and brightness.
 - **NOT_TESTED** — Battery percent, charging, low-battery shutdown.
-- **FAILED** — Shutdown, reboot, guarded boot and recovery (stuck dark, 99.8% CPU; see TEST_RESULTS).
+- **FAILED** — Installed old build's shutdown: screen dark, process spinning at 99.8% of one core. Candidate software first frame and rollback were verified, but physical shutdown remains NOT_TESTED.
+- **NOT_TESTED** — Reboot, cold start, early-boot guards, and recovery after physical poweroff.
 - **NOT_TESTED** — Settings persist after reboot.
 - **NOT_TESTED** — Theme, language, layouts, lock/Now Playing.
 - **NOT_TESTED** — UI input-to-present p50/p95/p99, stalls.

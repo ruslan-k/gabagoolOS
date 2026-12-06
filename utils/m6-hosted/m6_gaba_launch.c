@@ -27,8 +27,24 @@
 #define M6_BRIGHTNESS_FD 70
 #define M6_POWER_FD 71
 static volatile sig_atomic_t child_pid;
-static void forward(int sig) { if(child_pid>0)kill(child_pid,sig); }
+static volatile sig_atomic_t stopping;
 static void fail(const char *s) { perror(s);_exit(1); }
+static void forward(int sig) { stopping=1; if(child_pid>0)kill(child_pid,sig); }
+static int wait_child(pid_t p) {
+    child_pid=p;stopping=0;
+    struct sigaction sa={.sa_handler=forward};
+    sigemptyset(&sa.sa_mask);
+    if(sigaction(SIGTERM,&sa,NULL)||sigaction(SIGINT,&sa,NULL)||
+       sigaction(SIGHUP,&sa,NULL))fail("signal handler");
+    fprintf(stderr,"M6_SANDBOX_CHILD=%ld\n",(long)p);
+    int status;
+    for(;;) {
+        if(stopping){sleep(1);if(kill(p,SIGKILL)<0 && errno!=ESRCH)fail("stop child");}
+        if(waitpid(p,&status,0)==p)break;
+        if(errno!=EINTR)fail("waitpid");
+    }
+    return WIFEXITED(status)?WEXITSTATUS(status):128+WTERMSIG(status);
+}
 static void directory(const char *s) {if(mkdir(s,0755)<0 && errno!=EEXIST)fail(s);}
 static void join(char out[512],const char *s) {if(snprintf(out,512,ROOT"/%s",s)>=512)fail("path length");}
 static void keep_backlight_fd(const char *path, int target) {
@@ -48,15 +64,17 @@ int main(int argc,char **argv) {
                  expected.st_uid != 0 || (expected.st_mode & 022))) fail("expected Gabagool binary");
     if(unshare(CLONE_NEWNS|CLONE_NEWPID|CLONE_NEWUTS)<0)fail("unshare");
     if(mount(NULL,"/",NULL,MS_REC|MS_PRIVATE,NULL)<0)fail("mount private");
+    int ready[2];if(pipe2(ready,O_CLOEXEC)<0)fail("pipe");
     pid_t p=fork();if(p<0)fail("fork");
     if(p>0) {
-        child_pid=p;
-        signal(SIGTERM,forward);signal(SIGINT,forward);signal(SIGHUP,forward);
-        fprintf(stderr,"M6_SANDBOX_CHILD=%ld\n",(long)p);
-        int status;
-        while(waitpid(p,&status,0)<0)if(errno!=EINTR)fail("waitpid");
-        return WIFEXITED(status)?WEXITSTATUS(status):128+WTERMSIG(status);
+        close(ready[1]);
+        char marker;ssize_t n;
+        do n=read(ready[0],&marker,1);while(n<0 && errno==EINTR);
+        close(ready[0]);
+        if(n<0){kill(p,SIGKILL);fail("child ready");}
+        return wait_child(p);
     }
+    close(ready[0]);
     if(prctl(PR_SET_PDEATHSIG,SIGKILL)<0)fail("PDEATHSIG");
     char path[512];
     join(path,"dev");if(mount("tmpfs",path,"tmpfs",MS_NOSUID,"size=1m,mode=755")<0)fail("private dev");
@@ -118,9 +136,15 @@ int main(int argc,char **argv) {
     struct __user_cap_data_struct caps[2]={{0},{0}};
     if(syscall(SYS_capset,&h,caps)<0)fail("capset");
     if(prctl(PR_SET_NO_NEW_PRIVS,1,0,0,0)<0)fail("NO_NEW_PRIVS");
+    /* setgid clears PDEATHSIG: restore it only after all credential changes. */
+    if(prctl(PR_SET_PDEATHSIG,SIGKILL)<0)fail("PDEATHSIG after credentials");
+    if(write(ready[1],"R",1)!=1)fail("parent handshake");
+    close(ready[1]);
     setenv("HOME","/usr/data",1);setenv("TMPDIR","/usr/data/tmp",1);
     setenv("PATH","/bin:/sbin:/usr/bin:/usr/sbin",1);
     if(test) {
+        int deathsig=0;
+        if(prctl(PR_GET_PDEATHSIG,&deathsig)<0 || deathsig!=SIGKILL)fail("PDEATHSIG lost");
         FILE *f=fopen("/proc/self/status","r");if(!f)fail("status");
         char line[256];int checked=0;unsigned long long bits;
         while(fgets(line,sizeof line,f)) {
@@ -143,7 +167,7 @@ int main(int argc,char **argv) {
            fcntl(M6_POWER_FD,F_GETFL)<0 ||
            (fcntl(M6_POWER_FD,F_GETFL)&O_ACCMODE)!=O_WRONLY)fail("backlight fds");
         if(statvfs("/sys/class/graphics/fb0/blank",&fs)<0 || !(fs.f_flag&ST_RDONLY))fail("blank sysfs writable");
-        puts("M6_SANDBOX_SELF_TEST_OK pid=1 ppid=0 caps=0 no_new_privs=1 sys=ro proc=ro raw_devices=absent backlight=fds");
+        puts("M6_SANDBOX_SELF_TEST_OK pid=1 ppid=0 caps=0 no_new_privs=1 sys=ro proc=ro raw_devices=absent backlight=fds pdeath=SIGKILL");
         return 0;
     } else {
         /* The kernel-side musl via the ld-musl-armhf.so.1 symlink dies inside
