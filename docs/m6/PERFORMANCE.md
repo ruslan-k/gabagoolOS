@@ -9,6 +9,9 @@ All CPU figures are **per core** and normalized using target `/proc/stat` (two c
 | 2026-12-06 08:44, **installed baseline**, screen dark, player idle | boot ID `bd67f010…`, PID 15393 (`libc.so ./opt/gabagool/rockbox.m6`), `bl_power=4`, 10 fd, installed SHA `cb0bb3c9…` | utime+stime **frozen** over 10 s (1133502/4537 → identical) → **player CPU ≈ 0%**; system 0.51 core over 10 s; `ctxt` 29,639,593→29,642,567 (297/s); `procs_running` 3 | VmRSS 9,200 kB, VmHWM 11,260 kB, 4 threads | `VERIFIED` for this state |
 | 2026-12-06 08:44, same run, per-process attribution | same boot | `m6-bt-service.sh` (PID 1546) **8.5%** of one core from a 1-second `sleep` poll loop; kernel `kworker/0:0` 7.5%; adbd 1.2%; dropbear 0.6% | — | `VERIFIED`, fix pending |
 
+| 2026-12-06 13:45, **new player `a376a886…` (shutdown fix), 20 s after start, no playback** | boot `bd67f010…`, PID 30814, 4 threads, 11,000 kB RSS | per-TID `schedstat`: UI thread 1192 ms runtime with **2001 voluntary** / 18 non-voluntary switches; second busy thread 793 ms / 2018 voluntary; two idle threads at 0 ms. Process 14.3 % of one core, ~2.0 voluntary switches per second of runtime on the top thread → **blocking every ~10 ms**, consistent with a paced UI loop, not a spin | RSS 11,000 kB, 4 threads | `VERIFIED` |
+| 2026-12-06, measurement rule | — | The aggregate `cpu` line of `/proc/stat` is **not trustworthy on this device**: cumulative deltas over 20 s gave 127 total ticks against 2989 idle (non-additive), while `/proc/<pid>/stat` deltas were self-consistent. Use `Δ(utime+stime)` over a device-side wall clock, and cross-check with per-TID `schedstat` nanoseconds. |
+
 **Important instrumentation trap.** The first samples reported "471%" / "541%" for the
 player because `awk` on this busybox misparses `$14/$15` of `/proc/<pid>/stat`
 (shifts by one field) and because the uptime baseline was read through `read -r`.
