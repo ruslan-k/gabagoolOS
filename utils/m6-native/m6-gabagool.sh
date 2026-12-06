@@ -8,12 +8,13 @@ LOG="/.m6-gabagool-native-$BOOT-$$.log"
 READY=/.m6-gabagool-ready
 POWER_LATCH=/run/m6-power-request
 SMOKE_LATCH=/run/m6-smoke-request
+SMOKE_HOLD=/.m6-gabagool-smoke-hold
 exec >>"$LOG" 2>&1
 m6_hold() { while :; do sleep 60; done; }
 # A returned power applet or a killed supervisor must never restart the player.
 if [ -e "$POWER_LATCH" ]; then echo GABA_NATIVE_POWER_LATCHED; m6_hold; fi
-# A returned smoke request must never restart the player either.
-if [ -e "$SMOKE_LATCH" ]; then echo GABA_NATIVE_SMOKE_LATCHED; m6_hold; fi
+# The smoke hold only blocks restarts; it must exist before a power call can run.
+if [ -e "$SMOKE_HOLD" ]; then echo GABA_NATIVE_SMOKE_LATCHED; m6_hold; fi
 m6_power_request()
 {
     case "$1" in
@@ -61,6 +62,10 @@ fi
 echo GABA_NATIVE_SD_READY
 /usr/sbin/m6-gaba-launch --self-test || { echo GABA_NATIVE_SANDBOX_FAIL; exit 1; }
 echo GABA_NATIVE_SANDBOX_OK
+if ! (umask 077; : > /run/m6-smoke-request) 2>/dev/null; then
+    echo GABA_NATIVE_SMOKE_ARM_FAILED; exit 1
+fi
+echo GABA_NATIVE_SMOKE_ARMED
 /usr/sbin/m6-gaba-launch --keep-card &
 pid=$!
 i=0

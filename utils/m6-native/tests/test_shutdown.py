@@ -20,7 +20,7 @@ class ShutdownTest(unittest.TestCase):
         hold = re.findall(r'(?m)^m6_hold\(\).*\n', source)
         function = re.findall(r'(?ms)^m6_power_request\(\)\n\{\n.*?^\}\n', source)
         guard = re.findall(r'(?m)^if \[ -e "\$POWER_LATCH" \]; then.*\n', source)
-        smoke_guard = re.findall(r'(?m)^if \[ -e "\$SMOKE_LATCH" \]; then.*\n', source)
+        smoke_guard = re.findall(r'(?m)^if \[ -e "\$SMOKE_HOLD" \]; then.*\n', source)
         self.assertEqual((len(hold), len(function), len(guard)), (1, 1, 1))
         self.assertEqual(len(smoke_guard), 1)
         self.assertLess(source.index(smoke_guard[0]), source.index('elif sync && umount'))
@@ -33,6 +33,7 @@ class ShutdownTest(unittest.TestCase):
             if latch_present:
                 latch.touch()
             smoke_latch = tmp / 'smoke-request'
+            smoke_hold = tmp / 'smoke-hold'
             if smoke:
                 smoke_latch.touch()
             mock = tmp / 'bin'
@@ -51,6 +52,8 @@ class ShutdownTest(unittest.TestCase):
             case = ''.join(hold + function + guard + smoke_guard)
             case = case.replace('SMOKE_LATCH=/run/m6-smoke-request',
                                 f'SMOKE_LATCH={smoke_latch}')
+            case = case.replace('SMOKE_HOLD=/.m6-gabagool-smoke-hold',
+                                f'SMOKE_HOLD={smoke_hold}')
             if smoke:  # the startup guard is bypassed to reach the runtime refusal
                 case = case.replace('echo GABA_NATIVE_SMOKE_LATCHED; m6_hold; fi',
                                     'echo GABA_NATIVE_SMOKE_STARTUP_GUARD; fi')
@@ -59,7 +62,7 @@ class ShutdownTest(unittest.TestCase):
                 self.assertIn(original, case)
                 case = case.replace(original, str(replacement))
             test = (f'rc={code}\nREADY="{ready}"\nPOWER_LATCH="{latch}"\n'
-                    f'SMOKE_LATCH="{smoke_latch}"\n{case}'
+                    f'SMOKE_LATCH="{smoke_latch}"\nSMOKE_HOLD="{smoke_hold}"\n{case}'
                     'm6_power_request "$rc"\necho FELL_THROUGH\n')
             env = dict(os.environ, PATH=f'{mock}:{os.environ["PATH"]}',
                        M6_TEST_LOG=str(tmp / 'commands'),
@@ -90,6 +93,17 @@ class ShutdownTest(unittest.TestCase):
                 self.assertEqual(cmds, ['sleep 60'])  # no sync, umount or power backend
                 self.assertFalse(latch)
                 self.assertNotIn('FELL_THROUGH', proc.stdout)
+
+    def test_launch_path_arms_power_interlock_before_player(self):
+        source = SCRIPT.read_text()
+        arm = source.index(': > /run/m6-smoke-request) 2>/dev/null')
+        fail = source.index('GABA_NATIVE_SMOKE_ARM_FAILED', arm)
+        player = source.index('/usr/sbin/m6-gaba-launch --keep-card &')
+        self.assertLess(arm, fail)
+        self.assertLess(fail, player)
+        self.assertIn('exit 1', source[fail:player])
+        hold = source.index('SMOKE_HOLD=/.m6-gabagool-smoke-hold')
+        self.assertLess(hold, arm)
 
     def test_smoke_guard_is_mandatory(self):
         # Latch prior to the test; without the runtime guard the run reaches sync+umount.
