@@ -21,6 +21,12 @@
 - Device: isolated microSD shadow drill on `/run/m6-sd/m6-deploy-shadow-924ba75-p1` → `DEPLOY_INSTALLED → DEPLOY_TIMEOUT → DEPLOY_RESTORED`, `check installed=original`, production triple and boot ID `bd67f010…` unchanged.
 - New player built `dfdbc73c86480055979d4a586ac591b46665d4ce186f55b6e9d8761b232369b7` adds the M6 output line in Signal path, driven by the real jack switch (`/sys/class/switch/h2w/state`). **Not installed, not run.**
 
+## Installed 2026-12-06 (supervisor only)
+
+- `/etc/m6-gabagool.sh` now `05c6525c7c146f25e6a790bae39487eba79d4cb4d178d194733a0f7b2a5b5ad2` (repo bytes, `sh -n` OK). Preimage `06ed6338…` saved to `/data/m6-swap-backup/m6-gabagool.sh.62146` with matching SHA-256 before the swap.
+- The swap watchdog did **not** arm (shell quoting bug in the helper), so this replacement was verified by hash and syntax only; nothing ran. Live player PID and boot ID unchanged. The new supervisor is used only when the player is next started by the boot path; `DEPLOY_STOP` and exit 80/81 handling are therefore **not** exercised yet.
+- Player `dfdbc73c…` (jack line in Signal path) is built but **not installed**.
+
 ## Blockers (unchanged)
 
 1. P0 protocol review items: immutable preimages, inherited lock FDs, lifecycle of the installed old supervisor (it ignores exit 80/81 and `DEPLOY_STOP`). A supervised swap needs a guarded path because the old supervisor cannot cooperate.
