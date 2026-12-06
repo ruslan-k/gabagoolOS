@@ -1,7 +1,18 @@
+# M6 test results
+
+Historical entries below describe the state **at the time of that test**; their "currently installed" labels are not the live state. See [PROGRESS.md](PROGRESS.md) for current hashes and GO/NO-GO.
+
+## 2026-12-06 independent gate review and isolated M6 rerun (`0488295`)
+
+- `FAILED` preimage `2a0e930`: chatgpt-use `m6-brain-gate-review-2a0e930-20261206` identified false permanent hold on normal gate sleep, unsynchronized single-file supervisor restore, and loss of `/run` transaction state after reboot. The previously stated LKG auto-update after 60 s was not implemented.
+- `VERIFIED` candidate `0488295`: actual brain/gate scripts under an isolated test root passed 53/53 host tests (four new behavioral checks). Real `flock` contention for >10 gate retries, unfinished session for >10 retries, restoration to `RESTORED`, four genuine rapid supervisor/gate exits and a failed crash-budget write behaved as expected; no production triple files changed.
+- `VERIFIED` physical M6 `/run/m6-gate-drill` copy: after SHA-matched script staging, path rewrites were checked to stay inside the drill directory. BusyBox yielded `DRILL_BUSY_HELD`, then `DRILL_UNFINISHED_HELD`, then `DRILL_RELEASED_AND_STARTED` with zero recorded crashes. The first trial was invalid because the test's lock fd was inherited by the background gate; it was corrected with `9>&-` before the successful trial. Device boot ID unchanged; no production process or file was touched. `sh -n` and `git diff --check` passed.
+- `BLOCKED` production safety: installed `/etc` brain/gate hashes remain `ae8af513…`/`0f6a8f7f…` (not the fixed scripts); `/run/m6-session/prod` is tmpfs, and the deployer cannot take exclusive DEPLOY before requesting STOP while the gate owns shared DEPLOY. Neither production triple deployment nor reboot/poweroff is GO. Review of `0488295` is pending.
+
 ## 2026-12-06 boot stub, gate and inittab installed (b0f33f1)
 
 - `VERIFIED` (device) topology corrected: the running handoff root is `/` on
-  `/dev/mmcblk0p43` (`/etc/inittab`, 36 lines, ends `::respawn:/etc/m6-gabagool.sh`);
+  `/dev/mmcblk0p43` (live `/etc/inittab` has 10 lines; `::respawn:/etc/m6-brain.sh`);
   `/data/local/br` is a leftover bind of the blob strip and holds only an old
   inittab copy. `/m6-cache/compasos/root` exists but is not the live root. The
   earlier `df` data (290 MB root) that suggested near-full came from a different
@@ -15,9 +26,7 @@
   previous supervisor and inittab in `/data/m6-bootstrap-backup-1796549538/`.
 - `NOT_TESTED` the new boot path in a real boot: it only takes effect on the
   next boot, and a real power cycle is not yet authorised.
-- `VERIFIED` (host + device) brain semantics on a sandbox copy: healthy start,
-  missing gate → supervisor restored from `.lkg` + `SUPER_HOLD` (start refused
-  while held), four quick deaths → crash loop → hold.
+- `FAILED` (superseded): early sandbox checks exercised an old brain that restored only the supervisor from `.lkg` and incorrectly held on normal gate respawns. The review of `2a0e930` found both behaviors unsafe; see the new candidate/drill section above.
 
 ## 2026-12-06 deploy protocol v2 + space reclamation (7d3b8af)
 
@@ -37,11 +46,7 @@
   player digest was unchanged before and after. `df` is unusable for the root
   filesystem here (`df /m6-cache` errors, `/` reports empty), so free space must
   be judged by `du` and by real writes.
-- `BLOCKED` installing the gate: review `7b76703` requires a non-atomic fallback
-  if the inittab rename fails and a verified way back that does not depend on the
-  new gate; not designed yet.
-
-# M6 test results
+- `BLOCKED` initial production triple deployment: the bootstrap gate is installed, but its old logic must be replaced, persistent session state and a safe stop-before-lock protocol must be verified before invoking production `deploy.sh`.
 
 ## 2026-12-06 baseline (native prepared unit)
 

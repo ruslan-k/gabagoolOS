@@ -1,5 +1,7 @@
 # M6 guarded triple deployment
 
+**NO-GO for production at `0488295`.** This document contains historical designs and is not an executable installation recipe. The production state/backup/journal currently defaults to `/run/m6-session/prod`, but `/run` is tmpfs; an interrupted transaction can be invisible after reboot. The installed gate is an older unsafe version, and the deployed old supervisor does not honor the STOP marker. Moreover, `install_new` acquires an exclusive DEPLOY lock **before** setting STOP, whereas gate holds a shared DEPLOY lock for the player lifetime. Fix these blockers and verify device recovery before using `start`, `daemon`, `accept` or `restore` in production. Shadow drills only; see [PROGRESS.md](PROGRESS.md).
+
 Three files move together and are restored together. Nothing here touches
 kernel, DTB, p28, recovery, partitions, media or the power backend.
 
