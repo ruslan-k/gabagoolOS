@@ -8,6 +8,7 @@
 - `VERIFIED` Exact target BusyBox `grep -E '^[0-9a-f]{64}  rockbox.m6$'` matched a 64-digit probe (rc 0). This does **not** prove the gate's missing manifest or playback works.
 - `VERIFIED` Full host suite after the checkpoint: **74/74 pass** in 46.254 s (`python3 -m unittest discover -s utils/m6-native/tests -p 'test_*.py'`); `sh -n` for boot guard and `git diff --check` also pass. A prior invocation was interrupted by its 180 s command timeout and is not evidence of failure. The pre-existing dirty `apps/sloppy/sloppy.c` was left untouched.
 - `VERIFIED` (host sandbox, not physical device) chatgpt-use found that `supervise()` could accept an injected request in production despite CLI `accept` refusal. A sandbox test first failed with `DEPLOY_ACCEPTED`; after gating the watcher on `TOPMODE != prod`, the same test passed and the full suite passed **75/75** in 51.165 s; `sh -n` and `git diff --check` passed. Production deploy and player startup remain **BLOCKED**.
+- `VERIFIED` (host sandbox only) `BootGuardTest` showed an empty `/run/m6-boot-accepted` falsely retained the default marker before the guard fix; exact-value-only guard passed after the fix, including corrupt content and both legitimate marker locations. Full suite **76/76** in 49.001 s; `sh -n` and `git diff --check` pass. The guard is **not device-installed**; no on-device acceptance claim.
 
 
 Historical entries below describe the state **at the time of that test**; their "currently installed" labels are not the live state. See [PROGRESS.md](PROGRESS.md) for current hashes and GO/NO-GO.

@@ -197,7 +197,7 @@ class BootGuardTest(unittest.TestCase):
         (d / 'run').mkdir()
         if etc:
             (d / 'etc/m6-boot-accepted').write_text(etc)
-        if run:
+        if run is not None:
             (d / 'run/m6-boot-accepted').write_text(run)
         (d / 'etc/m6-gabagool-default').write_text('x')
         src = (SRC / "m6-boot-guard.sh").read_text()
@@ -216,6 +216,10 @@ class BootGuardTest(unittest.TestCase):
 
     def test_missing_marker_disables_the_default(self):
         self.assertEqual(self.run_guard(None, None), (False, True))
+
+    def test_invalid_run_marker_does_not_accept_the_default(self):
+        self.assertEqual(self.run_guard(None, ''), (False, True))
+        self.assertEqual(self.run_guard(None, 'NOT_READY\n'), (False, True))
 
 
 if __name__ == '__main__':

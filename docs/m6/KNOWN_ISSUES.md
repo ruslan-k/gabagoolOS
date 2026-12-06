@@ -8,6 +8,7 @@ Statuses are `VERIFIED`, `FAILED`, `BLOCKED`, `NOT_TESTED`, `UNSUPPORTED`. Absen
 - `BLOCKED` Current native boot gate has **no `/data/m6-deploy/prod` session/manifest**. Linux starts but gate correctly refuses to launch a player; the one-shot watchdog returns to Android after ~180 s. Do not fabricate a terminal session or enable a 0600 persistent-default marker. A safe bootstrapping/acceptance and rollback protocol plus direct player proof are required.
 - `NOT_TESTED` Installed boot-accepted marker fix `d7ddd9d` on a launched player: the latest one-shot only exercised the selector and fail-closed gate. Physical audio/screen and long-term run remain open.
 - `VERIFIED` (host sandbox only) Review found that prod CLI rejection did not stop a manually injected `accept.req` in the watcher. Test demonstrated the bypass before a one-condition fix and passed after; **75/75** full host tests. The fix is not device-installed and production use is still NO-GO.
+- `VERIFIED` (source/host test only) The installed 210 s guard accepts an empty/corrupt `/run/m6-boot-accepted` merely because the file exists. Source now requires the exact marker; 76/76 host tests pass, but the carrier still has the earlier guard until a separately reviewed, backed-up install. The p28 selector's independent 180 s watchdog remains the primary fallback.
 
 Entries below describe earlier revisions; check [PROGRESS.md](PROGRESS.md) for live state.
 
