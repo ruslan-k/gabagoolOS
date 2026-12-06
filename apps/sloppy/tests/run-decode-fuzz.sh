@@ -126,30 +126,41 @@ sed -i -e "s|^export GCCOPTS=.*|export GCCOPTS= -Wno-pointer-sign -Wno-implicit-
     -e 's|^export GLOBAL_LDOPTS=.*|export GLOBAL_LDOPTS=|' \
     -e "s|^export SHARED_LDFLAGS=.*|export SHARED_LDFLAGS=$shr|" "$B/Makefile"
 # the SID codec (gcc's nested functions) does not build with clang: not needed here
-# hibyr1.h defines HAVE_SLOPPY_UI, which pulls CONVOLVER into the DSP proc
-# database, but the file defining that entry (apps/sloppy/sloppy_ir_dsp.c) is not
-# part of warble's link - the build stops on an undefined symbol. Patching the
-# generated Makefile did not stick (GCCOPTS is expanded before config.h is read),
-# so rebuild that one object here with the UI half undefined and swap it into
-# the archive. Warble exercises metadata and codecs, never the IR DSP.
-hdr=$(cd "$B" && make -n 2>/dev/null | grep -m1 " -c .*dsp_core.c")
+# hibyr1.h defines HAVE_SLOPPY_UI, so the DSP proc database names CONVOLVER, but
+# the file defining that entry (apps/sloppy/sloppy_ir_dsp.c) is not among warble's
+# objects. Build it with the same flags make used for its own sources and hand it
+# to warble.make, which links $(WARBLE_EXTRA_OBJ) when set.
+# Derive the compile flags from what make prints for one of its own sources. The
+# first `make -n` in a fresh tree prints only directory creation, so ask for the
+# object explicitly.
+mkdir -p "$B/lib/rbcodec/dsp"
+hdr=$(cd "$B" && make -n "$B/lib/rbcodec/dsp/dsp_core.o" 2>/dev/null | grep -m1 " -c .*dsp_core.c")
+if [ -z "$hdr" ]; then
+    echo "warning: no compile line for dsp_core.o; the sloppy IR DSP objects are skipped"
+fi
 if [ -n "$hdr" ]; then
-    # the captured line ends with a literal `sdl2-config --cflags` substitution
     mkdir -p "$B/lib/rbcodec/dsp"
     flags=$(printf '%s' "${hdr%% -c *}" | sed 's/`[^`]*`//g')
-    $flags -UHAVE_SLOPPY_UI -c "$repo/lib/rbcodec/dsp/dsp_core.c" \
-        -o "$B/lib/rbcodec/dsp/dsp_core.o" && \
-    ar r "$B/lib/librbcodec.a" "$B/lib/rbcodec/dsp/dsp_core.o" >/dev/null 2>&1
+    # sloppy_ir_dsp.c calls into sloppy_ir.c and logs through sl_log(), which is
+    # defined in the app's main file. Neither is part of this test: compile the
+    # IR implementation and give sl_log a silent stub.
+    cat > "$B/sl_log_stub.c" <<'EOS'
+#include <stdarg.h>
+#include <stdio.h>
+void sl_log(const char *fmt, ...)
+{
+    va_list ap; (void)fmt; va_start(ap, fmt); va_end(ap);
+}
+/* the IR code asks the network layer for the card root; no networking here */
+const char *sl_net_card_root(void) { return "/"; }
+EOS
+    $flags -c "$repo/apps/sloppy/sloppy_ir_dsp.c" -o "$B/sloppy_ir_dsp.o"
+    $flags -c "$repo/apps/sloppy/sloppy_ir.c" -o "$B/sloppy_ir.o"
+    $flags -c "$repo/apps/sloppy/sloppy_conv.c" -o "$B/sloppy_conv.o"
+    $flags -c "$B/sl_log_stub.c" -o "$B/sl_log_stub.o"
+    extra="$B/sloppy_ir_dsp.o $B/sloppy_ir.o $B/sloppy_conv.o $B/sl_log_stub.o"
 fi
-(cd "$B" && make -j8 "$B/warble.hibyr1" >make.log 2>&1) || true
-# make rebuilt dsp_core.o from the target's own config, undoing the swap above.
-# Redo it now that make is done, then relink once more.
-if [ -n "$hdr" ] && [ -f "$B/lib/librbcodec.a" ]; then
-    $flags -UHAVE_SLOPPY_UI -c "$repo/lib/rbcodec/dsp/dsp_core.c" \
-        -o "$B/lib/rbcodec/dsp/dsp_core.o" && \
-    ar r "$B/lib/librbcodec.a" "$B/lib/rbcodec/dsp/dsp_core.o" >/dev/null 2>&1
-    (cd "$B" && make -j8 "$B/warble.hibyr1" >>make.log 2>&1) || true
-fi
+(cd "$B" && make -j8 WARBLE_EXTRA_OBJ="$extra" "$B/warble.hibyr1" >make.log 2>&1) || true
 [ -x "$B/warble.hibyr1" ] || { echo "FAIL: warble did not build (see make.log)"; cp "$B/make.log" /tmp/sloppy-decode-make.log; exit 1; }
 cat > "$work/mut.c" <<'EOF'
 /* mut <file> <seed> <out>: one damaged copy, the same for the same seed */
@@ -187,7 +198,7 @@ int main(int argc, char **argv)
     return 0;
 }
 EOF
-clang -O1 -w -o "$work/mut" "$work/mut.c"
+"$CC_ABS" -O1 -w -o "$work/mut" "$work/mut.c"
 
 export ASAN_OPTIONS=detect_leaks=0:allocator_may_return_null=1 UBSAN_OPTIONS=print_stacktrace=1
 # play one file, from its start and then from its middle (a byte offset, as

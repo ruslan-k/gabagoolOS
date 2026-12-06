@@ -28,8 +28,11 @@ INCLUDES += -I$(ROOTDIR)/lib/rbcodec/test \
 
 $(BUILDDIR)/$(BINARY): $(CODECS)
 
-$(BUILDDIR)/$(BINARY): $$(OBJ) $$(CORE_LIBS)
+# WARBLE_EXTRA_OBJ: objects a caller links in that the target config references but
+# this test does not build itself (the decode fuzzer needs this for the sloppy IR
+# DSP entry). Empty for a normal build.
+$(BUILDDIR)/$(BINARY): $$(OBJ) $$(CORE_LIBS) $(WARBLE_EXTRA_OBJ)
 	@echo LD $(BINARY)
-	$(SILENT)$(HOSTCC) $(LDOPTS) -o $@ $(OBJ) \
+	$(SILENT)$(HOSTCC) $(LDOPTS) -o $@ $(OBJ) $(WARBLE_EXTRA_OBJ) \
 		-L$(BUILDDIR)/lib $(call a2lnk, $(CORE_LIBS)) \
 		$(LDOPTS) $(GLOBAL_LDOPTS)
