@@ -1075,6 +1075,21 @@ void shutdown_hw(enum shutdown_type sd_type)
     lcd_shutdown();
 #endif
 
+#if (CONFIG_PLATFORM & PLATFORM_HOSTED) && defined(FIIO_M6_LINUX)
+    /* M6: finish shutdown now. The cooperative scheduler must not be entered
+     * after the display is closed, and if any Rockbox thread is stuck on this
+     * host the sleep below never returns — the process then lives forever in
+     * state R. Hand over through the target's own exit codes instead. */
+    switch (sd_type) {
+    case SHUTDOWN_REBOOT:
+        system_reboot();
+        break;
+    case SHUTDOWN_POWER_OFF:
+    default:
+        power_off();
+        break;
+    }
+#else
     /* Small delay to make sure all HW gets time to flush. Especially
        eeprom chips are quite slow and might be still writing the last
        byte. */
@@ -1090,6 +1105,7 @@ void shutdown_hw(enum shutdown_type sd_type)
         system_reboot();
         break;
     }
+#endif
 }
 
 void set_poweroff_timeout(int timeout)

@@ -11,7 +11,20 @@ Statuses are `VERIFIED`, `FAILED`, `BLOCKED`, `NOT_TESTED`, `UNSUPPORTED`. Absen
 
 ## P1
 
-- `FAILED` **Installed old player burns the CPU in bursts after a failed start.** Verified 2026-12-06 08:44–08:50 on boot `bd67f010…`, PID 15393 (`libc.so ./opt/gabagool/rockbox.m6`, state `R`, 4 threads):
+- `FAILED` (root cause found, fix built, not yet flashed) **Player lives forever after
+  its own cleanup.** Measured 2026-12-06 with the stuck PID 15393: main thread
+  `libc.so` is `R`, 100 % of one core, ~2.3 ticks/ms (`schedstat` runtime delta
+  305 s over 30 s wall); threads 15395/15397/15436 are idle in
+  `do_sigtimedwait`/`futex`. The log ends with a clean `M6_DISPLAY_CLOSED` and
+  `stream error state=3`, i.e. the end-of-playback path. `shutdown_hw()` in
+  `firmware/powermgmt.c` then executed `sleep(HZ/4)` (`usleep`) in the main
+  thread while the other threads were blocked; on this host that sleep never
+  returns because `usleep` keeps the main thread runnable in a loop. Fix:
+  under `FIIO_M6_LINUX` the function now calls `power_off()`/`system_reboot()`
+  (which are `_exit(80)/(81)`) immediately, without `sleep()`. The earlier
+  "23 s quantization" was sampling artefacts of separate SSH sessions, not a
+  real period.
+- `FAILED` (analysis complete) **Installed old player burns the CPU in bursts after a failed start.** Verified 2026-12-06 08:44–08:50 on boot `bd67f010…`, PID 15393 (`libc.so ./opt/gabagool/rockbox.m6`, state `R`, 4 threads):
   its own log ends with `M6 pcm: stream error state=3 … frames=333824` and `M6_DISPLAY_CLOSED frames=290`, yet the process stays in state `R` for hours. utime+stime is **frozen for 5–6 s at a time and then jumps by ~2,300 ticks (~23 s of CPU) in single samples**, producing a squashed-looking 50 % system load and ~218 % "average" for the player. Idle (pre-start) state was separately measured at **0 ticks / 10 s**.
   Interpretation: after the failed start a thread livelocks/computes for ~23 s. **Not yet attributed** — no perf/ftrace available, `gdb` absent, `strace` present but attaching must be a separate, reversible experiment.
   Impact: heat and battery drain, not a functional crash; the UI stays responsive.
