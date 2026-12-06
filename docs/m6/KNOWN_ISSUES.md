@@ -65,29 +65,26 @@ display; the panel is gated by `/sys/class/backlight/pwm_backlight/bl_power`
 (4 = off, 0 = on). `brightness` can read 255 while the panel is dark. Wake with
 `echo 0 > .../bl_power` before any capture.
 
-## 2026-12-07 — decode fuzzer: blocked on CONVOLVER_proc_db_entry
+## 2026-12-07 — decode fuzzer runs on Linux (resolved)
 
-`apps/sloppy/tests/run-decode-fuzz.sh` now builds on Linux as far as the link of
-`warble.hibyr1`, which fails with one undefined symbol:
-`CONVOLVER_proc_db_entry`.
+`apps/sloppy/tests/run-decode-fuzz.sh -n 3` now exits 0 on this host:
+"ok decode/: 6 files that once crashed or hung".
 
-Cause: `firmware/export/config/hibyr1.h` defines `HAVE_SLOPPY_UI`, so
-`lib/rbcodec/dsp/dsp_proc_database.h` lists `CONVOLVER`, but the file defining its
-entry — `apps/sloppy/sloppy_ir_dsp.c` — is not among warble's objects.
+The blocker was `undefined reference to CONVOLVER_proc_db_entry`. hibyr1.h sets
+HAVE_SLOPPY_UI, so the DSP proc database names CONVOLVER, but
+apps/sloppy/sloppy_ir_dsp.c is not among warble's objects.
 
-What does **not** work:
-- `-UHAVE_SLOPPY_UI` in `GCCOPTS`: `CFLAGS = $(INCLUDES) $(DEFINES) $(GCCOPTS)`
-  expands DEFINES after GCCOPTS, so config.h re-defines it.
-- appending `-U` to `CFLAGS` via sed on the generated Makefile: it did not reach
-  the compiler in any of the runs tried (grep of make.log: zero hits).
-- rebuilding `dsp_core.o` by hand and `ar r` into `librbcodec.a`: make rebuilds
-  the object from the target config afterwards and the archive goes back.
+What does not work, so nobody retries it:
+- `-UHAVE_SLOPPY_UI` in GCCOPTS: DEFINES expands after GCCOPTS in
+  `CFLAGS = $(INCLUDES) $(DEFINES) $(GCCOPTS)`, so config.h re-defines it.
+- Rebuilding dsp_core.o by hand and `ar r` into librbcodec.a: make rebuilds the
+  object afterwards and the archive goes back.
 
-Two fixes worth trying, neither done here because both change how targets build
-for the sake of one test binary:
-1. add the extra object to `lib/rbcodec/test/warble.make` behind a make variable
-   defaulting to empty, and pass it from the fuzz script;
-2. give warble its own config header that does not set `HAVE_SLOPPY_UI`.
+What works: `lib/rbcodec/test/warble.make` links an optional
+`$(WARBLE_EXTRA_OBJ)`, empty by default so a normal build is unchanged. The fuzz
+script compiles sloppy_ir_dsp.c, sloppy_ir.c and sloppy_conv.c with the flags
+make prints for dsp_core.o, adds stubs for `sl_log()` and `sl_net_card_root()`
+(pulling in sloppy_net.c, 5.7k lines, is not worth it for a metadata test) and
+passes them through that variable.
 
-Until then the decode corpus (`apps/sloppy/tests/decode/`, 6 historical codec
-crash files) is not exercised. The metadata fuzzer is unaffected and runs.
+Two fixtures still need macOS to generate (`afconvert`), so they are skipped here.
