@@ -30,6 +30,7 @@ class Sandbox:
 
     def __init__(self, break_backup=None):
         self.tmp = Path(tempfile.mkdtemp(dir=os.environ.get('TMPDIR'), prefix='m6-dep-'))
+        self.exec_lock = self.tmp / 'player-exec.lock'
         self.here = self.tmp / 'run'
         self.root = self.tmp / 'root'
         (self.here / 'old').mkdir(parents=True)
@@ -74,7 +75,8 @@ class Sandbox:
         return dict(os.environ, M6_DEPLOY_POLL='0.2', M6_DEPLOY_TEST='1',
                     M6_DEPLOY_DEBUG_STDERR='1',
                     M6_DEPLOY_ROOT=str(self.root), M6_DEPLOY_STOP=str(self.stopfile),
-                    M6_POWER_LATCH=str(self.power_latch))
+                    M6_POWER_LATCH=str(self.power_latch),
+                    M6_DEPLOY_EXEC_LOCK=str(self.exec_lock))
 
     def cmd(self, *args, timeout=60):
         r = subprocess.run(['/bin/sh', str(self.script), *args],
@@ -393,6 +395,43 @@ class DeployTest(unittest.TestCase):
         journal = (self.box.here / 'journal').read_text().split()
         self.assertEqual(len(journal), 6)          # name + digest per file
         self.assertEqual(journal[0::2], list(NAMES))
+
+
+    def test_refuses_when_the_player_owns_execution(self):
+        # Same primitive the gate uses: while a player holds EXEC, a deployment
+        # must give up instead of swapping a running tree.
+        holder = subprocess.Popen(['flock', '-x', str(self.box.exec_lock), 'sleep', '20'])
+        try:
+            time.sleep(0.4)
+            out = self.box.cmd('start', '2')
+            self.assertIn('DEPLOY_PLAYER_RUNNING', out.stdout + out.stderr)
+            self.assert_targets_original()
+        finally:
+            holder.kill()
+            holder.wait()
+
+    def test_player_is_actually_stopped_by_the_interlock(self):
+        # After the interlock sample, a held EXEC blocks staging outright.
+        holder = subprocess.Popen(['flock', '-x', str(self.box.exec_lock), 'sleep', '20'])
+        try:
+            time.sleep(0.4)
+            self.box.target('rockbox.m6').write_bytes(b'drifted\n')
+            out = self.box.cmd('restore')
+            self.assertIn('DEPLOY_ABORT NO_EXCLUSIVE_ACCESS', out.stdout + out.stderr)
+        finally:
+            holder.kill()
+            holder.wait()
+
+    def test_gate_starts_the_supervisor_and_excludes_deployers(self):
+        gate = (SCRIPT.parent.parent / 'm6-player-gate.sh').read_text()
+        self.assertIn('flock -x 9', gate)          # holds EXEC for the player lifetime
+        self.assertLess(gate.index('flock -s -n 8'), gate.index('flock -x 9'))
+        self.assertIn('flock -s -n 8', gate)       # yields to an in-flight deployment
+        self.assertIn('exec "$SUP"', gate)
+        self.assertIn('deploy.sh" recover', gate)
+        inittab = (SCRIPT.parent.parent / 'inittab').read_text()
+        self.assertIn('/bin/sh /etc/m6-player-gate.sh', inittab)
+        self.assertNotIn('respawn:/etc/m6-gabagool.sh', inittab)
 
     def test_script_never_signals_a_pid(self):
         # `kill -0` is only a liveness probe of a PID read from /proc in the same

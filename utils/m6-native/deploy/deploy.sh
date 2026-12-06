@@ -33,6 +33,7 @@ MODE=${M6_DEPLOY_MODE-0755}
 TOPMODE=prod
 TESTMODE=0
 SHADOW=
+EXEC_LOCK=${M6_DEPLOY_EXEC_LOCK-}
 if [ -n "${M6_DEPLOY_SHADOW-}" ]; then
     SHADOW=$(cd "$M6_DEPLOY_SHADOW" 2>/dev/null && pwd -P) ||
         { echo "DEPLOY_FAIL shadow dir missing"; exit 1; }
@@ -51,8 +52,10 @@ if [ -n "${M6_DEPLOY_SHADOW-}" ]; then
     mkdir -p "$ROOT" || exit 1
     here=$SHADOW
     TOPMODE=shadow
+    LOCK=$here/lock
     POWER_LATCH=$SHADOW/power-request
     STOP=$SHADOW/deploy-stop
+    [ -n "$EXEC_LOCK" ] || EXEC_LOCK=$SHADOW/player-exec.lock
 elif [ "${M6_DEPLOY_TEST-0}" = 1 ]; then
     [ -n "${M6_DEPLOY_ROOT-}" ] || { echo "DEPLOY_FAIL test mode needs M6_DEPLOY_ROOT"; exit 1; }
     ROOT=$M6_DEPLOY_ROOT
@@ -68,13 +71,39 @@ LOCK=$here/lock
 CLEAR_POWER=${M6_DEPLOY_CLEAR_POWER-0}
 ROLLBACK_ONLY=${M6_DEPLOY_ROLLBACK_ONLY-0}
 DEBUG_STDERR=${M6_DEPLOY_DEBUG_STDERR-0}
+# The player gate holds this for the whole player lifetime; a deployment may
+# only run while it can take it, so no supervisor can start mid-swap.
+FLOCK=${M6_DEPLOY_FLOCK-flock}
 
 fail() { echo "DEPLOY_FAIL $*"; exit 1; }
 st() { cat "$here/state" 2>/dev/null || echo idle; }
 set_st() { printf '%s\n' "$1" > "$here/state.tmp" && mv -f "$here/state.tmp" "$here/state"; }
 make_stop() { : > "$STOP" && [ -e "$STOP" ] || { echo DEPLOY_STOP_FAILED; return 1; }; sync; return 0; }
 take_lock() { mkdir "$LOCK" 2>/dev/null || { echo "DEPLOY_BUSY owner=$(cat "$LOCK/pid" 2>/dev/null)"; return 1; }; echo $$ > "$LOCK/pid"; }
-release_lock() { rm -rf "$LOCK"; }
+release_lock() {
+    # The execution lock is released by dropping the fd, never by deleting the
+    # file: a deleted lock file would let two owners hold different inodes.
+    [ -n "${exec_fd_open-}" ] && eval "exec ${exec_fd_open}>&-"
+    exec_fd_open=
+    rm -rf "$LOCK"
+}
+take_exec() {  # must be the last thing before a rename; gate holds it in normal run
+    [ -n "$EXEC_LOCK" ] || { echo DEPLOY_EXEC_LOCK_UNSET; return 1; }
+    # fd 7 is inherited by the watchdog subshell and closed by every command
+    # subprocess (POSIX: $() drops fds > 9, so we use 7 and rely on CLOEXEC-free
+    # ash semantics only for the shell itself).
+    exec 7>>"$EXEC_LOCK" || { echo DEPLOY_EXEC_LOCK_FAILED; return 1; }
+    exec_fd_open=7
+    command -v "${FLOCK%% *}" >/dev/null 2>&1 || { echo DEPLOY_FLOCK_MISSING; return 1; }
+    $FLOCK -n -x 7 || { echo DEPLOY_PLAYER_RUNNING; return 1; }
+    return 0
+}
+abandon() {  # $1 = reason: give up before mutating, never hold the tree
+    echo "DEPLOY_ABORT $1"
+    rm -f "$STOP" "$(target_of rockbox.m6).deploy-new" \
+        "$(target_of m6-gaba-launch).deploy-new" "$(target_of m6-gabagool.sh).deploy-new"
+    set_st "$2"
+}
 now() { cut -d' ' -f1 /proc/uptime | cut -d. -f1; }   # monotonic seconds; the wall clock can jump
 hash() { sha256sum "$1" 2>/dev/null | sed 's/ .*//'; }
 
@@ -159,8 +188,9 @@ launcher_quiet() {
 restore_originals() {
     set_st RESTORING || return 1
     make_stop || return 1
-    launcher_quiet || { echo DEPLOY_LAUNCHER_RUNNING; set_st FAILED; return 1; }
-    manifest_bad "$here/old.sha256" old && { echo DEPLOY_BACKUP_BAD; set_st FAILED; return 1; }
+    take_exec || { abandon NO_EXCLUSIVE_ACCESS idle; return 1; }
+    launcher_quiet || { abandon LAUNCHER_RUNNING FAILED; return 1; }
+    manifest_bad "$here/old.sha256" old && { abandon BACKUP_BAD FAILED; return 1; }
     if ! live_ok "$here/old.sha256"; then
         stage_from "$here/old" "$here/old.sha256" ||
             { sleep 1; stage_from "$here/old" "$here/old.sha256"; } ||
@@ -181,7 +211,8 @@ restore_originals() {
 install_new() {
     set_st INSTALLING || return 1
     make_stop || return 1
-    launcher_quiet || { echo DEPLOY_LAUNCHER_RUNNING; set_st FAILED; return 1; }
+    take_exec || { abandon NO_EXCLUSIVE_ACCESS idle; return 1; }
+    launcher_quiet || { abandon LAUNCHER_RUNNING FAILED; return 1; }
     stage_from "$here/new" "$here/new.sha256" ||
         { sleep 1; stage_from "$here/new" "$here/new.sha256"; } ||
         { drop_staged; echo DEPLOY_STAGE_FAILED; set_st FAILED; return 1; }
@@ -244,6 +275,8 @@ recover() {
 run_session() {  # $1 = seconds, $2 = rollback-only
     ROLLBACK_ONLY=${M6_DEPLOY_ROLLBACK_ONLY-0}
 DEBUG_STDERR=${M6_DEPLOY_DEBUG_STDERR-0}
+# The player gate holds this for the whole player lifetime; a deployment may
+# only run while it can take it, so no supervisor can start mid-swap.
     [ "${2-}" = rollback-only ] && ROLLBACK_ONLY=1
     if [ "$ROLLBACK_ONLY" = 1 ]; then
         [ "$TOPMODE" = prod ] && fail "rollback-only drills must run in a shadow directory"

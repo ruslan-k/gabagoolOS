@@ -146,6 +146,34 @@ Moving the session to `/data/m6-deploy-session` and calling `recover` from a
 player gate that is not part of the triple (`/etc/m6-player-gate.sh`, inittab
 entry) is the agreed next step and is not implemented yet.
 
+## Player gate (execution exclusion)
+
+`utils/m6-native/m6-player-gate.sh` becomes the inittab entry (replacing
+`::respawn:/etc/m6-gabagool.sh` with `::respawn:/bin/sh /etc/m6-player-gate.sh`)
+and is deliberately **not** part of the triple. It guarantees that a deployment
+can never swap a running player, and that an interrupted transaction is
+recovered before anything starts:
+
+1. `flock -s -n 8` on `/run/m6-deploy.lock` — if a deployment holds it, the gate
+   exits and lets init respawn it later.
+2. `flock -x 9` on `/run/m6-player-exec.lock` — held for the entire player
+   lifetime and inherited by the supervisor and player.
+3. `deploy.sh recover` for any session directory whose state is not
+   `idle`/`RESTORED`.
+4. `exec /etc/m6-gabagool.sh` — the lock fd is intentionally **not** closed, so
+   the exclusion survives the exec.
+
+Lock order is DEPLOY then EXEC for the gate, EXEC then DEPLOY for the deployer,
+so neither can deadlock; `take_exec` uses `flock -n -x` and aborts with
+`DEPLOY_PLAYER_RUNNING` (state stays `idle`, nothing is staged) when a player
+owns the machine.
+
+Device evidence (temporary `/etc/m6-player-gate.test.src`, removed afterwards):
+gate holds fd 9, a deployer-style `flock -n -x` on the same file fails
+(`OK: exec lock held by gate`), the lock is free after the supervisor exits, and
+the production files kept `cb0bb3c9…`, `e661581d…`, `06ed6338…` with the player
+still at PID 15393 and boot id unchanged.
+
 ## First device exercise (shadow drill)
 
 Approved by review as the only form of on-device testing until the gate exists:
