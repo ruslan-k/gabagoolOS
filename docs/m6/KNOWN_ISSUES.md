@@ -11,6 +11,15 @@ Statuses are `VERIFIED`, `FAILED`, `BLOCKED`, `NOT_TESTED`, `UNSUPPORTED`. Absen
 
 ## P1
 
+- `FAILED` **Installed old player burns the CPU in bursts after a failed start.** Verified 2026-12-06 08:44–08:50 on boot `bd67f010…`, PID 15393 (`libc.so ./opt/gabagool/rockbox.m6`, state `R`, 4 threads):
+  its own log ends with `M6 pcm: stream error state=3 … frames=333824` and `M6_DISPLAY_CLOSED frames=290`, yet the process stays in state `R` for hours. utime+stime is **frozen for 5–6 s at a time and then jumps by ~2,300 ticks (~23 s of CPU) in single samples**, producing a squashed-looking 50 % system load and ~218 % "average" for the player. Idle (pre-start) state was separately measured at **0 ticks / 10 s**.
+  Interpretation: after the failed start a thread livelocks/computes for ~23 s. **Not yet attributed** — no perf/ftrace available, `gdb` absent, `strace` present but attaching must be a separate, reversible experiment.
+  Impact: heat and battery drain, not a functional crash; the UI stays responsive.
+  Cause is in the dark/screen-off path (`M6_DISPLAY_CLOSED`) together with the PCM error path (`pcm-m6.c` sets `started=true` even when the START ioctl fails — see the entry below). Both are P0-adjacent for power, not for data.
+- `VERIFIED` System context of that run: `ksoftirqd` 0:31 CPU, `rcu_preempt` 15:22, `migration/0` 14:16, kernel `kworker/0:0` ~7.5 %, `m6-bt-service.sh` 2.5–8.5 % (1 s poll), adbd 1.2 %, dropbear 0.6 %. The player is the dominant consumer, the BT poll is second.
+- `VERIFIED` `/` (mmcblk0p43) is **100 % full** (284.6 / 290.6 MB) and `/data` lives on it: any write that is not a same-size atomic replacement risks `ENOSPC` mid-write. A shadow deployment on `/data` failed with `cp: write error: No space left on device`. Drills must run on `/run` or the microSD until free space exists.
+- `VERIFIED` `/` and `/system` are `noexec` for the microSD path and the player is not started from there; a deploy script on `/run/m6-sd` can only be run as `sh <file>`.
+
 - `FAILED` PCM START error branch sets `started=true` even when ioctl START fails (`pcm-m6.c`); confirmed by source, not yet fault-injected on the actual device. A minimal stop path must be tested in isolation and on hardware.
 - `NOT_TESTED` Full sample-rate switching, gapless, USB mode, Bluetooth pairing/A2DP, saved Wi-Fi reconnect, line-out, battery critical path, large library memory usage and all static/dynamic menu actions. Some unsaved experiments in other worktrees should not be treated as fixes.
 - `NOT_TESTED` UI latency percentiles, frame-time distribution, healthy idle CPU, current/energy, PSS slope and 24-hour uninterrupted audio. A prior runtime log showed >100 ms handlers and a 1002 ms stall, but no complete before/after distribution.
