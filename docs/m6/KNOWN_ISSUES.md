@@ -4,7 +4,7 @@ Statuses are `VERIFIED`, `FAILED`, `BLOCKED`, `NOT_TESTED`, `UNSUPPORTED`. Absen
 
 ## P0
 
-- `FAILED` **Power off leaves a running dark player at ~100% of one CPU core.** On boot `bd67f010-4a1d-4811-a45d-2e9340135a83`, player PID 27823 remained 4+ hours after `power: off, the card let go` and `M6_DISPLAY_CLOSED`. It is capless and runs as PID 1 in a private namespace; `system-fiio-m6.c:power_off()` calls `system("poweroff")` and unconditionally spins afterward. Root-side shutdown handshake, SD cleanup and guarded device validation are pending. Failure reason at syscall/PMIC level is inferred; an actual syscall trace was not taken.
+- `FAILED` **Installed old code: power off leaves a running dark player at ~100% of one CPU core.** On boot `bd67f010-4a1d-4811-a45d-2e9340135a83`, player PID 27823 remained 4+ hours after `power: off, the card let go` and `M6_DISPLAY_CLOSED`. It is capless and runs as PID 1 in a private namespace; `system-fiio-m6.c:power_off()` calls `system("poweroff")` and unconditionally spins afterward. The candidate root handoff presented a software first frame on M6, then was automatically rolled back (exact old hashes verified); actual power request, SD cleanup, and cold start remain untested. Failure reason at syscall/PMIC level is inferred; an actual syscall trace was not taken.
 - `NOT_TESTED` Early shutdown before the 180/210-second acceptance guards could race marker removal and select Android rescue or trigger a reboot. A safe design must account for this; no boot partition changes are permitted.
 - `NOT_TESTED` FAT32 remains mounted after the stuck player exits its screen; clean unmount and persistent settings/metadata must be checked before physical shutdown.
 

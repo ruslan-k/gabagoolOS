@@ -97,6 +97,24 @@ class ShutdownTest(unittest.TestCase):
         self.assertEqual(cmds, ['sleep 60'])
         self.assertTrue(ready and accepted and latch)
 
+    def test_power_request_at_first_frame_timeout_is_not_lost(self):
+        source = SCRIPT.read_text()
+        loop = source[source.index('i=0\nwhile [ "$i" -lt 60 ]; do'):]
+        for code in (80, 81):
+            with self.subTest(code=code):
+                script = (f'pid=123; LOG=/dev/null; i=0; code={code}\n'
+                          'grep() { return 1; }\n'
+                          'kill() { test "$i" -lt 60; }\n'
+                          'sleep() { :; }\n'
+                          'wait() { return "$code"; }\n'
+                          'm6_power_request() { echo "HANDOFF=$1"; exit 0; }\n'
+                          + loop)
+                result = subprocess.run(['/bin/sh', '-eu', '-c', script],
+                                        capture_output=True, text=True, timeout=5)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn(f'HANDOFF={code}', result.stdout)
+                self.assertNotIn('GABA_NATIVE_NO_FRAME', result.stdout)
+
     def test_player_uses_matching_exit_codes_without_host_power_applet(self):
         player = PLAYER.read_text()
         for function, code in (('power_off', 80), ('system_reboot', 81)):

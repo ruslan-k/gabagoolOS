@@ -72,13 +72,14 @@ while [ "$i" -lt 60 ]; do
         echo "GABA_NATIVE_PLAYER_EXIT rc=$rc"
         exit "$rc"
     fi
-    if ! kill -0 "$pid" 2>/dev/null; then
-        if wait "$pid"; then rc=0; else rc=$?; fi
-        m6_power_request "$rc"
-        echo "GABA_NATIVE_LAUNCH_EXIT rc=$rc"
-        exit 1
-    fi
+    if ! kill -0 "$pid" 2>/dev/null; then break; fi
     sleep 1; i=$((i + 1))
 done
+if ! kill -0 "$pid" 2>/dev/null; then
+    if wait "$pid"; then rc=0; else rc=$?; fi
+    m6_power_request "$rc"
+    echo "GABA_NATIVE_LAUNCH_EXIT rc=$rc"
+    exit 1
+fi
 echo GABA_NATIVE_NO_FRAME
 exit 1

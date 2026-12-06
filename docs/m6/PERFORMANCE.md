@@ -8,6 +8,8 @@ All CPU figures are **per core** and normalized using target `/proc/stat` (two c
 
 The previous player log ended `power: off, the card let go`; launcher stderr ended `M6_DISPLAY_CLOSED frames=1394 retired=1394 failed=0`; the player remained running in a distinct PID namespace with `CapEff=0`. Source `system-fiio-m6.c:power_off()` calls `system("poweroff")` then `while(1)`. This supports, but does not by itself prove, the failure mechanism. Neither USB power draw nor a healthy idle/playback CPU baseline is yet measured.
 
+Guarded candidate PID 14967 (same boot, on-screen software first frame) was sampled over 13.02 seconds: main thread +143 ticks (11.0% of one core), second thread +43 ticks (3.3%), other two 0; fd 16→16, MemAvailable 564,644→564,816 kB, backlight `0`, PCM `SETUP` at the sample boundary. A one-time `/proc/14967/status` read showed VmRSS 11,132 kB, VmHWM 11,144 kB and four threads. These are **brief screen-on observations**, not healthy idle/playback baselines or a matched optimization comparison. The unattended watchdog restored the old pair after 120 seconds. The current host sample script misparses RSS/HWM fields as `None`; use the direct status read until corrected. Raw sample: host-local `~/.hermes/cache/scratch/m6-baseline-20261206.json` (last invocation).
+
 ## Measurements still required
 
 - UI input-to-present/frame p50, p95, p99, max, stalls >50/100/500 ms, by screen, before and after each UI fix. The existing `lag:` log has examples of 105–106 ms drawing and a 1002 ms stall from a prior run; it is **not** a percentile baseline.
