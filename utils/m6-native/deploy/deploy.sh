@@ -124,10 +124,15 @@ stage_from() {  # $1 = source dir, $2 = manifest
     return 0
 }
 commit_staged() {
+    : > "$here/journal" || return 1
     for n in $NAMES; do
         dst=$(target_of "$n")
-        mv -f "$dst.deploy-new" "$dst" || return 1
+        # Journal first: after a reboot recovery must know which files may have
+        # been swapped already, not just that a transaction was running.
+        printf '%s %s\n' "$n" "$(hash "$dst.deploy-new")" >> "$here/journal" || return 1
+        mv -f "$dst.deploy-new" "$dst" || { echo DEPLOY_RENAME_FAILED; return 1; }
     done
+    sync
     return 0
 }
 drop_staged() {
@@ -157,7 +162,9 @@ restore_originals() {
     launcher_quiet || { echo DEPLOY_LAUNCHER_RUNNING; set_st FAILED; return 1; }
     manifest_bad "$here/old.sha256" old && { echo DEPLOY_BACKUP_BAD; set_st FAILED; return 1; }
     if ! live_ok "$here/old.sha256"; then
-        stage_from "$here/old" "$here/old.sha256" || { drop_staged; echo DEPLOY_STAGE_FAILED; set_st FAILED; return 1; }
+        stage_from "$here/old" "$here/old.sha256" ||
+            { sleep 1; stage_from "$here/old" "$here/old.sha256"; } ||
+            { drop_staged; echo DEPLOY_STAGE_FAILED; set_st FAILED; return 1; }
         commit_staged || { echo DEPLOY_RENAME_FAILED; set_st FAILED; return 1; }
         sync
     fi
@@ -175,7 +182,9 @@ install_new() {
     set_st INSTALLING || return 1
     make_stop || return 1
     launcher_quiet || { echo DEPLOY_LAUNCHER_RUNNING; set_st FAILED; return 1; }
-    stage_from "$here/new" "$here/new.sha256" || { drop_staged; echo DEPLOY_STAGE_FAILED; set_st FAILED; return 1; }
+    stage_from "$here/new" "$here/new.sha256" ||
+        { sleep 1; stage_from "$here/new" "$here/new.sha256"; } ||
+        { drop_staged; echo DEPLOY_STAGE_FAILED; set_st FAILED; return 1; }
     commit_staged || { echo DEPLOY_RENAME_FAILED; set_st FAILED; return 1; }
     sync
     echo DEPLOY_INSTALLED
@@ -220,6 +229,16 @@ supervise() {  # $1 = seconds from transaction start
         fi
         sleep "$POLL"
     done
+}
+
+# Boot-time (or operator) recovery, driven only by files on disk: safe to run
+# repeatedly and never needs a live supervisor.
+recover() {
+    case $(st) in
+        RESTORED|idle|none) echo "DEPLOY_RECOVER_NOTHING state=$(st)"; return 0 ;;
+    esac
+    echo "DEPLOY_RECOVER_START state=$(st) journal=$(wc -l < "$here/journal" 2>/dev/null)"
+    restore_originals
 }
 
 run_session() {  # $1 = seconds, $2 = rollback-only
@@ -303,11 +322,12 @@ status() {
 
 BUDGET=${M6_DEPLOY_BUDGET-120}
 case "${1-}" in
-    start) run_session "${2-$BUDGET}" "${3-}" ;;
+    start) recover >/dev/null 2>&1; run_session "${2-$BUDGET}" "${3-}" ;;
     daemon) ( run_session "${2-$BUDGET}" ) & echo "DEPLOY_DAEMON_PID $!" ;;
     accept) shift; accept "$@" ;;
     restore) request_restore ;;
+    recover) recover ;;
     check) check_only ;;
     status) status ;;
-    *) echo "usage: $0 start [budget]|daemon [budget]|accept <commit>|restore|check|status"; exit 2 ;;
+    *) echo "usage: $0 start [budget]|daemon [budget]|accept <commit>|restore|recover|check|status"; exit 2 ;;
 esac

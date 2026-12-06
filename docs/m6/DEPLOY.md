@@ -126,6 +126,50 @@ and refuses to run in `prod` at all — a drill must be a shadow drill.
 `M6_DEPLOY_DEBUG_STDERR=1` keeps the session log on stderr instead of
 `watchdog.log` and exists for tests only.
 
+## Interrupted transactions
+
+Every swap is journalled (`journal`: name + digest per renamed file) before the
+rename, so a transaction that dies mid-install leaves evidence on disk instead
+of a silent mixed triple.
+
+- `deploy.sh recover` — safe to run any number of times. `idle`/`RESTORED` is a
+  no-op; any other state restores the three originals and re-verifies them.
+  `start` runs it automatically before arming.
+- Staging is retried once before it reports `DEPLOY_STAGE_FAILED`, so a short
+  storage stall does not turn into a failed deployment.
+- `RESTORING` is only written after the stop marker exists and reads back;
+  `FAILED` is the honest terminal state when restoration itself fails.
+
+Still missing for a reboot-safe design (review P0-4, open): the session lives in
+`/run` tmpfs, so after a power loss the originals and the journal are gone.
+Moving the session to `/data/m6-deploy-session` and calling `recover` from a
+player gate that is not part of the triple (`/etc/m6-player-gate.sh`, inittab
+entry) is the agreed next step and is not implemented yet.
+
+## First device exercise (shadow drill)
+
+Approved by review as the only form of on-device testing until the gate exists:
+
+`M6_DEPLOY_SHADOW=/data/m6-deploy-shadow /data/m6-deploy-shadow/deploy.sh start <budget> rollback-only`
+
+Targets, markers and lock all resolve inside the shadow tree; `rollback-only`
+refuses to run in `prod`. Result of the first drill on the device (boot id
+`bd67f010-4a1d-4811-a45d-2e9340135a83`):
+
+```
+DEPLOY_SESSION_STARTED here=/data/m6-deploy-shadow budget=10
+DEPLOY_WATCHDOG_READY rollback_only=1
+DEPLOY_INSTALLED
+DEPLOY_TIMEOUT
+DEPLOY_RESTORED
+```
+
+Shadow targets returned to the original digests, `/data/.../deploy-stop` was
+cleared, and the three production files kept the digests
+`cb0bb3c9…`, `e661581d…`, `06ed6338…` — the transaction engine stages,
+verifies, swaps, times out and restores correctly on real hardware and real
+storage. The shadow tree is left in place for the next drill.
+
 ## Post-deploy verification (device)
 
 - three target hashes equal the candidate list,

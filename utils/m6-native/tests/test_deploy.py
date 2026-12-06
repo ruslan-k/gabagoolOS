@@ -362,6 +362,38 @@ class DeployTest(unittest.TestCase):
         self.assertNotEqual(out.returncode, 0)
         self.assertIn('rollback-only drills must run in a shadow directory', out.stdout)
 
+
+    def test_recover_finishes_an_interrupted_install(self):
+        # Simulate a reboot right after the first file was swapped in.
+        self.box.target('rockbox.m6').write_bytes((self.box.here / 'new' / 'rockbox.m6').read_bytes())
+        (self.box.here / 'state').write_text('INSTALLING\n')
+        (self.box.here / 'journal').write_text(
+            f"{sha((self.box.here / 'new' / 'rockbox.m6').read_bytes())} rockbox.m6\n")
+        out = self.box.cmd('recover')
+        self.assertIn('DEPLOY_RECOVER_START', out.stdout)
+        self.assertIn('DEPLOY_RESTORED', out.stdout)
+        self.assert_targets_original()
+
+    def test_recover_is_a_noop_on_a_clean_tree(self):
+        out = self.box.cmd('recover')
+        self.assertIn('DEPLOY_RECOVER_NOTHING', out.stdout)
+        self.assert_targets_original()
+
+    def test_start_recovers_a_leftover_transaction_first(self):
+        self.box.target('m6-gaba-launch').write_bytes((self.box.here / 'new' / 'm6-gaba-launch').read_bytes())
+        (self.box.here / 'state').write_text('ACTIVE\n')
+        started = self.box.start(2)
+        self.assertIn('DEPLOY_INSTALLED', self.box.session_out())
+        self.assertEqual(started.returncode, 0, started.stdout + started.stderr)
+        self.assertTrue(self.box.wait_state('RESTORED'))
+        self.assert_targets_original()
+
+    def test_journal_records_every_swap(self):
+        self.box.start(2)
+        journal = (self.box.here / 'journal').read_text().split()
+        self.assertEqual(len(journal), 6)          # name + digest per file
+        self.assertEqual(journal[0::2], list(NAMES))
+
     def test_script_never_signals_a_pid(self):
         # `kill -0` is only a liveness probe of a PID read from /proc in the same
         # loop iteration; no saved PID and no signal delivery.
