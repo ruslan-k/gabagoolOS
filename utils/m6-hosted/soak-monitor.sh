@@ -11,11 +11,19 @@
 #   XRUN in the log   -> audio broke; the soak proves nothing after that
 # Every abort writes the reason to the status file before stopping the pid.
 
-# One instance only: two monitors append to the same CSV and, worse, both act on
-# a fault. A third start on a live monitor exits quietly.
-LOCK=/data/local/gabagool/soak-monitor.lock
-exec 9>"$LOCK" || exit 1
-flock -n 9 || exit 0
+# One instance only: two monitors append to the same CSV and both act on a
+# fault. flock is unusable here (Android's sh gives "Bad file descriptor" on
+# `exec 9>file`), and matching /proc/*/cmdline by name caught the launching
+# shell, so the monitor records its own pid and trusts only that.
+SELF=/data/local/gabagool/soak-monitor.self
+if [ -s "$SELF" ]; then
+    other=$(cat "$SELF" 2>/dev/null)
+    if [ -n "$other" ] && [ "$other" != "$$" ] && [ -d "/proc/$other" ]; then
+        echo "already running as $other"; exit 0
+    fi
+fi
+echo "$$" > "$SELF"
+trap 'rm -f "$SELF"' EXIT HUP INT TERM
 
 PID_FILE=/data/local/gabagool/soak.pid
 OUT=/data/local/gabagool/logs/soak.csv

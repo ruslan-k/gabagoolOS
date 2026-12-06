@@ -13,24 +13,25 @@ n=1000
 test_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 repo=$(CDPATH= cd -- "$test_dir/../../.." && pwd)
 work=$(mktemp -d "${TMPDIR:-/tmp}/sloppy-decode.XXXXXX")
-trap 'rm -rf "$work"' EXIT HUP INT TERM
+[ -n "${KEEP_WORK:-}" ] || trap 'rm -rf "$work"' EXIT HUP INT TERM
 mkdir -p "$work/bin" "$work/build" "$work/stub" "$work/runs"
 # Xcode's ASan runtime: the Command Line Tools' hangs before main on macOS 27
 [ -d /Applications/Xcode.app ] && export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
 unset SDKROOT || true
-sdk=$(xcrun --show-sdk-path)
+# Linux: no SDK, no clang. gcc carries the same sanitizers.
+if command -v xcrun >/dev/null 2>&1; then sdk=$(xcrun --show-sdk-path); CC_=clang; else sdk=; CC_=${CC:-gcc}; fi
 cat > "$work/bin/gcc" <<EOF
 #!/bin/bash
 [ "\$1" = --version ] && { echo "gcc (clang) 15.0"; exit 0; }
 a=(); for x in "\$@"; do [ "\$x" = -lasan ] || a+=("\$x"); done
-exec clang -isysroot "$sdk" -w "\${a[@]}"
+exec "$CC_" ${sdk:+-isysroot "$sdk"} -w "\${a[@]}"
 EOF
 printf '#!/bin/sh\nexec "%s/bin/gcc" -E "$@"\n' "$work" > "$work/bin/cpp"
 printf '#!/bin/sh\neval in=\\${$(($#-1))}; eval out=\\${$#}\n[ "$in" = "$out" ] || cp "$in" "$out"\n' > "$work/bin/objcopy"
 printf '#!/bin/sh\ncase "$1" in --cflags) echo "-I%s/stub";; --version) echo 2.0.99;; esac\n' "$work" > "$work/bin/sdl-config"
 ln -s sdl-config "$work/bin/sdl2-config"
 ln -s gcc "$work/bin/gcc-15"; ln -s cpp "$work/bin/cpp-15"
-for t in gcc-ar gcc-ar-15; do ln -s "$(xcrun -f ar)" "$work/bin/$t"; done
+for t in gcc-ar gcc-ar-15; do printf "%s\n" "#!/bin/sh" "exec ar \"\$@\"" > "$work/bin/$t"; done
 chmod +x "$work/bin/"*
 # warble writes to a file here: SDL's audio is never opened
 cat > "$work/stub/SDL.h" <<'EOF'
@@ -57,7 +58,11 @@ static inline void SDL_UnlockAudio(void) {}
 static inline void SDL_Delay(Uint32 ms) { (void)ms; }
 EOF
 cat > "$work/stub/endian.h" <<'EOF'
+#if defined(__APPLE__)
 #include <machine/endian.h>
+#else
+#include <endian.h>
+#endif
 #include <libkern/OSByteOrder.h>
 #define htobe16(x) OSSwapHostToBigInt16(x)
 #define htole16(x) OSSwapHostToLittleInt16(x)
@@ -74,12 +79,12 @@ cat > "$work/stub/endian.h" <<'EOF'
 EOF
 printf '#define bswap_16(x) __builtin_bswap16(x)\n#define bswap_32(x) __builtin_bswap32(x)\n#define bswap_64(x) __builtin_bswap64(x)\n' > "$work/stub/byteswap.h"
 printf '#include <stdio.h>\n#include <stdlib.h>\nvoid __assert(const char *f, int l, const char *e) { fprintf(stderr, "ROCKBOX ASSERT: %%s:%%d: %%s\\n", f, l, e); abort(); }\n' > "$work/stub/assert.c"
-clang -c "$work/stub/assert.c" -o "$work/stub/assert.o" && ar rc "$work/stub/libassertshim.a" "$work/stub/assert.o"
+$CC_ -c "$work/stub/assert.c" -o "$work/stub/assert.o" && ar rc "$work/stub/libassertshim.a" "$work/stub/assert.o"
 export PATH="$work/bin:$PATH"
 B="$work/build"
 san="-fsanitize=address,undefined -fno-sanitize-recover=address"
 (cd "$B" && CC=gcc "$repo/tools/configure" --target=hibyr1 --type=w --with-address-sanitizer --with-ubsan >configure.log 2>&1)
-sed -i '' -e "s|^export GCCOPTS=.*|export GCCOPTS= -Wno-pointer-sign -fno-builtin -g -O1 -fno-omit-frame-pointer $san -fPIC -I\$(ROOTDIR)/lib/skin_parser|" \
+sed -i -e "s|^export GCCOPTS=.*|export GCCOPTS= -Wno-pointer-sign -fno-builtin -g -O1 -fno-omit-frame-pointer $san -fPIC -I\$(ROOTDIR)/lib/skin_parser|" \
     -e "s|^export LDOPTS=.*|export LDOPTS=-lpthread -lm -ldl $san -L$work/stub -lassertshim|" \
     -e 's|^export GLOBAL_LDOPTS=.*|export GLOBAL_LDOPTS=|' \
     -e "s|^export SHARED_LDFLAGS=.*|export SHARED_LDFLAGS=-dynamiclib $san -Wl,-no_warn_duplicate_libraries|" "$B/Makefile"
