@@ -33,6 +33,22 @@
 
 - `VERIFIED` (host only) review of `3a93df4` flagged a **P0 for any guarded smoke deployment**: supervisor exit 80/81 armed the real SD `umount` + `/sbin/poweroff|reboot` pair, so a software smoke run could power the device off with no verified way to turn it back on. `utils/m6-native/m6-gabagool.sh` now honours `/run/m6-smoke-request`: a present latch at startup ends in `GABA_NATIVE_SMOKE_LATCHED` + hold (no mount, no player), and exit 80/81 with the latch logs `GABA_NATIVE_SMOKE_POWER_REFUSED` and holds **before** any `sync`, `umount` or power backend. `test_shutdown.py` grows to 10 tests, including a mutation test that deletes the runtime guard and asserts the run then reaches `umount` (proving the test can fail). `sh -n` and `git diff --check` pass. **Not deployed to M6; the installed old supervisor has none of this.**
 
+## 2026-12-06 deploy: shadow drill verified on the device
+
+- `VERIFIED` (device, boot id `bd67f010-4a1d-4811-a45d-2e9340135a83`) the
+  transaction engine ran on real M6 hardware and storage in shadow mode:
+  `M6_DEPLOY_SHADOW=/data/m6-deploy-shadow ... start 10 rollback-only` printed
+  `DEPLOY_INSTALLED -> DEPLOY_TIMEOUT -> DEPLOY_RESTORED`; all three shadow
+  targets returned to their original digests and `deploy-stop` was cleared.
+- `VERIFIED` (device) the three production files were untouched by the drill
+  and kept `cb0bb3c9…` (player), `e661581d…` (launcher), `06ed6338…`
+  (supervisor); boot id and uptime continuity show no reboot occurred.
+- `VERIFIED` (host) 38/38 `unittest discover` tests pass, three consecutive
+  runs, including shadow isolation, rollback-only refusal in production,
+  journaled swaps and `recover` after an interrupted install.
+- `NOT_TESTED` production install: still blocked pending the player gate
+  (quiescence) and `/data`-resident session (reboot recovery).
+
 ## 2026-12-06 deploy transaction rewrite after review
 
 - `VERIFIED` (host sandbox) `utils/m6-native/deploy/deploy.sh` rewritten as a single-owner transaction: `ARMED -> ACTIVE -> RESTORING -> RESTORED`, `ACTIVE -> ACCEPTED`. Fixes the three P0s from the review of `3f4ae39`: the stop marker is now one constant read by both the supervisor (`/run/m6-deploy-stop`) and the deployer; `pidof` signalling is gone (launcher is matched by its own `/proc/*/cmdline`); the watchdog no longer triggers a rollback before staging, because `arm` runs while the originals are still in place and `ACTIVE` is only entered once the candidate digests appear.
