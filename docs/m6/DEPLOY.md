@@ -9,69 +9,98 @@ kernel, DTB, p28, recovery, partitions, media or the power backend.
 - launcher:   `/usr/sbin/m6-gaba-launch`
 - supervisor: `/etc/m6-gabagool.sh`
 
-All three share the same ownership (`root:root`, mode `0755` for binaries and
-`0644` for the script) before and after replacement, so the watchdog can restore
-exactly what it backed up.
+All three are installed `root:root` with mode `0755`; restored copies get the
+same mode, so the watchdog restores exactly what it backed up.
+
+## Who does what
+
+The host never writes a target. It stages, uploads and drops request files; the
+device-side `deploy.sh` owns every state change. Requests are **files**, never
+signals, so a stale PID can never be acted on.
+
+```
+idle --start--> INSTALLING --> ARMED --accept--> ACCEPTED
+                     |            |
+                     +--timeout / mismatch / restore--> RESTORING --> RESTORED
+```
+
+`$here` (`/run/m6-deploy-<stamp>` on the device):
+
+```
+old/<name>  old.sha256      installed originals + their digests
+new/<name>  new.sha256      candidates + their digests
+state                       idle|INSTALLING|ARMED|ACTIVE|ACCEPTED|RESTORING|RESTORED|FAILED
+watchdog.log                every transition, append-only
+accept.req  restore.req     host requests (presence / contents only)
+```
 
 ## Sequence
 
-1. Host copies the installed originals to `$work/old/<name>` and the candidates
-   to `$work/new/<name>`, verifies both sets against the recorded SHA-256 list.
-2. Host uploads `new/` and `old/` into `/run/m6-deploy-<stamp>` with `umask 077`
-   and re-reads every hash on the device.
-3. Host starts the device-side watchdog **before any replacement**:
-   `/run/m6-deploy-<stamp>/deploy.sh arm <deadline-seconds>`.
-   The watchdog does not use PID files: it looks for the content hashes in the
-   three target files, keeps them in a loop, and on any mismatch restores the
-   original bytes through same-directory temporary files plus `rename(2)`.
-   Its own PID is recorded in `/run/m6-deploy-<stamp>/watchdog.pid`, and the
-   accept marker `/run/m6-deploy-<stamp>/accepted` is what makes it leave the
-   files alone.
-4. Host stops only the exact old player process (PID + start time match), waits
-   for BusyBox `respawn` to launch the candidate supervisor, and checks
-   `GABA_NATIVE_SMOKE_ARMED` plus the first-frame log line.
-5. Host writes `accepted` only after those checks pass. Until then the watchdog
-   restores the old triple.
-6. Accepting does **not** remove the new files: the operator (or a later run)
-   can still roll back with `restore`.
+1. Host copies the installed originals to `old/` and the candidates to `new/`,
+   writes both manifests (`<sha256>  <basename>`, exactly three lines each),
+   uploads the directory with `umask 077` and re-reads every hash on the device.
+2. `deploy.sh check` — manifests valid and the targets hold *one* consistent
+   set (`installed=original|candidate`). A mixed tree fails with
+   `DEPLOY_CHECK_MIXED` and never prints `check_ok`.
+3. `deploy.sh start [budget]` — one foreground session: validate, write
+   `/run/m6-deploy-stop`, wait for the launcher to leave (the supervisor stops
+   its own child), stage `*.deploy-new` beside each target, verify each staged
+   file, `mv -f` all three, re-verify, then supervise for `budget` seconds
+   (default 120). Exit status 0 = accept/restore, 1 = rolled back.
+4. The stop marker exists for the whole session: the supervisor logs
+   `GABA_NATIVE_DEPLOY_STOPPED` and holds instead of relaunching, so BusyBox
+   respawn cannot start a mixed triple.
+5. `deploy.sh accept <commit>` — only from `ACTIVE`, only once. The session
+   re-verifies all three candidate hashes before clearing the stop marker and
+   writing `ACCEPTED`; a mismatch rolls back instead.
+6. Anything else — budget expiry, drift while `ACTIVE`, an explicit `restore`
+   — goes to `RESTORING`, restores all three, re-verifies, clears the stop
+   marker and `/run/m6-power-request`, and writes `RESTORED`.
 
-## `deploy.sh` (device side)
+## `deploy.sh` subcommands
 
-Only content hashes identify files; no PID from a manifest is ever signalled.
+- `check` — manifests + live consistency, read-only.
+- `start [budget]` / `daemon [budget]` — run the transaction (foreground /
+  background). The shell session that launches it must stay alive.
+- `accept <commit>` — request acceptance; the running session performs it.
+- `restore` — explicit rollback; from `idle`/`RESTORED`/`FAILED` it runs at
+  once, otherwise the session picks up `restore.req`.
+- `status` — state, stop marker, accept request, active root.
 
-- `check` — validates both manifests (exactly three expected basenames, each
-  once), verifies the backup hashes and prints `check_installed=original|candidate`.
-- `arm <seconds>` — refuses without a clean `check`; starts a watchdog that
-  refuses to leave while any candidate hash drifts, and on timeout or mismatch
-  calls `restore`.
-- `accept <commit>` — accepted only with matching candidate hashes, a matching
-  `commit` file and no prior restore in the watchdog log.
-- `restore` — creates `/run/m6-deploy-stop` **before** touching files (the
-  supervisor holds instead of relaunching), stages verified copies of all three
-  files, verifies every backup first, renames them in, re-checks the original
-  hashes, then clears the stop marker and `/run/m6-power-request` as one unit.
-- `status` — markers plus hash state.
+## Safety properties
 
-`stop_player` uses `pidof libc.so` (the player is PID 1 of its own namespace);
-setting `M6_DEPLOY_TEST` replaces that with a no-op so the sandbox tests never
-touch a real process.
+- **Hash-only identity.** Files are recognised and verified by SHA-256. No PID
+  or start time is stored and the script delivers no signal: the launcher is
+  only observed (`/proc/*/cmdline`, `kill -0` liveness probe) until the
+  supervisor has stopped it.
+- **No partial swap.** Every file is written as `*.deploy-new` in its own
+  directory, verified, then renamed; a failure drops the staged copies and
+  restores.
+- **No self-retriggering rollback.** `start` requires the originals in place,
+  so an armed session never rolls back an untouched tree; `ACTIVE` is entered
+  only after all three candidate hashes match.
+- **Errors keep state honest.** `restore_originals` returns instead of `exit`;
+  a failure sets `FAILED` rather than leaving `RESTORING` forever.
+- **Monotonic clock.** Deadlines use `/proc/uptime`, so a missing RTC or a clock
+  jump cannot expire or extend the budget.
+- **Test isolation.** `M6_DEPLOY_TEST=1` requires `M6_DEPLOY_ROOT`; without it
+  every command refuses. Tests run the real script against a fake root.
 
-## Rollback semantics
+## Regression tests
 
-Restoring writes the original bytes with `cat`, applies `${M6_DEPLOY_MODE-0755}`
-(the device has no `stat`, and all three deployed files are `0755`), restores
-timestamps with `touch -r`, and renames into place with `mv -f`. A restore is
-only reported as done after the three target hashes match the original list
-again. The watchdog never sends signals to PIDs it did not start, so a stale PID
-can never be signalled.
+`python3 -m unittest discover -s utils/m6-native/tests -p 'test_*.py'` —
+deploy sandbox tests plus the shutdown suite: clean/mixed check, missing
+sandbox root, corrupt backup, install + timeout rollback, accept kept, accept
+refused outside `ACTIVE`, explicit idempotent restore, power-latch clearing,
+leftover staging removal, supervisor sharing the stop marker, and "no PID is
+ever signalled".
 
 ## Post-deploy verification (device)
 
 - three target hashes equal the candidate list,
-- `/run/m6-smoke-request` is present and `/run/m6-power-request` is absent,
-- supervisor log contains `GABA_NATIVE_SMOKE_ARMED` and `M6_PRESENT frames=1`,
-- PCM state `RUNNING` with an advancing `hw_ptr` during the smoke window,
-- SSH still answers with a fresh connection.
+- `/run/m6-power-request` absent, accept recorded with the commit id,
+- supervisor log contains `M6_PRESENT frames=1` and PCM advances without XRUN,
+- SSH answers on a fresh connection.
 
 The physical screen and audible output stay `UNVERIFIED` until a real display
 observation exists. Hardware power-off and reboot stay `NOT_TESTED`.

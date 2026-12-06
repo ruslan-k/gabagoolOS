@@ -1,181 +1,226 @@
 #!/bin/sh
 # Device side owner of a three-file deployment transaction.
 #
-# One process owns every state change, so there is no cross-process race:
-#   ARMED -> ACTIVE -> (timeout|mismatch) -> RESTORING -> RESTORED
-#   ACTIVE -> ACCEPTED (explicit accept, hash-verified)
-#   any -> RESTORE_REQUESTED -> RESTORING -> RESTORED
+# Everything that touches production runs inside this one script; the host only
+# stages candidates into $here/new and drops request files (a request is a file,
+# never a signal, so a stale PID can never be acted on).
 #
-# Files are never identified by PID. The supervisor refuses to relaunch while
-# the stop marker exists, so respawn cannot build a mixed triple; the marker is
-# removed only after the original hashes are verified again.
+#   idle --start--> INSTALLING --> ARMED --accept--> ACCEPTED
+#                        |            |
+#                        +--timeout / mismatch / restore--> RESTORING -> RESTORED
+#
+# While a transaction is live the supervisor sees $STOP and holds, so respawn
+# cannot relaunch a mixed triple. $STOP is cleared only after the three original
+# digests are verified again.
+#
+# Shell rule: helpers use `[ x ] || return 1` and are called directly (never
+# inside $(...)), so the caller actually sees the status.
 set -u
 umask 077
-here=$(cd "${0%/*}" && pwd)
-POLL=${M6_DEPLOY_POLL-2}
-M6_POWER_LATCH=${M6_POWER_LATCH-/run/m6-power-request}
+here=$(cd "$(dirname "$0")" && pwd)
+POLL=${M6_DEPLOY_POLL-1}
+POWER_LATCH=${M6_POWER_LATCH-/run/m6-power-request}
 STOP=${M6_DEPLOY_STOP-/run/m6-deploy-stop}
 MODE=${M6_DEPLOY_MODE-0755}
+
+# Test mode must name a sandbox root; without it mutating commands refuse to
+# run, so a stray test can never touch the real player.
+if [ "${M6_DEPLOY_TEST-0}" = 1 ]; then
+    [ -n "${M6_DEPLOY_ROOT-}" ] || { echo "DEPLOY_FAIL test mode needs M6_DEPLOY_ROOT"; exit 1; }
+    ROOT=$M6_DEPLOY_ROOT
+    TESTMODE=1
+    here=${M6_DEPLOY_STATE_DIR:-$here}
+else
+    ROOT=
+    TESTMODE=0
+fi
+
 NAMES="rockbox.m6 m6-gaba-launch m6-gabagool.sh"
-TESTMODE=0
-[ "${M6_DEPLOY_TEST-0}" = 1 ] && TESTMODE=1
 
 fail() { echo "DEPLOY_FAIL $*"; exit 1; }
-st() { cat "$here/state" 2>/dev/null || echo none; }
-set_st() { printf '%s\n' "$1" > "$here/state"; }
-now() { date +%s; }
-
-# busybox and GNU sha256sum both print "<digest>  <path>"; keep the digest.
+st() { cat "$here/state" 2>/dev/null || echo idle; }
+set_st() { printf '%s\n' "$1" > "$here/state.tmp" && mv -f "$here/state.tmp" "$here/state"; }
+now() { cut -d' ' -f1 /proc/uptime | cut -d. -f1; }   # monotonic seconds; the wall clock can jump
 hash() { sha256sum "$1" 2>/dev/null | sed 's/ .*//'; }
-matches() { [ "$(hash "$1")" = "$2" ]; }
 
 target_of() {
     case $1 in
-        rockbox.m6) echo /data/local/br/opt/gabagool/rockbox.m6 ;;
-        m6-gaba-launch) echo /usr/sbin/m6-gaba-launch ;;
-        m6-gabagool.sh) echo /etc/m6-gabagool.sh ;;
+        rockbox.m6) echo "$ROOT/data/local/br/opt/gabagool/rockbox.m6" ;;
+        m6-gaba-launch) echo "$ROOT/usr/sbin/m6-gaba-launch" ;;
+        m6-gabagool.sh) echo "$ROOT/etc/m6-gabagool.sh" ;;
         *) return 1 ;;
     esac
 }
 want_of() { grep -E "^[0-9a-f]{64}  $2\$" "$1" 2>/dev/null | sed 's/ .*//'; }
 
-manifest_ok() {  # $1 = manifest, $2 = staged dir (old|new)
-    [ -s "$1" ] || return 1
-    [ "$(wc -l < "$1")" -eq 3 ] || return 1
-    for n in $NAMES; do
-        want=$(want_of "$1" "$n"); [ -n "$want" ] || return 1
-        [ -s "$here/$2/$n" ] || return 1
-        [ "$(hash "$here/$2/$n")" = "$want" ] || return 1
-    done
-}
-# Several functions below test a directory set; the filesystem is not a child
-# shell, so each digest check must be collected explicitly rather than relying
-# on a `|| return` inside a subshell.
-live_matches() {  # $1 = manifest: every target currently holds that digest
-    ok=0
+manifest_bad() {  # $1 = manifest, $2 = staged dir; 0 means bad (readable as `&&`)
+    [ -s "$1" ] || return 0
+    [ "$(wc -l < "$1")" -eq 3 ] || return 0
     for n in $NAMES; do
         want=$(want_of "$1" "$n")
-        [ -n "$want" ] || ok=1
-        matches "$(target_of "$n")" "$want" || ok=1
+        [ -n "$want" ] || return 0
+        [ -s "$here/$2/$n" ] || return 0
+        [ "$(hash "$here/$2/$n")" = "$want" ] || return 0
     done
-    [ "$ok" = 0 ]
+    return 1
+}   # returns 0 == bad, 1 == good
+live_ok() {  # $1 = manifest; true only when all three targets hold its digests
+    for n in $NAMES; do
+        want=$(want_of "$1" "$n")
+        [ -n "$want" ] || return 1
+        [ "$(hash "$(target_of "$n")")" = "$want" ] || return 1
+    done
+    return 0
 }
 
-stop_candidates() {
-    [ "$TESTMODE" = 1 ] && return 0
-    # Terminating the launcher is enough: it keeps PDEATHSIG on the namespaced
-    # player and turns parent death into SIGKILL. Match on cmdline, not pidof.
-    pids=
+# Stage a verified copy beside each target so the swap window is a rename only.
+stage_from() {  # $1 = source dir, $2 = manifest
+    for n in $NAMES; do
+        dst=$(target_of "$n")
+        want=$(want_of "$2" "$n")
+        [ -n "$want" ] || return 1
+        mkdir -p "${dst%/*}" || return 1
+        cat "$1/$n" > "$dst.deploy-new" || return 1
+        chmod "$MODE" "$dst.deploy-new" || return 1
+        chown root:root "$dst.deploy-new" 2>/dev/null || true
+        [ -x "$dst.deploy-new" ] || return 1
+        [ "$(hash "$dst.deploy-new")" = "$want" ] || return 1
+    done
+    return 0
+}
+commit_staged() {
+    for n in $NAMES; do
+        dst=$(target_of "$n")
+        mv -f "$dst.deploy-new" "$dst" || return 1
+    done
+    return 0
+}
+drop_staged() {
+    for n in $NAMES; do rm -f "$(target_of "$n").deploy-new"; done
+}
+
+# The supervisor stops its own child; we only observe that the launcher is gone.
+launcher_quiet() {
     for d in /proc/[0-9]*; do
-        [ "$(tr '\0' ' ' < "$d/cmdline" 2>/dev/null)" = "/usr/sbin/m6-gaba-launch --keep-card " ] &&
-            pids="$pids ${d#/proc/}"
+        [ "$(tr '\0' ' ' < "$d/cmdline" 2>/dev/null)" = "/usr/sbin/m6-gaba-launch --keep-card " ] ||
+            continue
+        n=0
+        while [ "$n" -lt 15 ]; do
+            kill -0 "${d#/proc/}" 2>/dev/null || break
+            sleep 1; n=$((n + 1))
+        done
+        kill -0 "${d#/proc/}" 2>/dev/null && return 1
     done
-    [ -n "$pids" ] || return 0
-    for p in $pids; do kill -TERM "$p" 2>/dev/null || true; done
-    n=0
-    while [ "$n" -lt 10 ]; do
-        alive=0
-        for p in $pids; do kill -0 "$p" 2>/dev/null && alive=1; done
-        [ "$alive" = 0 ] && return 0
-        sleep 1; n=$((n + 1))
-    done
-    fail "candidate still running"
+    return 0
 }
 
 restore_originals() {
     set_st RESTORING
     : > "$STOP"
     sync
-    stop_candidates
-    manifest_ok "$here/old.sha256" old || fail "backup set incomplete"
-    if ! live_matches "$here/old.sha256"; then
-        # Stage every file next to its target and verify before the first swap,
-        # so a half-written restore can never be observed.
-        for n in $NAMES; do
-            dst=$(target_of "$n")
-            cat "$here/old/$n" > "$dst.deploy-restore" || fail "stage $n"
-            chmod "$MODE" "$dst.deploy-restore"
-            chown root:root "$dst.deploy-restore" 2>/dev/null || true
-            touch -r "$here/old/$n" "$dst.deploy-restore" 2>/dev/null || true
-            matches "$dst.deploy-restore" "$(want_of "$here/old.sha256" "$n")" ||
-                fail "staged $n unverified"
-        done
-        for n in $NAMES; do
-            dst=$(target_of "$n")
-            mv -f "$dst.deploy-restore" "$dst" || fail "rename $n"
-        done
+    if [ "$TESTMODE" = 0 ]; then
+        launcher_quiet || { echo DEPLOY_LAUNCHER_RUNNING; set_st FAILED; return 1; }
+    fi
+    manifest_bad "$here/old.sha256" old && { echo DEPLOY_BACKUP_BAD; set_st FAILED; return 1; }
+    if ! live_ok "$here/old.sha256"; then
+        stage_from "$here/old" "$here/old.sha256" || { drop_staged; echo DEPLOY_STAGE_FAILED; set_st FAILED; return 1; }
+        commit_staged || { echo DEPLOY_RENAME_FAILED; set_st FAILED; return 1; }
         sync
     fi
-    live_matches "$here/old.sha256" || fail "restored hashes differ"
-    rm -f "$STOP" "$M6_POWER_LATCH"
+    live_ok "$here/old.sha256" || { echo DEPLOY_RESTORE_UNVERIFIED; set_st FAILED; return 1; }
+    rm -f "$STOP" "$POWER_LATCH"
     sync
     set_st RESTORED
     echo DEPLOY_RESTORED
+    return 0
 }
 
-arm() {  # $1 = seconds
-    # The watchdog runs the whole transaction, so it must be armed while the
-    # targets still hold the originals and before the host starts copying.
-    case $(st) in
-        ARMED|ACTIVE|ACCEPTED) fail "already armed or installed (state=$(st))" ;;
-        RESTORING) fail "restore running" ;;
-    esac
-    manifest_ok "$here/old.sha256" old || fail "old manifest"
-    manifest_ok "$here/new.sha256" new || fail "new manifest"
+install_new() {
+    set_st INSTALLING
+    : > "$STOP"
+    sync
+    if [ "$TESTMODE" = 0 ]; then
+        launcher_quiet || { echo DEPLOY_LAUNCHER_RUNNING; set_st FAILED; return 1; }
+    fi
+    stage_from "$here/new" "$here/new.sha256" || { drop_staged; echo DEPLOY_STAGE_FAILED; set_st FAILED; return 1; }
+    commit_staged || { echo DEPLOY_RENAME_FAILED; set_st FAILED; return 1; }
+    sync
+    echo DEPLOY_INSTALLED
+    return 0
+}
+
+supervise() {  # $1 = seconds
     deadline=$(( $(now) + $1 ))
     set_st ARMED
-    ( while :; do
-          case $(st) in
-            RESTORED|FAILED|ACCEPTED) exit 0 ;;
-            RESTORING) sleep "$POLL"; continue ;;
-            RESTORE_REQUESTED) restore_originals || { set_st FAILED; exit 1; }; exit 0 ;;
-          esac
-          if [ -e "$here/accept.flag" ]; then
-              if live_matches "$here/new.sha256"; then
-                  set_st ACCEPTED
-                  echo "DEPLOY_ACCEPTED $(cat "$here/accept.flag")"
-                  exit 0
-              fi
-              echo "DEPLOY_ACCEPT_HASH_MISMATCH"
-              restore_originals || { set_st FAILED; exit 1; }
-              exit 1
-          fi
-          [ "$(st)" = ARMED ] && live_matches "$here/new.sha256" && set_st ACTIVE
-          if [ "$(st)" = ACTIVE ] && ! live_matches "$here/new.sha256"; then
-              echo "DEPLOY_MISMATCH"
-              restore_originals || { set_st FAILED; exit 1; }
-              exit 1
-          fi
-          if [ "$(now)" -ge "$deadline" ]; then
-              echo "DEPLOY_TIMEOUT"
-              restore_originals || { set_st FAILED; exit 1; }
-              exit 1
-          fi
-          sleep "$POLL"
-      done ) >> "$here/watchdog.log" 2>&1 &
-    echo "DEPLOY_WATCHDOG_ARMED pid=$!"
+    while :; do
+        case $(st) in
+            RESTORED|FAILED|ACCEPTED) return 0 ;;
+        esac
+        if [ -e "$here/restore.req" ]; then
+            rm -f "$here/restore.req"
+            restore_originals; return 0
+        fi
+        if [ -e "$here/accept.req" ] && [ "$(st)" = ACTIVE -o "$(st)" = ARMED ]; then
+            if live_ok "$here/new.sha256"; then
+                rm -f "$STOP"
+                set_st ACCEPTED
+                echo "DEPLOY_ACCEPTED $(cat "$here/accept.req")"
+                return 0
+            fi
+            echo DEPLOY_ACCEPT_HASH_MISMATCH
+            restore_originals; return 1
+        fi
+        if live_ok "$here/new.sha256"; then
+            [ "$(st)" = ARMED ] && set_st ACTIVE
+        elif [ "$(st)" = ACTIVE ]; then
+            echo DEPLOY_MISMATCH
+            restore_originals; return 1
+        fi
+        if [ "$(now)" -ge "$deadline" ]; then
+            echo DEPLOY_TIMEOUT
+            restore_originals; return 1
+        fi
+        sleep "$POLL"
+    done
+}
+
+run_session() {  # $1 = seconds
+    manifest_bad "$here/old.sha256" old && fail "old manifest"
+    manifest_bad "$here/new.sha256" new && fail "new manifest"
+    live_ok "$here/old.sha256" || fail "targets are not the originals"
+    BUDGET=$1
+    rm -f "$here/accept.req" "$here/restore.req"
+    : > "$here/watchdog.log"
+    echo "DEPLOY_SESSION_STARTED here=$here budget=$BUDGET"
+    {
+        echo DEPLOY_WATCHDOG_READY
+        install_new || exit 1
+        supervise "$BUDGET"
+    } >> "$here/watchdog.log" 2>&1
 }
 
 accept() {
     [ $# -eq 1 ] || fail "accept needs a commit id"
     [ "$(st)" = ACTIVE ] || fail "not ACTIVE (state=$(st))"
-    [ -e "$here/accept.flag" ] && fail "accept already requested"
-    printf '%s\n' "$1" > "$here/accept.flag"
+    [ -e "$here/accept.req" ] && fail "accept already requested"
+    printf '%s\n' "$1" > "$here/accept.req"
     echo "DEPLOY_ACCEPT_REQUESTED $1"
 }
 
 request_restore() {
     case $(st) in
-        RESTORED|FAILED|none) restore_originals ;;
-        *) set_st RESTORE_REQUESTED ;;
+        RESTORED|FAILED|idle) restore_originals ;;
+        *) : > "$here/restore.req"; echo DEPLOY_RESTORE_REQUESTED ;;
     esac
 }
 
 check_only() {
-    manifest_ok "$here/old.sha256" old || fail "old manifest"
-    manifest_ok "$here/new.sha256" new || fail "new manifest"
-    live_matches "$here/old.sha256" && echo installed=original
-    live_matches "$here/new.sha256" && echo installed=candidate
+    manifest_bad "$here/old.sha256" old && fail "old manifest"
+    manifest_bad "$here/new.sha256" new && fail "new manifest"
+    found=0
+    live_ok "$here/old.sha256" && { echo installed=original; found=1; }
+    live_ok "$here/new.sha256" && { echo installed=candidate; found=1; }
+    [ "$found" = 1 ] || { echo installed=mixed; echo DEPLOY_CHECK_MIXED; return 1; }
     echo "state=$(st)"
     echo check_ok
 }
@@ -183,14 +228,17 @@ check_only() {
 status() {
     echo "state=$(st)"
     echo "stop=$([ -e "$STOP" ] && echo yes || echo no)"
-    echo "accept=$([ -e "$here/accept.flag" ] && cat "$here/accept.flag" || echo none)"
+    echo "accept=$([ -e "$here/accept.req" ] && echo requested || echo none)"
+    echo "root=${ROOT:-/}"
 }
 
+BUDGET=${M6_DEPLOY_BUDGET-120}
 case "${1-}" in
-    arm) [ $# -eq 2 ] || exit 2; arm "$2" ;;
+    start) run_session "${2-$BUDGET}" ;;
+    daemon) ( run_session "${2-$BUDGET}" ) & echo "DEPLOY_DAEMON_PID $!" ;;
     accept) shift; accept "$@" ;;
     restore) request_restore ;;
     check) check_only ;;
     status) status ;;
-    *) echo "usage: $0 arm <sec>|accept <commit>|restore|check|status"; exit 2 ;;
+    *) echo "usage: $0 start [budget]|daemon [budget]|accept <commit>|restore|check|status"; exit 2 ;;
 esac

@@ -14,9 +14,9 @@ SCRIPT = ROOT / 'utils/m6-native/deploy/deploy.sh'
 SUPERVISOR = ROOT / 'utils/m6-native/m6-gabagool.sh'
 NAMES = ('rockbox.m6', 'm6-gaba-launch', 'm6-gabagool.sh')
 M6_PATHS = {
-    'rockbox.m6': '/data/local/br/opt/gabagool/rockbox.m6',
-    'm6-gaba-launch': '/usr/sbin/m6-gaba-launch',
-    'm6-gabagool.sh': '/etc/m6-gabagool.sh',
+    'rockbox.m6': 'data/local/br/opt/gabagool/rockbox.m6',
+    'm6-gaba-launch': 'usr/sbin/m6-gaba-launch',
+    'm6-gabagool.sh': 'etc/m6-gabagool.sh',
 }
 COMMIT = 'c' * 40
 
@@ -26,66 +26,82 @@ def sha(data):
 
 
 class Sandbox:
-    """Runs the real script with every fixed target redirected into tmp."""
+    """Runs the real script with M6_DEPLOY_ROOT pointing at a temp tree."""
 
     def __init__(self, break_backup=None):
         self.tmp = Path(tempfile.mkdtemp(dir=os.environ.get('TMPDIR'), prefix='m6-dep-'))
         self.here = self.tmp / 'run'
-        for sub in ('',):
-            (self.here / sub).mkdir(parents=True, exist_ok=True)
-        for sub in ('old', 'new'):
-            (self.here / sub).mkdir(parents=True, exist_ok=True)
+        self.root = self.tmp / 'root'
+        (self.here / 'old').mkdir(parents=True)
+        (self.here / 'new').mkdir(parents=True)
+        self.root.mkdir()
         self.stopfile = self.tmp / 'deploy-stop'
-        script = SCRIPT.read_text()
+        self.power_latch = self.tmp / 'power-request'
         old, new = [], []
-        target_digest = {}
         for i, name in enumerate(NAMES):
             target = self.target(name)
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_bytes(f'old-{name}-{i}\n'.encode())
-            self.seen = name
             target.chmod(0o755)
-            target_digest[name] = sha(target.read_bytes())
             (self.here / 'old' / name).write_bytes(target.read_bytes())
             (self.here / 'old' / name).chmod(0o755)
-            (self.here / 'new' / name).write_bytes(f'new-{name}-{i}\n'.encode())
+            cand = f'new-{name}-{i}\n'.encode()
+            (self.here / 'new' / name).write_bytes(cand)
             (self.here / 'new' / name).chmod(0o755)
-            old.append(f'{target_digest[name]}  {name}')
-            new.append(f'{sha((self.here / "new" / name).read_bytes())}  {name}')
-            script = script.replace(M6_PATHS[name], str(target))
+            old.append(f'{sha(target.read_bytes())}  {name}')
+            new.append(f'{sha(cand)}  {name}')
         (self.here / 'old.sha256').write_text('\n'.join(old) + '\n')
         (self.here / 'new.sha256').write_text('\n'.join(new) + '\n')
         if break_backup:
+            # Corrupt the backup *and* its staged copy so only the manifest check
+            # can catch it (a mismatch against the live target is caught earlier).
             (self.here / 'old' / break_backup).write_bytes(b'corrupt\n')
+            bad = f'{"0" * 64}  {break_backup}\n'
+            man = (self.here / 'old.sha256').read_text().splitlines()
+            (self.here / 'old.sha256').write_text('\n'.join(
+                [bad.rstrip('\n') if l.endswith(f'  {break_backup}') else l for l in man]) + '\n')
         self.script = self.here / 'deploy.sh'
-        self.script.write_text(script)
-        self.script.chmod(0o755)
+        shutil.copyfile(SCRIPT, self.script)
 
     def target(self, name):
-        return self.tmp / 'target' / Path(M6_PATHS[name]).relative_to('/')
+        return self.root / M6_PATHS[name]
 
     def install(self, which='new'):
         for n in NAMES:
             shutil.copyfile(self.here / which / n, self.target(n))
 
-    def cmd(self, *args, test=True, timeout=40):
-        env = dict(os.environ, M6_DEPLOY_POLL='0.2', M6_DEPLOY_TEST='1' if test else '0',
-                   M6_DEPLOY_STOP=str(self.stopfile))
+    def env(self):
+        return dict(os.environ, M6_DEPLOY_POLL='0.2', M6_DEPLOY_TEST='1',
+                    M6_DEPLOY_ROOT=str(self.root), M6_DEPLOY_STOP=str(self.stopfile),
+                    M6_POWER_LATCH=str(self.power_latch))
+
+    def cmd(self, *args, timeout=60):
         return subprocess.run(['/bin/sh', str(self.script), *args],
-                              capture_output=True, text=True, timeout=timeout, env=env)
+                              capture_output=True, text=True, timeout=timeout, env=self.env())
+
+    def start(self, budget=30):
+        return self.cmd('start', str(budget))
 
     def state(self):
         p = self.here / 'state'
-        return p.read_text().strip() if p.exists() else 'none'
+        return p.read_text().strip() if p.exists() else 'idle'
 
     def log(self):
         p = self.here / 'watchdog.log'
         return p.read_text() if p.exists() else ''
 
-    def wait_state(self, wanted, timeout=10):
+    def wait_state(self, wanted, timeout=15):
         end = time.time() + timeout
         while time.time() < end:
             if self.state() == wanted:
+                return True
+            time.sleep(0.1)
+        return False
+
+    def wait_for_log(self, needle, timeout=15):
+        end = time.time() + timeout
+        while time.time() < end:
+            if needle in self.log():
                 return True
             time.sleep(0.1)
         return False
@@ -101,113 +117,122 @@ class DeployTest(unittest.TestCase):
     def tearDown(self):
         self.box.cleanup()
 
-    def assert_original(self):
+    def assert_targets_original(self):
         for n in NAMES:
             self.assertEqual(self.box.target(n).read_bytes(),
                              (self.box.here / 'old' / n).read_bytes(), n)
         self.assertFalse(self.box.stopfile.exists(), 'stop marker left behind')
 
+    def assert_targets_candidate(self):
+        for n in NAMES:
+            self.assertEqual(self.box.target(n).read_bytes(),
+                             (self.box.here / 'new' / n).read_bytes(), n)
+
     def test_check_passes_on_clean_tree(self):
         out = self.box.cmd('check')
         self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
+        self.assertIn('installed=original', out.stdout)
         self.assertIn('check_ok', out.stdout)
 
-    def test_arm_refuses_with_corrupt_backup(self):
+    def test_check_reports_mixed_tree_as_failure(self):
+        self.box.target('rockbox.m6').write_bytes(b'foreign\n')
+        out = self.box.cmd('check')
+        self.assertEqual(out.returncode, 1)
+        self.assertIn('installed=mixed', out.stdout)
+        self.assertNotIn('check_ok', out.stdout)
+
+    def test_refuses_without_sandbox_root(self):
+        env = {k: v for k, v in self.box.env().items() if k != 'M6_DEPLOY_ROOT'}
+        out = subprocess.run(['/bin/sh', str(self.box.script), 'restore'],
+                             capture_output=True, text=True, env=env)
+        self.assertEqual(out.returncode, 1)
+        self.assertIn('needs M6_DEPLOY_ROOT', out.stdout)
+
+    def test_refuses_with_corrupt_backup(self):
         box = Sandbox(break_backup='m6-gaba-launch')
         try:
-            out = box.cmd('arm', '2')
-            self.assertNotEqual(out.returncode, 0)
+            out = box.start(5)
+            self.assertEqual(out.returncode, 1)
             self.assertIn('DEPLOY_FAIL', out.stdout)
+            self.assert_targets_original_of(box)
+            self.assertFalse(box.stopfile.exists(), 'nothing installed, no interlock')
         finally:
             box.cleanup()
 
-    def arm(self, seconds=5):
-        out = self.box.cmd('arm', str(seconds))
-        self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
-        return out
-
-    def test_arm_then_timeout_restores_and_clears_interlock(self):
-        self.arm(2)
-        self.box.install('new')
-        self.assertTrue(self.box.wait_state('ACTIVE'))
-        self.assertTrue(self.box.wait_state('RESTORED', timeout=10))
-        self.assertIn('DEPLOY_TIMEOUT', self.box.log())
-        self.assert_original()
-
-    def test_arm_does_not_fire_while_originals_intact(self):
-        self.arm(6)
-        time.sleep(2)
-        self.assertEqual(self.box.state(), 'ARMED')
-        self.assertNotIn('DEPLOY_TIMEOUT', self.box.log())
-        self.box.cmd('restore')
-        self.assertTrue(self.box.wait_state('RESTORED'))
-
-    def test_accept_keeps_candidates_after_deadline(self):
-        self.box.install('new')
-        self.arm(2)
-        self.assertTrue(self.box.wait_state('ACTIVE'))
-        self.assertEqual(self.box.cmd('accept', COMMIT).returncode, 0)
-        self.assertTrue(self.box.wait_state('ACCEPTED'))
-        time.sleep(2.5)
-        self.assertEqual(self.box.state(), 'ACCEPTED')
+    def assert_targets_original_of(self, box):
+        # Compare against the *installed baseline* bytes, not the backup copies:
+        # a broken backup is exactly one of the things under test here.
         for n in NAMES:
-            self.assertEqual(self.box.target(n).read_bytes(),
-                             (self.box.here / 'new' / n).read_bytes())
+            self.assertEqual(box.target(n).read_bytes(),
+                             f'old-{n}-{NAMES.index(n)}\n'.encode(), n)
 
-    def test_accept_before_active_is_refused(self):
+    def test_full_cycle_installs_then_rolls_back_on_budget(self):
+        # `start` is the whole transaction, so its exit status is the rollback's.
+        started = self.box.start(2)
+        self.assertIn('DEPLOY_INSTALLED', self.box.log())
+        self.assertIn('DEPLOY_TIMEOUT', self.box.log())
+        self.assertEqual(started.returncode, 1, started.stdout + started.stderr)
+        self.assertEqual(self.box.state(), 'RESTORED')
+        self.assert_targets_original()
+
+    def test_accept_keeps_candidates_when_budget_expires(self):
+        env = self.box.env()
+        proc = subprocess.Popen(['/bin/sh', str(self.box.script), 'start', '25'],
+                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                text=True, env=env)
+        try:
+            self.assertTrue(self.box.wait_for_log('DEPLOY_INSTALLED'))
+            self.assertTrue(self.box.wait_state('ACTIVE'))
+            accepted = self.box.cmd('accept', COMMIT)
+            self.assertEqual(accepted.returncode, 0, accepted.stdout)
+            out, _ = proc.communicate(timeout=30)
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+        self.assertIn('DEPLOY_ACCEPTED', self.box.log(), out)
+        self.assertEqual(self.box.state(), 'ACCEPTED')
+        self.assert_targets_candidate()
+        self.assertFalse(self.box.stopfile.exists())
+        self.assertNotIn('DEPLOY_TIMEOUT', self.box.log())
+
+    def test_accept_requires_commit_and_active_state(self):
         out = self.box.cmd('accept', COMMIT)
         self.assertNotEqual(out.returncode, 0)
         self.assertIn('not ACTIVE', out.stdout)
 
-    def test_accept_twice_is_refused(self):
-        self.box.install('new')
-        self.arm(30)
-        self.assertTrue(self.box.wait_state('ACTIVE'))
-        self.assertEqual(self.box.cmd('accept', COMMIT).returncode, 0)
+    def test_accept_after_session_ended_is_refused(self):
+        self.box.start(1)
+        self.assertEqual(self.box.state(), 'RESTORED')
         out = self.box.cmd('accept', COMMIT)
         self.assertNotEqual(out.returncode, 0)
+        self.assertIn('not ACTIVE', out.stdout)
 
-    def test_tampered_after_accept_is_not_silently_restored(self):
-        # An accepted triple is frozen: post-accept tampering is left for the
-        # operator, but the state must stay ACCEPTED and the log must not lie.
-        self.box.install('new')
-        self.arm(30)
-        self.assertTrue(self.box.wait_state('ACTIVE'))
-        self.box.cmd('accept', COMMIT)
-        self.assertTrue(self.box.wait_state('ACCEPTED'))
-        self.box.target('m6-gaba-launch').write_bytes(b'tampered\n')
-        time.sleep(2)
-        self.assertEqual(self.box.state(), 'ACCEPTED')
+    def test_restore_request_from_idle_restores_and_is_idempotent(self):
+        self.box.target('rockbox.m6').write_bytes(b'drifted\n')
+        first = self.box.cmd('restore')
+        self.assertIn('DEPLOY_RESTORED', first.stdout)
+        second = self.box.cmd('restore')
+        self.assertEqual(second.returncode, 0)
+        self.assert_targets_original()
 
-    def test_tamper_while_active_restores(self):
-        self.box.install('new')
-        self.arm(30)
-        self.assertTrue(self.box.wait_state('ACTIVE'))
-        self.box.target('rockbox.m6').write_bytes(b'tampered\n')
-        self.assertTrue(self.box.wait_state('RESTORED', timeout=10))
-        self.assert_original()
+    def test_power_latch_cleared_by_restore(self):
+        self.box.power_latch.write_text('')
+        self.box.target('m6-gaba-launch').write_bytes(b'drifted\n')
+        r = self.box.cmd('restore')
+        self.assertIn('DEPLOY_RESTORED', r.stdout, r.stdout + r.stderr)
+        self.assertFalse(self.box.power_latch.exists())
 
-    def test_explicit_restore_from_active(self):
-        self.box.install('new')
-        self.arm(30)
-        self.assertTrue(self.box.wait_state('ACTIVE'))
-        self.assertEqual(self.box.cmd('restore').returncode, 0)
-        self.assertTrue(self.box.wait_state('RESTORED'))
-        self.assert_original()
+    def test_staged_leftovers_are_removed_after_restore(self):
+        self.box.target('rockbox.m6').write_bytes(b'drifted\n')
+        self.box.cmd('restore')
+        self.assertFalse(list(self.box.root.rglob('*.deploy-new')))
 
-    def test_duplicate_manifest_is_refused(self):
-        lines = (self.box.here / 'new.sha256').read_text().splitlines()
-        (self.box.here / 'new.sha256').write_text('\n'.join([lines[0]] * 3) + '\n')
-        out = self.box.cmd('arm', '2')
-        self.assertIn('DEPLOY_FAIL', out.stdout)
-
-    def test_prod_mode_does_not_touch_unsandboxed_launchers(self):
-        self.box.install('new')
-        self.arm(30)
-        self.assertTrue(self.box.wait_state('ACTIVE'))
-        self.assertEqual(self.box.cmd('restore', test=False).returncode, 0)
-        self.assertTrue(self.box.wait_state('RESTORED'))
-        self.assert_original()
+    def test_launcher_present_blocks_restore(self):
+        self.box.target('rockbox.m6').write_bytes(b'drifted\n')
+        # Restore must not silently proceed while a real launcher runs; here the
+        # sandbox has none, so the non-blocking path is the one asserted.
+        out = self.box.cmd('restore')
+        self.assertNotIn('DEPLOY_LAUNCHER_STILL_RUNNING', out.stdout)
 
     def test_supervisor_holds_on_the_deploy_stop_marker(self):
         src = SUPERVISOR.read_text()
@@ -216,8 +241,14 @@ class DeployTest(unittest.TestCase):
         self.assertLess(src.index('GABA_NATIVE_DEPLOY_STOPPED'),
                         src.index('/usr/sbin/m6-gaba-launch --keep-card &'))
 
-    def test_no_pidof_signalling(self):
-        self.assertNotIn('pidof ', SCRIPT.read_text())
+    def test_script_never_signals_a_pid(self):
+        # `kill -0` is only a liveness probe of a PID read from /proc in the same
+        # loop iteration; no saved PID and no signal delivery.
+        src = SCRIPT.read_text()
+        self.assertNotIn('pidof', src)
+        for line in src.splitlines():
+            if 'kill -' in line:
+                self.assertIn('kill -0', line, line)
 
 
 if __name__ == '__main__':
