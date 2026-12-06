@@ -7,6 +7,7 @@
 - `BLOCKED` Gate under Linux logged `held: no matching committed triple` to uptime 183 s. `/data/m6-deploy/prod` absent; no player launched, so neither the new first-frame marker nor playback was tested on this run. No fake terminal state was written.
 - `VERIFIED` Exact target BusyBox `grep -E '^[0-9a-f]{64}  rockbox.m6$'` matched a 64-digit probe (rc 0). This does **not** prove the gate's missing manifest or playback works.
 - `VERIFIED` Full host suite after the checkpoint: **74/74 pass** in 46.254 s (`python3 -m unittest discover -s utils/m6-native/tests -p 'test_*.py'`); `sh -n` for boot guard and `git diff --check` also pass. A prior invocation was interrupted by its 180 s command timeout and is not evidence of failure. The pre-existing dirty `apps/sloppy/sloppy.c` was left untouched.
+- `VERIFIED` (host sandbox, not physical device) chatgpt-use found that `supervise()` could accept an injected request in production despite CLI `accept` refusal. A sandbox test first failed with `DEPLOY_ACCEPTED`; after gating the watcher on `TOPMODE != prod`, the same test passed and the full suite passed **75/75** in 51.165 s; `sh -n` and `git diff --check` passed. Production deploy and player startup remain **BLOCKED**.
 
 
 Historical entries below describe the state **at the time of that test**; their "currently installed" labels are not the live state. See [PROGRESS.md](PROGRESS.md) for current hashes and GO/NO-GO.

@@ -299,6 +299,27 @@ class DeployTest(unittest.TestCase):
         self.assertFalse(self.box.stopfile.exists())
         self.assertNotIn('DEPLOY_TIMEOUT', out)
 
+    def test_watcher_cannot_accept_in_production_from_injected_request(self):
+        # Simulate prod only after test-mode paths and locks are sandboxed.
+        body = self.box.script.read_text()
+        needle = '            supervise "$deadline"\n'
+        self.assertEqual(body.count(needle), 1)
+        self.box.script.write_text(body.replace(needle, '            TOPMODE=prod\n' + needle))
+        proc = subprocess.Popen(['/bin/sh', str(self.box.script), 'start', '3'],
+                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                text=True, env=self.box.env())
+        try:
+            self.assertTrue(self.box.wait_state('ACTIVE'))
+            (self.box.here / 'accept.req').write_text(COMMIT + '\n')
+            out, _ = proc.communicate(timeout=12)
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+        self.assertNotIn('DEPLOY_ACCEPTED', out)
+        self.assertIn('DEPLOY_TIMEOUT', out)
+        self.assertEqual(self.box.state(), 'RESTORED')
+        self.assert_targets_original()
+
     def test_accept_requires_commit_and_active_state(self):
         out = self.box.cmd('accept', COMMIT)
         self.assertNotEqual(out.returncode, 0)

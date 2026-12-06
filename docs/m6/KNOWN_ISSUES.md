@@ -7,6 +7,7 @@ Statuses are `VERIFIED`, `FAILED`, `BLOCKED`, `NOT_TESTED`, `UNSUPPORTED`. Absen
 - `VERIFIED` One-shot selector handoff works with root-owned **0600** `boot-once`; 0644 caused an early Android fallback at the second `private_file()` check. Read-only p28 dump confirms selector `/init`, so no p28 changes are required. See the latest [progress](PROGRESS.md).
 - `BLOCKED` Current native boot gate has **no `/data/m6-deploy/prod` session/manifest**. Linux starts but gate correctly refuses to launch a player; the one-shot watchdog returns to Android after ~180 s. Do not fabricate a terminal session or enable a 0600 persistent-default marker. A safe bootstrapping/acceptance and rollback protocol plus direct player proof are required.
 - `NOT_TESTED` Installed boot-accepted marker fix `d7ddd9d` on a launched player: the latest one-shot only exercised the selector and fail-closed gate. Physical audio/screen and long-term run remain open.
+- `VERIFIED` (host sandbox only) Review found that prod CLI rejection did not stop a manually injected `accept.req` in the watcher. Test demonstrated the bypass before a one-condition fix and passed after; **75/75** full host tests. The fix is not device-installed and production use is still NO-GO.
 
 Entries below describe earlier revisions; check [PROGRESS.md](PROGRESS.md) for live state.
 

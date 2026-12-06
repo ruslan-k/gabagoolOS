@@ -345,7 +345,8 @@ supervise() {  # $1 = absolute deadline in monotonic seconds
             rm -f "$here/accept.req"
             echo DEPLOY_ACCEPT_REFUSED_ROLLBACK_ONLY
         fi
-        if [ "$ROLLBACK_ONLY" = 0 ] && [ -e "$here/accept.req" ] && [ "$(now)" -lt "$deadline" ] &&
+        # The request file is untrusted; CLI refusal alone cannot block prod accept.
+        if [ "$TOPMODE" != prod ] && [ "$ROLLBACK_ONLY" = 0 ] && [ -e "$here/accept.req" ] && [ "$(now)" -lt "$deadline" ] &&
            { [ "$(st)" = ACTIVE ] || [ "$(st)" = ARMED ]; }; then
             if live_ok "$here/new.sha256"; then
                 # The gate needs the new committed digest on the persistent
