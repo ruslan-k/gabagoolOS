@@ -27,22 +27,19 @@
 #define M6_BRIGHTNESS_FD 70
 #define M6_POWER_FD 71
 static volatile sig_atomic_t child_pid;
-static volatile sig_atomic_t stopping;
 static void fail(const char *s) { perror(s);_exit(1); }
-static void forward(int sig) { stopping=1; if(child_pid>0)kill(child_pid,sig); }
+/* Namespace PID 1 can ignore TERM; stop it before waitpid can block. */
+static void stop_child(int sig) { (void)sig; if(child_pid>0)kill(child_pid,SIGKILL); }
 static int wait_child(pid_t p) {
-    child_pid=p;stopping=0;
-    struct sigaction sa={.sa_handler=forward};
+    child_pid=p;
+    struct sigaction sa={.sa_handler=stop_child};
     sigemptyset(&sa.sa_mask);
     if(sigaction(SIGTERM,&sa,NULL)||sigaction(SIGINT,&sa,NULL)||
        sigaction(SIGHUP,&sa,NULL))fail("signal handler");
     fprintf(stderr,"M6_SANDBOX_CHILD=%ld\n",(long)p);
     int status;
-    for(;;) {
-        if(stopping){sleep(1);if(kill(p,SIGKILL)<0 && errno!=ESRCH)fail("stop child");}
-        if(waitpid(p,&status,0)==p)break;
-        if(errno!=EINTR)fail("waitpid");
-    }
+    while(waitpid(p,&status,0)<0)if(errno!=EINTR)fail("waitpid");
+    child_pid=0;
     return WIFEXITED(status)?WEXITSTATUS(status):128+WTERMSIG(status);
 }
 static void directory(const char *s) {if(mkdir(s,0755)<0 && errno!=EEXIST)fail(s);}
