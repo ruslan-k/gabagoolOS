@@ -73,3 +73,17 @@ Open, proven by experiment:
   the panel was never actually off, only the UI was paused.
 - RSS while music plays on the home screen: ~20.8 MB (HWM 23.4 MB) — up from 10.4 MB dark idle; with the same
   build the CPU is ~35 % of a core at 137 MHz with the home screen alive and music playing.
+
+## Incident 2026-12-06 (device left in Android)
+
+- `adb push` of the new player hit `No space left on device` on `/data` (1.2 GB of 2.0 GB used).
+  Freed ~180 MB by deleting stale `rockbox.m6.*` diagnostic copies in `opt/gabagool` (md5-recorded, not the player,
+  not user data). `/data` now 1.1 GB used, 956 MB free.
+- **Mistake:** `inittab` was rewritten for Android mode without first checking that
+  `/etc/m6-*.sh` and `/usr/sbin/m6-*` exist there. They do not — Android mode has no GabagoolOS services,
+  so the table was wrong and useless. Restored from `/data/local/br/etc/inittab.bak`, md5 `21c8e568…` (matches the
+  original).
+- After reboot the device came up in **Android 1.0.4** (no `libc.so`, no GabagoolOS rootfs). Recovering needs a
+  physical power cycle; the P28 selector defaults to GabagoolOS.
+- Player in `opt/gabagool`: `rockbox.m6` = `e421d61f…` (tap probe build), previous working `fbc43810…` kept as
+  `rockbox.m6.pre-tapfix`.
