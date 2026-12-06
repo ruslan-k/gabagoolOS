@@ -204,9 +204,10 @@ class BootGuardTest(unittest.TestCase):
             (d / 'run/m6-boot-accepted').write_text(old_run)
         (d / 'etc/m6-gabagool-default').write_text('x')
         src = (SRC / 'm6-boot-guard.sh').read_text()
-        src = src.replace('sleep 210', ':').replace('/etc/', f'{d}/etc/')
+        src = src.replace('sleep 210', ':', 1).replace('/etc/', f'{d}/etc/')
         src = src.replace('/run/', f'{d}/run/')
-        src = src.replace('/.m6-gabagool-ready', f'{d}/ready')
+        src = src.replace('/dev/console', '/dev/null')
+        src = src.replace(' /.m6-gabagool-ready', f' {d}/ready')
         src = src.replace('/proc/sys/kernel/random/boot_id', f'{d}/boot_id')
         src = src.replace('exec /sbin/reboot -f', 'echo REBOOTED')
         r = subprocess.run(['/bin/sh', '-c', src], capture_output=True, text=True, timeout=10)
@@ -217,6 +218,7 @@ class BootGuardTest(unittest.TestCase):
         self.assertEqual(self.run_guard('current-boot\n'), (True, False))
 
     def test_old_markers_cannot_accept_a_missing_current_boot(self):
+        # Both legacy /etc and /run markers from a crash must not count.
         self.assertEqual(self.run_guard(old_etc='M6_GABAGOOL_READY_V1\n',
                                         old_run='M6_GABAGOOL_READY_V1\n'), (False, True))
         self.assertEqual(self.run_guard('previous-boot\n',
