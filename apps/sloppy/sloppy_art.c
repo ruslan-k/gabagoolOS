@@ -1749,6 +1749,7 @@ static struct find_job {
     unsigned key[FIND_BATCH];
     char root[MAX_PATH];
     pthread_t thread;
+    pthread_attr_t attr;
 } fj;
 /* No thread to be had (on the R1 memory is committed so tightly that
  * fork() fails): the UI looks itself, as before, and the thread is tried
@@ -1809,12 +1810,17 @@ static void *find_worker(void *arg)
     __atomic_store_n(&fj.state, 2, __ATOMIC_RELEASE);
     return NULL;
 }
+static void find_join(void)
+{
+    pthread_join(fj.thread, NULL);
+    pthread_attr_destroy(&fj.attr);
+}
 /* USB mode or a reload: a batch under way stops at its next lookup */
 static void find_settle(void)
 {
     if (!fj_state()) return;
     __atomic_store_n(&fj.cancel, true, __ATOMIC_RELEASE);
-    pthread_join(fj.thread, NULL);
+    find_join();
     fj.state = 0;
 }
 static int find_pick(void)
@@ -1822,7 +1828,7 @@ static int find_pick(void)
     if (fj_state() == 1) return -2;          /* still looking */
     if (fj_state() == 2)
     {
-        pthread_join(fj.thread, NULL);
+        find_join();
         fj.state = 0;
         if (fj.epoch == art_epoch && fj.generation == thumb_generation && !fj.cancel)
         {
@@ -1889,7 +1895,8 @@ static int find_pick(void)
     {
         pthread_attr_setstacksize(&attr, 64 * 1024);
         made = find_create(&fj.thread, &attr, find_worker, NULL) == 0;
-        pthread_attr_destroy(&attr);
+        fj.attr = attr;              /* destroyed by find_join, after the thread is gone */
+        if (!made) pthread_attr_destroy(&attr);
     }
     if (!made)
     {
