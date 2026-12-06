@@ -142,6 +142,15 @@ class DeployTest(unittest.TestCase):
             self.assertEqual(self.box.target(n).read_bytes(),
                              (self.box.here / 'new' / n).read_bytes(), n)
 
+    def test_production_flock_override_is_rejected_without_touching_targets(self):
+        env = {k: v for k, v in os.environ.items() if not k.startswith('M6_')}
+        env['M6_DEPLOY_FLOCK'] = 'true'
+        out = subprocess.run(['/bin/sh', str(self.box.script), 'status'],
+                             capture_output=True, text=True, env=env, timeout=5)
+        self.assertNotEqual(out.returncode, 0)
+        self.assertIn('production safety override', out.stdout)
+        self.assert_targets_original()
+
     def test_test_mode_rejects_root_as_a_target(self):
         env = self.box.env()
         env['M6_DEPLOY_ROOT'] = '/'
@@ -174,6 +183,45 @@ class DeployTest(unittest.TestCase):
             self.assertEqual(self.box.target(n).read_bytes(),
                              (self.box.here / 'old' / n).read_bytes())
         self.assertFalse(self.box.stopfile.exists())
+
+    def test_live_tree_must_be_executable_as_well_as_hash_identical(self):
+        self.box.target('m6-gaba-launch').chmod(0o644)
+        out = self.box.cmd('check')
+        self.assertNotEqual(out.returncode, 0)
+        self.assertIn('installed=mixed', out.stdout)
+        started = self.box.start(2)
+        self.assertNotEqual(started.returncode, 0)
+        self.assertIn('targets are not the originals', started.stdout)
+        self.assertFalse(self.box.stopfile.exists())
+
+    def test_terminal_recovery_clears_stale_stop_after_verified_hashes(self):
+        (self.box.here / 'state').write_text('RESTORED\n')
+        self.box.stopfile.touch()
+        out = self.box.cmd('recover')
+        self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
+        self.assertFalse(self.box.stopfile.exists())
+        self.assert_targets_original()
+
+    def test_arm_failure_returns_error_even_if_restore_succeeds(self):
+        script = self.box.script.read_text()
+        self.assertIn('set_st ARMED ||', script)
+        self.box.script.write_text(script.replace('set_st ARMED ||', 'false ||', 1))
+        out = self.box.start(2)
+        self.assertNotEqual(out.returncode, 0)
+        self.assertEqual(self.box.state(), 'RESTORED')
+        self.assertIn('DEPLOY_STATE_UNVERIFIED', out.stdout + self.box.log())
+        self.assert_targets_original()
+
+    def test_failed_stop_removal_never_reports_success(self):
+        script = self.box.script.read_text()
+        self.assertIn('clear_stop() {', script)
+        self.box.script.write_text(script.replace('clear_stop() { rm -f "$STOP" && [ ! -e "$STOP" ]; }',
+                                                'clear_stop() { return 1; }', 1))
+        out = self.box.start(2)
+        self.assertNotEqual(out.returncode, 0)
+        self.assertIn('DEPLOY_STOP_STUCK', out.stdout + self.box.log())
+        self.assertNotIn('DEPLOY_RESTORED\n', out.stdout + self.box.log())
+        self.assertTrue(self.box.stopfile.exists())
 
     def test_check_passes_on_clean_tree(self):
         out = self.box.cmd('check')
@@ -214,12 +262,12 @@ class DeployTest(unittest.TestCase):
                              f'old-{n}-{NAMES.index(n)}\n'.encode(), n)
 
     def test_full_cycle_installs_then_rolls_back_on_budget(self):
-        # `start` is the whole transaction, so its exit status is the rollback's.
+        # A healthy rollback does not turn a timed-out candidate into success.
         started = self.box.start(2)
         self.assertIn('DEPLOY_INSTALLED', self.box.session_out())
         self.assertIn('DEPLOY_TIMEOUT', self.box.session_out())
         self.assertTrue(self.box.wait_state('RESTORED'))
-        self.assertEqual(started.returncode, 0, started.stdout + started.stderr)
+        self.assertEqual(started.returncode, 1, started.stdout + started.stderr)
         self.assertEqual(self.box.state(), 'RESTORED')
         self.assert_targets_original()
 
@@ -441,7 +489,7 @@ class DeployTest(unittest.TestCase):
         self.assertIn('targets are not the originals', started.stdout)
         self.assertEqual(self.box.cmd('recover').returncode, 0)
         self.assert_targets_original()
-        self.assertEqual(self.box.start(2).returncode, 0)
+        self.assertEqual(self.box.start(2).returncode, 1)
         self.assertEqual(self.box.state(), 'RESTORED')
 
     def test_journal_records_every_swap(self):
@@ -607,16 +655,17 @@ class DeployTest(unittest.TestCase):
             dst = shadow / 'root' / M6_PATHS[n]
             dst.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(self.box.here / 'old' / n, dst)
+            dst.chmod(0o755)
         for man in ('old.sha256', 'new.sha256'):
             shutil.copyfile(self.box.here / man, shadow / man)
         shutil.copyfile(SCRIPT, shadow / 'deploy.sh')
         env = {k: v for k, v in os.environ.items() if not k.startswith('M6_DEPLOY')}
-        env['M6_DEPLOY_LOCK'] = str(self.box.tmp / 'deploy.lock')
         env.update(M6_DEPLOY_SHADOW=str(shadow), M6_DEPLOY_SHADOW_ALLOW=str(shadow),
                    M6_DEPLOY_DEBUG_STDERR='1')
         run = subprocess.run(['/bin/sh', str(shadow / 'deploy.sh'), 'start', '2', 'rollback-only'],
                              capture_output=True, text=True, env=env, timeout=60)
         self.assertIn('DEPLOY_RESTORED', run.stdout)
+        self.assertTrue((shadow / 'deploy.lock').exists(), 'shadow touched a global lock')
         sess = shadow / 'session'
         for name in ('old', 'new', 'old.sha256', 'new.sha256', 'state', 'journal'):
             self.assertTrue((sess / name).exists(), name)

@@ -69,7 +69,8 @@ if [ -n "${M6_DEPLOY_SHADOW-}" ]; then
     TOPMODE=shadow
     POWER_LATCH=$SHADOW/power-request
     STOP=$SHADOW/deploy-stop
-    [ -n "$EXEC_LOCK" ] || EXEC_LOCK=$SHADOW/player-exec.lock
+    EXEC_LOCK=$SHADOW/player-exec.lock
+    DEPLOY_LOCK=$SHADOW/deploy.lock
 elif [ "${M6_DEPLOY_TEST-0}" = 1 ]; then
     [ -n "${M6_DEPLOY_ROOT-}" ] || { echo "DEPLOY_FAIL test mode needs M6_DEPLOY_ROOT"; exit 1; }
     ROOT=$(cd "$M6_DEPLOY_ROOT" 2>/dev/null && pwd -P) || exit 1
@@ -87,6 +88,8 @@ if [ "$TOPMODE" = prod ]; then
     [ "${M6_DEPLOY_ROLLBACK_ONLY-0}" = 0 ] || { echo "DEPLOY_FAIL rollback-only drills must run in a shadow directory"; exit 1; }
     [ -z "${M6_DEPLOY_STATE_DIR-}${M6_DEPLOY_LOCK-}${M6_DEPLOY_EXEC_LOCK-}${M6_DEPLOY_STOP-}" ] ||
         { echo "DEPLOY_FAIL production path override"; exit 1; }
+    [ -z "${M6_POWER_LATCH+x}${M6_DEPLOY_MODE+x}${M6_DEPLOY_FLOCK+x}${M6_DEPLOY_CLEAR_POWER+x}${M6_DEPLOY_POLL+x}" ] ||
+        { echo "DEPLOY_FAIL production safety override"; exit 1; }
     here=/data/m6-deploy/prod
     STOP=/run/m6-deploy-stop
 fi
@@ -100,7 +103,7 @@ DEBUG_STDERR=${M6_DEPLOY_DEBUG_STDERR-0}
 #           runs, so taking it proves no player can start or exist.
 #   DEPLOY — proves "a transaction runs"; the gate takes it shared.
 # The files live in /run so a reboot clears them; the state they guard does not.
-DEPLOY_LOCK=${M6_DEPLOY_LOCK-/run/m6-deploy.lock}
+DEPLOY_LOCK=${DEPLOY_LOCK:-${M6_DEPLOY_LOCK-/run/m6-deploy.lock}}
 if [ -z "$EXEC_LOCK" ]; then
     case $TOPMODE in
         prod) EXEC_LOCK=/run/m6-player-exec.lock ;;
@@ -123,12 +126,16 @@ set_st() {
 }
 publish_committed() {  # $1 = manifest, while we own the exclusive mutation lock
     [ -s "$1" ] || return 1
-    (cat "$1" > "$here/committed.tmp") &&
-        [ "$(hash "$1")" = "$(hash "$here/committed.tmp")" ] && durable &&
-        mv -f "$here/committed.tmp" "$here/committed.sha256" && durable &&
-        [ "$(hash "$1")" = "$(hash "$here/committed.sha256")" ]
+    src_hash=$(hash "$1") || return 1
+    (cat "$1" > "$here/committed.tmp") || return 1
+    tmp_hash=$(hash "$here/committed.tmp") || return 1
+    [ "$src_hash" = "$tmp_hash" ] && durable &&
+        mv -f "$here/committed.tmp" "$here/committed.sha256" && durable || return 1
+    live_hash=$(hash "$here/committed.sha256") || return 1
+    [ "$src_hash" = "$live_hash" ]
 }
 make_stop() { : > "$STOP" && [ -e "$STOP" ] || { echo DEPLOY_STOP_FAILED; return 1; }; sync; return 0; }
+clear_stop() { rm -f "$STOP" && [ ! -e "$STOP" ]; }
 take_lock() {
     # A kernel lock is released after SIGKILL/reboot; a persistent mkdir owner
     # would strand recovery forever after a crash.
@@ -163,7 +170,13 @@ abandon() {  # $1 = reason, $2 = state
     return 1
 }
 now() { cut -d' ' -f1 /proc/uptime | cut -d. -f1; }   # monotonic seconds; the wall clock can jump
-hash() { sha256sum "$1" 2>/dev/null | sed 's/ .*//'; }
+hash() {
+    result=$(sha256sum "$1" 2>/dev/null) || return 1
+    digest=${result%% *}
+    [ "${#digest}" -eq 64 ] || return 1
+    case $digest in *[!0-9a-f]*) return 1 ;; esac
+    printf '%s\n' "$digest"
+}
 
 target_of() {
     case $1 in
@@ -187,10 +200,14 @@ manifest_bad() {  # $1 = manifest, $2 = staged dir; 0 means bad (readable as `&&
     return 1
 }   # returns 0 == bad, 1 == good
 live_ok() {  # $1 = manifest; true only when all three targets hold its digests
+    [ -s "$1" ] && [ "$(wc -l < "$1")" -eq 3 ] || return 1
     for n in $NAMES; do
         want=$(want_of "$1" "$n")
         [ -n "$want" ] || return 1
-        [ "$(hash "$(target_of "$n")")" = "$want" ] || return 1
+        target=$(target_of "$n")
+        [ -f "$target" ] && [ -x "$target" ] || return 1
+        got=$(hash "$target") || return 1
+        [ "$got" = "$want" ] || return 1
     done
     return 0
 }
@@ -208,7 +225,7 @@ stage_from() {  # $1 = source dir, $2 = manifest
         [ -x "$dst.deploy-new" ] || return 1
         [ "$(hash "$dst.deploy-new")" = "$want" ] || return 1
     done
-    durable
+    durable || return 1
     return 0
 }
 commit_staged() {
@@ -272,7 +289,7 @@ restore_originals() {
     live_ok "$here/old.sha256" || { echo DEPLOY_RESTORE_UNVERIFIED; set_st MIXED; return 1; }
     publish_committed "$here/old.sha256" || { echo DEPLOY_COMMITTED_UNVERIFIED; set_st MIXED; return 1; }
     set_st RESTORED || { echo DEPLOY_STATE_UNVERIFIED; set_st MIXED; return 1; }
-    rm -f "$STOP"
+    clear_stop || { echo DEPLOY_STOP_STUCK; return 1; }
     if [ "$CLEAR_POWER" = 1 ]; then rm -f "$POWER_LATCH"; fi
     sync
     echo DEPLOY_RESTORED
@@ -301,7 +318,7 @@ install_new() {
 
 supervise() {  # $1 = absolute deadline in monotonic seconds
     deadline=$1
-    set_st ARMED
+    set_st ARMED || { echo DEPLOY_STATE_UNVERIFIED; restore_originals; return 1; }
     while :; do
         case $(st) in
             RESTORED|ACCEPTED) return 0 ;;
@@ -323,7 +340,7 @@ supervise() {  # $1 = absolute deadline in monotonic seconds
                 # The gate needs the new committed digest on the persistent
                 # filesystem before ACCEPTED permits any new player launch.
                 if publish_committed "$here/new.sha256" && set_st ACCEPTED; then
-                    rm -f "$STOP"
+                    clear_stop || { echo DEPLOY_STOP_STUCK; return 1; }
                     sync
                     echo "DEPLOY_ACCEPTED $(cat "$here/accept.req")"
                     return 0
@@ -360,10 +377,12 @@ recover() {
     case $(st) in
         RESTORED)
             if live_ok "$here/committed.sha256"; then
+                clear_stop || { echo DEPLOY_STOP_STUCK; release_lock; return 1; }
                 echo "DEPLOY_RECOVER_NOTHING state=RESTORED"; release_lock; return 0
             fi ;;
         ACCEPTED)
             if live_ok "$here/committed.sha256"; then
+                clear_stop || { echo DEPLOY_STOP_STUCK; release_lock; return 1; }
                 echo "DEPLOY_RECOVER_NOTHING state=ACCEPTED"; release_lock; return 0
             fi
             echo "DEPLOY_ACCEPTED_DRIFTED" ;;
@@ -429,7 +448,9 @@ run_session() {  # $1 = seconds, $2 = rollback-only
         supervise "$deadline"
     } >> "$here/watchdog.log" 2>&1
     fi
+    rc=$?
     release_lock
+    return "$rc"
 }
 
 accept() {
