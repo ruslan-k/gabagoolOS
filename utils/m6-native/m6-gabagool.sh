@@ -7,15 +7,23 @@ BOOT=$(cat /proc/sys/kernel/random/boot_id)
 LOG="/.m6-gabagool-native-$BOOT-$$.log"
 READY=/.m6-gabagool-ready
 POWER_LATCH=/run/m6-power-request
+SMOKE_LATCH=/run/m6-smoke-request
 exec >>"$LOG" 2>&1
 m6_hold() { while :; do sleep 60; done; }
 # A returned power applet or a killed supervisor must never restart the player.
 if [ -e "$POWER_LATCH" ]; then echo GABA_NATIVE_POWER_LATCHED; m6_hold; fi
+# A returned smoke request must never restart the player either.
+if [ -e "$SMOKE_LATCH" ]; then echo GABA_NATIVE_SMOKE_LATCHED; m6_hold; fi
 m6_power_request()
 {
     case "$1" in
         80|81)
             echo "GABA_NATIVE_POWER_REQUEST rc=$1"
+            # A smoke-only session must never reach the power backend or umount.
+            if [ -e "$SMOKE_LATCH" ]; then
+                echo GABA_NATIVE_SMOKE_POWER_REFUSED
+                m6_hold
+            fi
             if ! (umask 077; : > "$POWER_LATCH"); then
                 echo GABA_NATIVE_POWER_LATCH_FAILED
             elif sync && umount /run/m6-sd && sync; then

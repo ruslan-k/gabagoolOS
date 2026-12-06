@@ -14,12 +14,16 @@ PLAYER = ROOT / 'firmware/target/hosted/fiio/fiio_m6/system-fiio-m6.c'
 
 
 class ShutdownTest(unittest.TestCase):
-    def run_case(self, code, umount_fail=False, backend_fail=False, latch_present=False):
+    def run_case(self, code, umount_fail=False, backend_fail=False, latch_present=False,
+                 smoke=False):
         source = SCRIPT.read_text()
         hold = re.findall(r'(?m)^m6_hold\(\).*\n', source)
         function = re.findall(r'(?ms)^m6_power_request\(\)\n\{\n.*?^\}\n', source)
         guard = re.findall(r'(?m)^if \[ -e "\$POWER_LATCH" \]; then.*\n', source)
+        smoke_guard = re.findall(r'(?m)^if \[ -e "\$SMOKE_LATCH" \]; then.*\n', source)
         self.assertEqual((len(hold), len(function), len(guard)), (1, 1, 1))
+        self.assertEqual(len(smoke_guard), 1)
+        self.assertLess(source.index(smoke_guard[0]), source.index('elif sync && umount'))
         self.assertEqual(source.count('m6_power_request "$rc"'), 2)  # early and post-frame
         with tempfile.TemporaryDirectory(dir=os.environ.get('TMPDIR')) as directory:
             tmp = Path(directory)
@@ -28,8 +32,12 @@ class ShutdownTest(unittest.TestCase):
             accepted.write_text('accepted')
             if latch_present:
                 latch.touch()
+            smoke_latch = tmp / 'smoke-request'
+            if smoke:
+                smoke_latch.touch()
             mock = tmp / 'bin'
             mock.mkdir()
+            (tmp / 'card').mkdir()
             helper = ('#!/bin/sh\necho "${0##*/} $*" >> "$M6_TEST_LOG"\n'
                       'case "${0##*/}" in\n'
                       '  sleep) exit 97;;\n'
@@ -40,12 +48,18 @@ class ShutdownTest(unittest.TestCase):
             (mock / 'stub').chmod(0o755)
             for tool in ('sync', 'umount', 'poweroff', 'reboot', 'sleep'):
                 (mock / tool).symlink_to('stub')
-            case = ''.join(hold + function + guard)
+            case = ''.join(hold + function + guard + smoke_guard)
+            case = case.replace('SMOKE_LATCH=/run/m6-smoke-request',
+                                f'SMOKE_LATCH={smoke_latch}')
+            if smoke:  # the startup guard is bypassed to reach the runtime refusal
+                case = case.replace('echo GABA_NATIVE_SMOKE_LATCHED; m6_hold; fi',
+                                    'echo GABA_NATIVE_SMOKE_STARTUP_GUARD; fi')
             for original, replacement in (('/run/m6-sd', tmp / 'card'),
                                           ('/sbin/"$action"', '"$action"')):
                 self.assertIn(original, case)
                 case = case.replace(original, str(replacement))
-            test = (f'rc={code}\nREADY="{ready}"\nPOWER_LATCH="{latch}"\n{case}'
+            test = (f'rc={code}\nREADY="{ready}"\nPOWER_LATCH="{latch}"\n'
+                    f'SMOKE_LATCH="{smoke_latch}"\n{case}'
                     'm6_power_request "$rc"\necho FELL_THROUGH\n')
             env = dict(os.environ, PATH=f'{mock}:{os.environ["PATH"]}',
                        M6_TEST_LOG=str(tmp / 'commands'),
@@ -66,6 +80,36 @@ class ShutdownTest(unittest.TestCase):
                 self.assertIn(f'GABA_NATIVE_POWER_BACKEND_RETURN action={name} rc=0', proc.stdout)
                 self.assertIn('umount ', '\n'.join(cmds))
                 self.assertTrue(ready and accepted and latch)  # watchdog markers stay valid
+
+    def test_smoke_session_refuses_power_and_restart(self):
+        for code in (80, 81):
+            with self.subTest(code=code):
+                proc, cmds, ready, accepted, latch = self.run_case(code, smoke=True)
+                self.assertEqual(proc.returncode, 97, proc.stderr)
+                self.assertIn('GABA_NATIVE_SMOKE_POWER_REFUSED', proc.stdout)
+                self.assertEqual(cmds, ['sleep 60'])  # no sync, umount or power backend
+                self.assertFalse(latch)
+                self.assertNotIn('FELL_THROUGH', proc.stdout)
+
+    def test_smoke_guard_is_mandatory(self):
+        # Latch prior to the test; without the runtime guard the run reaches sync+umount.
+        for mutation in ('runtime',):
+            with self.subTest(mutation=mutation):
+                source = SCRIPT.read_text()
+                self.assertIn('SMOKE_LATCH=/run/m6-smoke-request', source)
+                self.assertIn('GABA_NATIVE_SMOKE_POWER_REFUSED', source)
+                original = source
+                start = source.index('            # A smoke-only session')
+                end = source.index('echo GABA_NATIVE_SMOKE_POWER_REFUSED')
+                source = source.replace(
+                    source[start:source.index('            fi\n', end) + 15], '')
+                try:
+                    SCRIPT.write_text(source)
+                    proc, cmds, _, _, _ = self.run_case(80, smoke=True)
+                finally:
+                    SCRIPT.write_text(original)
+                self.assertTrue(any(c.startswith('umount ') for c in cmds),
+                                f'{mutation} mutation not observable: {cmds}')
 
     def test_non_requests_fall_through(self):
         for code in (0, 1, 127, 137, 139, 255):
