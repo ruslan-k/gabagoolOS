@@ -83,7 +83,12 @@ $CC_ -c "$work/stub/assert.c" -o "$work/stub/assert.o" && ar rc "$work/stub/liba
 export PATH="$work/bin:$PATH"
 B="$work/build"
 san="-fsanitize=address,undefined -fno-sanitize-recover=address"
-(cd "$B" && CC=gcc "$repo/tools/configure" --target=hibyr1 --type=w --with-address-sanitizer --with-ubsan >configure.log 2>&1)
+# configure insists on sdl2-config even though warble links the stub below;
+# without this it silently stops after "Using UBSan" and make has nothing to do.
+[ -x "$work/bin/sdl2-config" ] || { echo "stub sdl2-config missing"; exit 1; }
+(cd "$B" && CC=gcc "$repo/tools/configure" --target=hibyr1 --type=w --with-address-sanitizer --with-ubsan >configure.log 2>&1) || {
+    echo "configure failed:"; tail -5 "$B/configure.log"; exit 1; }
+[ -f "$B/Makefile" ] || { echo "configure produced no Makefile"; tail -8 "$B/configure.log"; exit 1; }
 sed -i -e "s|^export GCCOPTS=.*|export GCCOPTS= -Wno-pointer-sign -fno-builtin -g -O1 -fno-omit-frame-pointer $san -fPIC -I\$(ROOTDIR)/lib/skin_parser|" \
     -e "s|^export LDOPTS=.*|export LDOPTS=-lpthread -lm -ldl $san -L$work/stub -lassertshim|" \
     -e 's|^export GLOBAL_LDOPTS=.*|export GLOBAL_LDOPTS=|' \

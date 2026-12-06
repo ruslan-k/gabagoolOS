@@ -19,6 +19,17 @@ if [ -f "$BASE/stop-home" ]; then
     echo "home stopped" >> "$LOG"
 fi
 
+# bootanimation draws into the same /dev/graphics/fb0 and repaints every few
+# seconds, so the FiiO logo flickers over the player one frame at a time
+# (measured 10 flashes in 25 s on the camera; gone once this is set).
+# "stop bootanim" is the wrong tool: it blanks the panel as well.
+setprop service.bootanim.exit 1
+i=0
+while [ "$(getprop init.svc.bootanim)" = "running" ] && [ $i -lt 20 ]; do
+    sleep 0.5; i=$((i + 1))
+done
+echo "bootanim=$(getprop init.svc.bootanim)" >> "$LOG"
+
 "$LAUNCH" --keep-card >> "$LOG" 2>&1 &
 PID=$!
 echo "launcher pid=$PID" >> "$LOG"
