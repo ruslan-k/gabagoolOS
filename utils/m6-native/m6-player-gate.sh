@@ -1,42 +1,60 @@
 #!/bin/sh
-# Gate for the player: wait here, without creating init respawns, until the
-# deployer releases both locks and any unfinished session is recovered.
+# Player gate; wait in one process until deployment has ended and the durable
+# committed manifest proves that all three live files belong to one triple.
 set -eu
 PATH=/bin:/sbin:/usr/bin:/usr/sbin
 SUP=/etc/m6-gabagool.sh
 EXEC=/run/m6-player-exec.lock
 DEPLOY=/run/m6-deploy.lock
-SESSIONS=/run/m6-session
+SESSION=/data/m6-deploy/prod
 START=/run/m6-brain.start
 LOG=/data/m6-gate.log
 
-say() { printf '%s gate: %s\n' "$(cut -d' ' -f1 /proc/uptime)" "$*" >> "$LOG" 2>/dev/null || true; }
+say() { (printf '%s gate: %s\n' "$(cut -d' ' -f1 /proc/uptime)" "$*" >> "$LOG") 2>/dev/null || :; }
+park_unlocked() {
+    exec 9>&-
+    exec 8>&-
+    say "$*"
+    while :; do sleep 30; done
+}
+
+committed_ok() {
+    [ -d "$SESSION" ] && [ -s "$SESSION/state" ] &&
+        [ -s "$SESSION/committed.sha256" ] || return 1
+    state=$(cat "$SESSION/state" 2>/dev/null) || return 1
+    case $state in RESTORED|ACCEPTED) ;; *) return 1 ;; esac
+    manifest=$SESSION/committed.sha256
+    [ "$(wc -l < "$manifest")" -eq 3 ] || return 1
+    for name in rockbox.m6 m6-gaba-launch m6-gabagool.sh; do
+        case $name in
+            rockbox.m6) target=/data/local/br/opt/gabagool/rockbox.m6 ;;
+            m6-gaba-launch) target=/usr/sbin/m6-gaba-launch ;;
+            m6-gabagool.sh) target=$SUP ;;
+        esac
+        line=$(grep -E "^[0-9a-f]{64}  $name\$" "$manifest" 2>/dev/null) || return 1
+        [ -f "$target" ] && [ -x "$target" ] || return 1
+        want=${line%% *}
+        got=$(sha256sum "$target" 2>/dev/null | cut -d' ' -f1)
+        [ "$want" = "$got" ] || return 1
+    done
+}
+
 command -v flock >/dev/null 2>&1 || { say 'flock missing'; while :; do sleep 30; done; }
 while :; do
     exec 8>>"$DEPLOY"
     if flock -s -n 8; then
         exec 9>>"$EXEC"
-        # Both locks are nonblocking. Waiting for EXEC while holding a shared
-        # DEPLOY lock would deadlock a deployer holding EXEC, needing DEPLOY.
+        # Never block on EXEC while holding shared DEPLOY: a deployer may hold
+        # EXEC and need exclusive DEPLOY, which would deadlock both parties.
         if flock -x -n 9; then
-            clean=1
-            for d in "$SESSIONS"/*; do
-                [ -d "$d" ] || continue
-                s=$(cat "$d/state" 2>/dev/null || true)
-                case $s in
-                    idle|RESTORED|ACCEPTED) ;;
-                    *) clean=0; say "held: unfinished session $d (${s:-unknown})"; break ;;
-                esac
-            done
-            if [ "$clean" = 1 ]; then
-                [ -x "$SUP" ] || { say 'supervisor missing'; while :; do sleep 30; done; }
+            if committed_ok; then
                 now=$(cut -d' ' -f1 /proc/uptime); now=${now%.*}
                 (printf 'supervisor %s\n' "$now" > "$START.tmp") &&
-                    mv -f "$START.tmp" "$START" ||
-                    { say 'cannot mark supervisor start'; while :; do sleep 30; done; }
+                    mv -f "$START.tmp" "$START" || park_unlocked 'cannot mark supervisor start'
                 say 'starting supervisor'
                 exec "$SUP"
             fi
+            say 'held: no matching committed triple'
         fi
         exec 9>&-
     fi

@@ -3,6 +3,7 @@
 import fcntl
 import hashlib
 import os
+import shutil
 import subprocess
 import tempfile
 import time
@@ -17,11 +18,11 @@ class BootGate(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory(dir=os.environ.get('TMPDIR'))
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name)
-        for d in ('etc', 'run', 'data'):
-            (self.root / d).mkdir()
+        for d in ('etc', 'run', 'data', 'usr/sbin'):
+            (self.root / d).mkdir(parents=True)
         for name in ('m6-brain.sh', 'm6-player-gate.sh'):
             body = (SRC / name).read_text()
-            for d in ('etc', 'run', 'data'):
+            for d in ('etc', 'run', 'data', 'usr/sbin'):
                 body = body.replace('/' + d + '/', str(self.root / d) + '/')
             if name == 'm6-player-gate.sh':
                 body = body.replace('sleep 5', 'sleep 0.05')
@@ -34,11 +35,21 @@ class BootGate(unittest.TestCase):
         self.old = self.root / 'etc/m6-gabagool.sh.lkg'
         self.old.write_text('trusted backup; never auto-restore\n')
         self.lock = self.root / 'run/m6-deploy.lock'
-        self.session = self.root / 'run/m6-session/prod'
+        self.session = self.root / 'data/m6-deploy/prod'
         self.session.mkdir(parents=True)
         (self.session / 'state').write_text('RESTORED\n')
+        self.player = self.root / 'data/local/br/opt/gabagool/rockbox.m6'
+        self.player.parent.mkdir(parents=True)
+        self.player.write_text('player baseline\n'); self.player.chmod(0o755)
+        self.launcher = self.root / 'usr/sbin/m6-gaba-launch'
+        self.launcher.write_text('launcher baseline\n'); self.launcher.chmod(0o755)
+        targets = ((self.player, 'rockbox.m6'), (self.launcher, 'm6-gaba-launch'),
+                   (self.sup, 'm6-gabagool.sh'))
+        (self.session / 'committed.sha256').write_text(''.join(
+            f'{hashlib.sha256(p.read_bytes()).hexdigest()}  {name}\n'
+            for p, name in targets))
         self.hashes = {p: hashlib.sha256(p.read_bytes()).hexdigest()
-                       for p in (self.sup, self.old)}
+                       for p in (self.player, self.launcher, self.sup, self.old)}
 
     def start(self):
         with (self.root / 'stderr').open('ab') as err:
@@ -108,6 +119,63 @@ class BootGate(unittest.TestCase):
         self.assertIsNone(p.poll())
         self.assertFalse(self.started.exists())
         self.verify_triple_untouched()
+
+    def test_missing_persistent_state_or_manifest_blocks_launch(self):
+        self.session.rename(self.root / 'detached-session')
+        p = self.start()
+        time.sleep(0.25)
+        self.assertIsNone(p.poll())
+        self.assertFalse(self.started.exists())
+        self.assertEqual((self.root / 'run/m6-brain.failures').read_text(), '')
+        (self.root / 'detached-session').rename(self.session)
+        (self.session / 'committed.sha256').unlink()
+        time.sleep(0.25)
+        self.assertFalse(self.started.exists())
+        self.verify_triple_untouched()
+
+    def test_reboot_wipes_runtime_not_persistent_state(self):
+        (self.session / 'state').write_text('INSTALLING\n')
+        shutil.rmtree(self.root / 'run')
+        (self.root / 'run').mkdir()
+        p = self.start()
+        time.sleep(0.25)
+        self.assertIsNone(p.poll())
+        self.assertFalse(self.started.exists())
+        (self.session / 'state').write_text('RESTORED\n')
+        self.until(self.started.exists)
+        self.assertEqual(p.wait(timeout=3), 0)
+        self.verify_triple_untouched()
+
+    def test_terminal_state_needs_matching_live_hashes(self):
+        for state in ('RESTORED', 'ACCEPTED'):
+            with self.subTest(state=state):
+                (self.session / 'state').write_text(state + '\n')
+                self.player.write_text('mixed candidate\n')
+                p = self.start()
+                time.sleep(0.25)
+                self.assertIsNone(p.poll())
+                self.assertFalse(self.started.exists())
+                self.player.write_text('player baseline\n')
+                self.until(self.started.exists)
+                self.assertEqual(p.wait(timeout=3), 0)
+                self.started.unlink()
+        self.verify_triple_untouched()
+
+    def test_gate_error_releases_locks_for_operator_recovery(self):
+        (self.session / 'state').write_text('INSTALLING\n')
+        p = self.start()
+        self.until(lambda: (self.root / 'run/m6-brain.start').exists())
+        (self.root / 'run/m6-brain.start.tmp').mkdir()
+        (self.session / 'state').write_text('RESTORED\n')
+        log = self.root / 'data/m6-gate.log'
+        self.until(lambda: log.exists() and
+                   'cannot mark supervisor start' in log.read_text())
+        self.assertIsNone(p.poll())
+        self.assertFalse(self.started.exists())
+        for name in ('m6-deploy.lock', 'm6-player-exec.lock'):
+            fd = (self.root / 'run' / name).open('a')
+            self.addCleanup(fd.close)
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
 
     def test_unwritable_crash_budget_fails_closed(self):
         (self.root / 'run/m6-brain.failures.tmp').mkdir()  # cannot redirect there

@@ -4,7 +4,6 @@
 set -u
 PATH=/bin:/sbin:/usr/bin:/usr/sbin
 GATE=/etc/m6-player-gate.sh
-SUP=/etc/m6-gabagool.sh
 HOLD=/run/m6-super-hold
 FAILURES=/run/m6-brain.failures
 START=/run/m6-brain.start
@@ -19,7 +18,7 @@ hold() {
 now=$(cut -d' ' -f1 /proc/uptime); now=${now%.*}
 case $now in ''|*[!0-9]*) hold 'bad uptime' ;; esac
 [ -e "$HOLD" ] && hold "existing hold"
-[ -x "$GATE" ] && [ -x "$SUP" ] || hold 'gate or supervisor missing'
+[ -x "$GATE" ] || hold 'gate missing'
 
 # gate sets "supervisor <uptime>" immediately before exec. Waiting for a
 # deployment stays inside gate and does not create an init respawn.
