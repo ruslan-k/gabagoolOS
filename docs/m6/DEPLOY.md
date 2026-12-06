@@ -107,10 +107,23 @@ is ever signalled".
 - `$here/lock` (`M6_DEPLOY_LOCK` overrides) — exclusive transaction ownership.
   A second `start` is refused as `DEPLOY_BUSY`.
 
-Rollback-only mode (`start <budget> rollback-only` or `M6_DEPLOY_ROLLBACK_ONLY=1`)
-rejects acceptance, never clears the power latch, and on the device refuses to
-run outside `/data`. It is the only mode approved for a first on-device
-exercise. `M6_DEPLOY_DEBUG_STDERR=1` keeps the session log on stderr instead of
+## Isolation modes
+
+Three modes decide which tree a command may touch; nothing else can change it.
+
+- `prod` — neither variable set. Targets under `/`, markers in `/run`.
+- `shadow` — `M6_DEPLOY_SHADOW=<dir>` (must resolve inside `/data`; the target
+  tree, both markers, the lock and the state all live inside it). Nothing
+  outside the shadow directory is ever named, so a drill cannot reach the
+  player. `M6_DEPLOY_SHADOW_ALLOW=<same dir>` exists only so tests can exercise
+  the identical path checks in a temporary directory; any other value is
+  rejected.
+- `test` — `M6_DEPLOY_TEST=1` plus `M6_DEPLOY_ROOT`; used by the sandbox suite.
+
+Rollback-only mode (`start <budget> rollback-only` or
+`M6_DEPLOY_ROLLBACK_ONLY=1`) rejects acceptance, never clears the power latch,
+and refuses to run in `prod` at all — a drill must be a shadow drill.
+`M6_DEPLOY_DEBUG_STDERR=1` keeps the session log on stderr instead of
 `watchdog.log` and exists for tests only.
 
 ## Post-deploy verification (device)

@@ -23,20 +23,48 @@ POWER_LATCH=${M6_POWER_LATCH-/run/m6-power-request}
 STOP=${M6_DEPLOY_STOP-/run/m6-deploy-stop}
 MODE=${M6_DEPLOY_MODE-0755}
 
-# Test mode must name a sandbox root; without it mutating commands refuse to
-# run, so a stray test can never touch the real player.
-if [ "${M6_DEPLOY_TEST-0}" = 1 ]; then
+# Every mutating command must be able to say exactly which tree it may touch.
+#   test  : M6_DEPLOY_TEST=1 + M6_DEPLOY_ROOT, targets under that root
+#   shadow: M6_DEPLOY_SHADOW=<dir>, ALL paths (targets, markers, lock) inside it
+#   prod  : neither, targets under /
+# A shadow drill can never reach production because nothing outside the shadow
+# directory is ever named.
+
+TOPMODE=prod
+TESTMODE=0
+SHADOW=
+if [ -n "${M6_DEPLOY_SHADOW-}" ]; then
+    SHADOW=$(cd "$M6_DEPLOY_SHADOW" 2>/dev/null && pwd -P) ||
+        { echo "DEPLOY_FAIL shadow dir missing"; exit 1; }
+    [ "$SHADOW" = "$(cd "$M6_DEPLOY_SHADOW" && pwd -P)" ] || { echo "DEPLOY_FAIL shadow resolves oddly"; exit 1; }
+    # Tests exercise the same checks against a temporary directory.
+    case ${M6_DEPLOY_SHADOW_ALLOW-} in
+        "") case $SHADOW in
+                /data/*) ;;
+                *) echo "DEPLOY_FAIL shadow must live under /data"; exit 1 ;;
+            esac ;;
+        "$SHADOW") ;;
+        *) echo "DEPLOY_FAIL shadow allow-list mismatch"; exit 1 ;;
+    esac
+    [ -d "$SHADOW/new" ] && [ -d "$SHADOW/old" ] || { echo "DEPLOY_FAIL shadow needs old/ and new/"; exit 1; }
+    ROOT=$SHADOW/root
+    mkdir -p "$ROOT" || exit 1
+    here=$SHADOW
+    TOPMODE=shadow
+    POWER_LATCH=$SHADOW/power-request
+    STOP=$SHADOW/deploy-stop
+elif [ "${M6_DEPLOY_TEST-0}" = 1 ]; then
     [ -n "${M6_DEPLOY_ROOT-}" ] || { echo "DEPLOY_FAIL test mode needs M6_DEPLOY_ROOT"; exit 1; }
     ROOT=$M6_DEPLOY_ROOT
     TESTMODE=1
     here=${M6_DEPLOY_STATE_DIR:-$here}
+    TOPMODE=test
 else
     ROOT=
-    TESTMODE=0
 fi
 
 NAMES="rockbox.m6 m6-gaba-launch m6-gabagool.sh"
-LOCK=${M6_DEPLOY_LOCK-$here/lock}
+LOCK=$here/lock
 CLEAR_POWER=${M6_DEPLOY_CLEAR_POWER-0}
 ROLLBACK_ONLY=${M6_DEPLOY_ROLLBACK_ONLY-0}
 DEBUG_STDERR=${M6_DEPLOY_DEBUG_STDERR-0}
@@ -108,6 +136,8 @@ drop_staged() {
 
 # The supervisor stops its own child; we only observe that the launcher is gone.
 launcher_quiet() {
+    # A shadow drill has no live player; only the real tree can be busy.
+    [ "$TOPMODE" = prod ] || return 0
     for d in /proc/[0-9]*; do
         [ "$(tr '\0' ' ' < "$d/cmdline" 2>/dev/null)" = "/usr/sbin/m6-gaba-launch --keep-card " ] ||
             continue
@@ -124,9 +154,7 @@ launcher_quiet() {
 restore_originals() {
     set_st RESTORING || return 1
     make_stop || return 1
-    if [ "$TESTMODE" = 0 ]; then
-        launcher_quiet || { echo DEPLOY_LAUNCHER_RUNNING; set_st FAILED; return 1; }
-    fi
+    launcher_quiet || { echo DEPLOY_LAUNCHER_RUNNING; set_st FAILED; return 1; }
     manifest_bad "$here/old.sha256" old && { echo DEPLOY_BACKUP_BAD; set_st FAILED; return 1; }
     if ! live_ok "$here/old.sha256"; then
         stage_from "$here/old" "$here/old.sha256" || { drop_staged; echo DEPLOY_STAGE_FAILED; set_st FAILED; return 1; }
@@ -146,9 +174,7 @@ restore_originals() {
 install_new() {
     set_st INSTALLING || return 1
     make_stop || return 1
-    if [ "$TESTMODE" = 0 ]; then
-        launcher_quiet || { echo DEPLOY_LAUNCHER_RUNNING; set_st FAILED; return 1; }
-    fi
+    launcher_quiet || { echo DEPLOY_LAUNCHER_RUNNING; set_st FAILED; return 1; }
     stage_from "$here/new" "$here/new.sha256" || { drop_staged; echo DEPLOY_STAGE_FAILED; set_st FAILED; return 1; }
     commit_staged || { echo DEPLOY_RENAME_FAILED; set_st FAILED; return 1; }
     sync
@@ -201,10 +227,7 @@ run_session() {  # $1 = seconds, $2 = rollback-only
 DEBUG_STDERR=${M6_DEPLOY_DEBUG_STDERR-0}
     [ "${2-}" = rollback-only ] && ROLLBACK_ONLY=1
     if [ "$ROLLBACK_ONLY" = 1 ]; then
-        # A drill must not reach production at all.
-        if [ "$TESTMODE" = 0 ]; then
-            case $here in /data/*) ;; *) fail "rollback-only needs a /data session dir" ;; esac
-        fi
+        [ "$TOPMODE" = prod ] && fail "rollback-only drills must run in a shadow directory"
         CLEAR_POWER=0
     else
         CLEAR_POWER=${M6_DEPLOY_CLEAR_POWER-0}
@@ -275,6 +298,7 @@ status() {
     echo "stop=$([ -e "$STOP" ] && echo yes || echo no)"
     echo "accept=$([ -e "$here/accept.req" ] && echo requested || echo none)"
     echo "root=${ROOT:-/}"
+    echo "mode=$TOPMODE"
 }
 
 BUDGET=${M6_DEPLOY_BUDGET-120}

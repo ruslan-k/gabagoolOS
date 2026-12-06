@@ -313,6 +313,55 @@ class DeployTest(unittest.TestCase):
         self.assertIn('while [ -e "$DEPLOY_STOP" ]', hold)
         self.assertIn('exit 0', hold)
 
+
+    def test_shadow_mode_never_names_production(self):
+        shadow = self.box.tmp / 'shadow'
+        for sub in ('old', 'new'):
+            (shadow / sub).mkdir(parents=True)
+            (shadow / 'root').mkdir(exist_ok=True)
+            for n in NAMES:
+                shutil.copyfile(self.box.here / sub / n, shadow / sub / n)
+                if sub == 'old':
+                    dst = shadow / 'root' / M6_PATHS[n]
+                    dst.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copyfile(self.box.here / 'old' / n, dst)
+                    dst.chmod(0o755)
+        (shadow / 'old.sha256').write_text((self.box.here / 'old.sha256').read_text())
+        (shadow / 'new.sha256').write_text((self.box.here / 'new.sha256').read_text())
+        shutil.copyfile(SCRIPT, shadow / 'deploy.sh')
+        env = {k: v for k, v in os.environ.items() if not k.startswith('M6_DEPLOY')}
+        env['M6_DEPLOY_SHADOW'] = str(shadow)
+        env['M6_DEPLOY_SHADOW_ALLOW'] = str(shadow)
+        env['M6_DEPLOY_DEBUG_STDERR'] = '1'
+        run = lambda *a: subprocess.run(['/bin/sh', str(shadow / 'deploy.sh'), *a],
+                                        capture_output=True, text=True, env=env, timeout=60)
+        self.assertIn('mode=shadow', run('status').stdout)
+        self.assertIn('check_ok', run('check').stdout)
+        out = run('start', '2', 'rollback-only')
+        self.assertIn('DEPLOY_INSTALLED', out.stdout)
+        self.assertIn('DEPLOY_RESTORED', out.stdout)
+        self.assertFalse((shadow / 'deploy-stop').exists())
+        # the shadow triple returned to its own originals, and production root untouched
+        for n in NAMES:
+            self.assertEqual((shadow / 'root' / M6_PATHS[n]).read_bytes(),
+                             (shadow / 'old' / n).read_bytes(), n)
+
+    def test_shadow_is_refused_outside_data(self):
+        env = {k: v for k, v in os.environ.items() if not k.startswith('M6_DEPLOY')}
+        env['M6_DEPLOY_SHADOW'] = '/etc'
+        out = subprocess.run(['/bin/sh', str(self.box.script), 'status'],
+                             capture_output=True, text=True, env=env)
+        self.assertNotEqual(out.returncode, 0)
+        self.assertIn('shadow must live under /data', out.stdout)
+
+    def test_rollback_only_is_refused_in_production(self):
+        env = {k: v for k, v in os.environ.items() if not k.startswith('M6_DEPLOY')}
+        env['M6_DEPLOY_ROLLBACK_ONLY'] = '1'
+        out = subprocess.run(['/bin/sh', str(self.box.script), 'start', '2'],
+                             capture_output=True, text=True, env=env, timeout=30)
+        self.assertNotEqual(out.returncode, 0)
+        self.assertIn('rollback-only drills must run in a shadow directory', out.stdout)
+
     def test_script_never_signals_a_pid(self):
         # `kill -0` is only a liveness probe of a PID read from /proc in the same
         # loop iteration; no saved PID and no signal delivery.
