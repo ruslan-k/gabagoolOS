@@ -44,10 +44,12 @@ exactly what it backed up.
 
 ## Rollback semantics
 
-Restoring writes the original bytes with the original mode via
-`cat > tmp && chmod && mv -f`. A restore is only reported as done after the
-three target hashes match the original list again. The watchdog never sends
-signals to PIDs it did not start, so a stale PID can never be signalled.
+Restoring writes the original bytes with `cat`, applies `${M6_DEPLOY_MODE-0755}`
+(the device has no `stat`, and all three deployed files are `0755`), restores
+timestamps with `touch -r`, and renames into place with `mv -f`. A restore is
+only reported as done after the three target hashes match the original list
+again. The watchdog never sends signals to PIDs it did not start, so a stale PID
+can never be signalled.
 
 ## Post-deploy verification (device)
 

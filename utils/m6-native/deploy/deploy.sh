@@ -5,6 +5,7 @@ set -eu
 umask 077
 here=${0%/*}
 POLL=${M6_DEPLOY_POLL-2}
+# The target device has no coreutils `stat`; the deploy always uses 0755/0644.
 
 [ -s "$here/old.sha256" ] && [ -s "$here/new.sha256" ] || { echo DEPLOY_MANIFEST_MISSING; exit 1; }
 
@@ -28,10 +29,10 @@ restore_originals() {
         src="$here/old/${path##*/}"
         matches "$src" "$want" || { echo "DEPLOY_RESTORE_SOURCE_BAD ${path##*/}"; return 1; }
         tmp=$(dirname "$path")/.$(basename "$path").deploy-restore
-        cp "$src" "$tmp"
-        chmod "$(stat -c %a "$src")" "$tmp"
+        cat "$src" > "$tmp"
+        chmod "${M6_DEPLOY_MODE-0755}" "$tmp"
         chown root:root "$tmp" 2>/dev/null || true
-        sync "$tmp" 2>/dev/null || true
+        touch -r "$src" "$tmp" 2>/dev/null || true
         mv -f "$tmp" "$path"
     done < "$here/old.sha256"
     check_all "$here/old.sha256" || { echo DEPLOY_RESTORE_FAILED; return 1; }
