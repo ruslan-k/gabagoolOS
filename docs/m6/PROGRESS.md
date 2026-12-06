@@ -112,3 +112,55 @@ Open, proven by experiment:
 - **Review follow-up on `74d1de1` (chatgpt-use):** three real points, all fixed. (1) The FLAC parser added a 4-byte MIME padding that FLAC does not define — the reader was already right, the fix now just bounds by subtraction and stores no padding. (2) The picture size was compared against the *remaining* block length instead of the block length before the read, so a legitimate cover at the end of a large metadata block could be dropped; `block_size` is now taken first and the whole picture must fit it. (3) `vorbis.c` called the parser and ignored `false`; a broken block now leaves `has_embedded_albumart` alone, plus the base64 accumulator is `unsigned` and reset per group (a signed `val << 6` is UB), with a bounds check that no longer depends on the simulator. New host test `base64_decode_test.c` (`run-base64-test.sh`) fails 2/6 on the old decoder and passes now. Full `make` → `rockbox.m6` `4ccd7971…`, no new warnings; 75/75 host tests. Not on device.
 - **Deviation to review:** `flac.c` no longer NUL-terminates the read buffer (`buf[buf_size-1] = '\0'`); the parser works on `bytes_read` only and a read failure now closes the block instead of parsing stale bytes. A `buf_size == 0` read was previously an overflow by one; it is now skipped.
 - **Second review round on the FLAC parser (chatgpt-use, `0134fb0`):** (1) a PICTURE we cannot parse no longer fails the whole track — `parse_flac_album_art()` returning false now costs the cover only, and the block walk continues; (2) STREAMINFO must be exactly 34 bytes (the only size the spec allows) before its fields are read; (3) the album art type is committed to `id3` only when the picture is actually usable (local `pic_type`), and a declared size of 0 is not a cover; (4) the PICTURE branch now also builds in the host test (`|| defined(SIMULATOR)`), which is what let `flac_meta_test.c` exercise the real `get_flac_metadata()`; (5) `vorbis.c` comment lengths are validated against the packet and `comment_size` is `int64_t` (no signed overflow from a file-supplied length). **Rejected with evidence:** the reviewer proposed fetching a cover's size field with `lseek/read` when the block is larger than the read buffer; tried, and the value read back did not match the file (test printed `sz=0` for a declared 1012), so the shortcut was dropped. A cover larger than `sizeof(id3->path)` now simply has no art — never a wrong offset. New host test `apps/sloppy/tests/flac_meta_test.c` (`run-flac-meta-test.sh`) covers: broken PICTURE between good blocks (track still parses), 10-byte STREAMINFO (refused), oversized cover (no art). Full `make` → `rockbox.m6` `381b327b…` (11 422 920 B), no warnings from the touched files; all four parser host tests + 75/75 unit suite pass. **Not on device.**
+
+## 2026-12-07 — host fuzzing restored, soak running, two review fixes
+
+**State:** branch `sync/1.2.9-m6` at `b9a59ac`, pushed.
+
+### Device
+Soak on `043c229` (the fence-0 fix) still running at the time of writing:
+68 samples, 34 minutes, **RSS 10 520 kB in every sample**, VmHWM 11 156 kB,
+4 threads, 16 fds, state `S (sleeping)`, zero `retire`/`WIN_CONFIG` lines.
+Not 24 h yet — that figure is the only one that will count as endurance.
+
+The device rebooted once during the previous session from
+`SCSC_PANIC_ORIGIN_FW` (vendor Wi-Fi/BT firmware, `mxman_start: fw_init()
+failed -11`), triggered while `dd` read `/dev/graphics/fb0`. It came back
+clean and the fail-closed autostart flag was honoured. Do not read fb0 while
+a test runs; the player's own `shot` channel is the supported way and it only
+exists in native Linux mode.
+
+### Defects closed by independent review
+1. `966ba27` was **wrong and is reverted**. `sl_card_sync()` was gated on
+   `log_unsynced`, but `sl_log_sync()` runs first in the same watchdog loop and
+   clears that flag, so the card sync would have almost never fired. The flag
+   also only described log lines, while the call covers settings, thumbnails,
+   history and playlists.
+2. `m6_display_close()` had the same fence-0 bug as the present path:
+   `off.fence>=0` passed 0 and `close()`d it, closing stdin. The rule now lives
+   in one helper, `fence_take()`.
+
+### Host testing
+`run-meta-fuzz.sh` could not run on Linux at all — clang, `afconvert`, and a
+configure that wants SDL2, with the failure hidden behind `|| true`. It now
+uses `$CC` and ffmpeg and reports a configure failure instead of hiding it.
+
+`fuzz-meta-linux.sh` is the recipe that works here: stub `sdl2-config`, copy
+the `tag_table` files configure forgets, pull the ASan/UBSan `.so` from the
+RPMs (this image ships a **broken linker script** at
+`/usr/lib/gcc/.../libasan.so` pointing at a missing `/usr/lib64/libasan.so.8.0.0`),
+and link against a tree the script builds. No rpm-ostree layer, no reboot.
+
+Fuzzing so far: 180 mutants of three m4a seeds, then 200 mutants over
+FLAC/Ogg/WAV and the cross-page Vorbis files, plus 60 more across five seeds —
+**no AddressSanitizer or UBSan report**.
+
+### Open
+- Playback of FLAC/Ogg/AAC on the device is still unverified: no screen is
+  reachable from adb under Android (`/run` absent, no `mkfifo`) and the config
+  has `volume: 0`. Proposed proof without a screen: a test playlist, then
+  `flac.codec` in `/proc/$pid/maps`, an `lc_open` log line, and `hw_ptr`
+  advancing at ~44 100 frames/s.
+- `fence == 0` is accepted as "no fence", so a genuinely failed fence is not
+  distinguishable. `SYNC_IOC_FENCE_INFO` is the stronger discriminator; not done.
+- 24 h soak not reached.
