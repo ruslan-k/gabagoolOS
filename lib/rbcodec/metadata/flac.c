@@ -39,8 +39,8 @@ bool parse_flac_album_art(unsigned char *buf, int bytes_read, enum mp3_aa_type *
     int mime_length, description_length;
     int pos = 4;
 
-    /* Every field is checked against the bytes actually read: the block comes
-     * from the file, so a truncated or hostile one must not be walked past. */
+    /* Every length comes from the file: compare by subtraction so a hostile
+     * or truncated block can neither read past the buffer nor overflow. */
     if (bytes_read < pos + 4) /* get_long_be expects 4 chars */
     {
         logf("flac picture length invalid!");
@@ -50,7 +50,7 @@ bool parse_flac_album_art(unsigned char *buf, int bytes_read, enum mp3_aa_type *
     mime_length = get_long_be(&buf[pos]);
     pos += 4;
 
-    if (mime_length < 0 || pos + mime_length > bytes_read)
+    if (mime_length < 0 || mime_length > bytes_read - pos)
     {
         logf("flac picture mime length invalid!");
         return false;
@@ -68,11 +68,9 @@ bool parse_flac_album_art(unsigned char *buf, int bytes_read, enum mp3_aa_type *
         else if (sub_len == 3 && memcmp(sub, "png", 3) == 0)
             *type = AA_TYPE_PNG;
     }
-    if (mime_length & 3) /* FLAC pads the MIME to 4 bytes */
-        mime_length += 4 - (mime_length & 3);
-    pos += mime_length;
+    pos += mime_length;             /* FLAC stores no padding for this field */
 
-    if (pos + 4 > bytes_read)
+    if (bytes_read - pos < 4)
     {
         logf("flac picture description length missing!");
         return false;
@@ -80,8 +78,10 @@ bool parse_flac_album_art(unsigned char *buf, int bytes_read, enum mp3_aa_type *
     description_length = get_long_be(&buf[pos]);
     pos += 4;
 
-    /* 16 = skip picture width,height,color-depth,color-used */
-    if (description_length < 0 || pos + description_length + 16 > bytes_read)
+    /* 16 = picture width, height, colour depth, colours used */
+    /* 16 = picture width, height, colour depth, colours used */
+    if (bytes_read - pos < 16 || description_length < 0
+        || description_length > bytes_read - pos - 16)
     {
         logf("flac picture description length invalid!");
         return false;
@@ -186,11 +186,18 @@ bool get_flac_metadata(int fd, struct mp3entry* id3)
             if(!id3->has_embedded_albumart) /* only use the first PICTURE */
             {
                 unsigned int buf_size = MIN(sizeof(id3->path), i);
+                unsigned int block_size = i;   /* the PICTURE block before any of it is read */
 
                 id3->albumart.pos = lseek(fd, 0, SEEK_CUR);
 
-                int bytes_read = read(fd, buf, buf_size);
-                buf[buf_size-1] = '\0';
+                int bytes_read = buf_size ? read(fd, buf, buf_size) : 0;
+                if (bytes_read <= 0)
+                {
+                    i = 0;
+                    if (lseek(fd, i, SEEK_CUR) < 0)
+                        return rc;
+                    break;
+                }
                 i -= bytes_read;
 
                 int picframe_pos;
@@ -198,13 +205,17 @@ bool get_flac_metadata(int fd, struct mp3entry* id3)
                     return false;
 
                 /* if we support the format and image length is in the buffer */
+                int32_t pic_size = -1;
+                if (picframe_pos + 4 <= bytes_read)
+                    pic_size = get_long_be(&buf[picframe_pos]);
+                unsigned long header = (unsigned long)picframe_pos + 4;
                 if(id3->albumart.type != AA_TYPE_UNKNOWN
-                   && picframe_pos + 4 <= bytes_read
-                   && (int32_t)get_long_be(&buf[picframe_pos]) >= 0
-                   && (uint32_t)get_long_be(&buf[picframe_pos]) <= i) /* the picture is in this block */
+                   && pic_size >= 0
+                   && header <= block_size
+                   && (unsigned long)pic_size <= block_size - header) /* the picture is in this block */
                 {
                     id3->has_embedded_albumart = true;
-                    id3->albumart.size = get_long_be(&buf[picframe_pos]);
+                    id3->albumart.size = pic_size;
                     id3->albumart.pos += picframe_pos + 4;
                 }
             }

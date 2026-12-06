@@ -29,13 +29,13 @@ int main(void)
     enum mp3_aa_type type;
     int pos;
 
-    /* jpeg, no description: 4 type + 4 len + 12 mime + 4 len + 16 + 4 size. */
+    /* jpeg, no description: 4 type + 4 len + 10 mime + 4 len + 16 = 38. */
     memset(buf, 0, sizeof buf);
     put32(buf + 4, 10);
     memcpy(buf + 8, "image/jpeg", 10);
     CHECK(parse_flac_album_art(buf, 100, &type, &pos) == true);
     CHECK(type == AA_TYPE_JPG);
-    CHECK(pos == 40);
+    CHECK(pos == 38);
 
     /* Truncated before the mime length. */
     CHECK(parse_flac_album_art(buf, 5, &type, &pos) == false);
@@ -53,15 +53,36 @@ int main(void)
     put32(buf + 20, 0x7f000000);
     CHECK(parse_flac_album_art(buf, 40, &type, &pos) == false);
 
-    /* png, mime padded 9 -> 12: the description starts at 8 + 12. */
+    /* png: the MIME is stored with no padding, so the description is at 17. */
     memset(buf, 0, sizeof buf);
     put32(buf + 4, 9);
     memcpy(buf + 8, "image/png", 9);
     put32(buf + 20, 0);
-    put32(buf + 36, 10);
+    put32(buf + 33, 10);
     CHECK(parse_flac_album_art(buf, 60, &type, &pos) == true);
     CHECK(type == AA_TYPE_PNG);
-    CHECK(pos == 40);
+    CHECK(pos == 37); /* 4 + 4 + 9 + 4 + 16 */
+
+    /* A description of 5 bytes pushes the size field along by 5. */
+    memset(buf, 0, sizeof buf);
+    put32(buf + 4, 10);
+    memcpy(buf + 8, "image/jpeg", 10);
+    put32(buf + 18, 5);
+    memcpy(buf + 22, "desc!", 5);
+    CHECK(parse_flac_album_art(buf, 80, &type, &pos) == true);
+    CHECK(pos == 43);
+
+    /* A huge description must be refused, not overflow the offset. */
+    memset(buf, 0, sizeof buf);
+    put32(buf + 4, 10);
+    memcpy(buf + 8, "image/jpeg", 10);
+    put32(buf + 18, 0x7fffffff);
+    CHECK(parse_flac_album_art(buf, 80, &type, &pos) == false);
+
+    /* A huge MIME length must be refused too. */
+    memset(buf, 0, sizeof buf);
+    put32(buf + 4, 0x7fffffff);
+    CHECK(parse_flac_album_art(buf, 80, &type, &pos) == false);
 
     /* Unknown but sane mime: parsed, type stays UNKNOWN. */
     memset(buf, 0, sizeof buf);

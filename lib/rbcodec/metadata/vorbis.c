@@ -308,7 +308,7 @@ static const signed char b64_codes[] =
 size_t base64_decode(const char *in, size_t in_len, unsigned char *out)
 {
     size_t i = 0;
-    int val = 0;
+    unsigned int val = 0;   /* four sextets: a signed shift here is undefined */
     size_t len = 0;
 
     while (i < in_len)
@@ -342,6 +342,7 @@ size_t base64_decode(const char *in, size_t in_len, unsigned char *out)
             out[len++] = (val >> 16) & 0xFF;
             out[len++] = (val >> 8) & 0xFF;
             out[len++] = val & 0xFF;
+            val = 0;
         }
     }
     return len;
@@ -433,8 +434,11 @@ long read_vorbis_tags(int fd, struct mp3entry *id3,
             size_t outlen = base64_decode(buf, MIN(read_len, (int32_t) sizeof(id3->path) - 1), buf);
 
             int picframe_pos;
-            parse_flac_album_art(buf, outlen, &id3->albumart.type, &picframe_pos);
-            if(id3->albumart.type != AA_TYPE_UNKNOWN)
+            /* A block we cannot parse is not a cover: leave the flag alone
+             * instead of advertising a position into garbage. */
+            if(parse_flac_album_art(buf, outlen, &id3->albumart.type, &picframe_pos)
+               && id3->albumart.type != AA_TYPE_UNKNOWN
+               && (size_t)(picframe_pos + 4) <= outlen)
             {
                 //NOTE: This is not exact location due to padding in base64 (up to 3 chars)!!
                 // But it's OK with our jpeg decoder if we add or miss few bytes in jpeg header
