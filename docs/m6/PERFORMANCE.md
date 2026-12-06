@@ -30,3 +30,20 @@ Guarded candidate PID 14967 (same boot, on-screen software first frame) was samp
 - PSS from `/proc/<pid>/smaps` (no `smaps_rollup` in this kernel), RSS, VmHWM, fd, threads before/after repeated action cycles; XRUN counts and audible output on every audio optimization.
 
 Do not compare a failed-shutdown spin with a normal idle run and call the difference an idle optimization. Do not claim 24-hour playback or p99 UI latency from a single snapshot.
+
+## 2026-12-06 — dark-screen idle CPU
+
+Measured on the device (`/sys/.../battery.csv`, 60 s rows, player only, screen dark, music stopped, Wi-Fi on):
+
+| build | cpu_ticks / 10 s | notes |
+|---|---|---|
+| `64e561dc` (after reboot, dark) | 162, then 107, then 100 stable | steady state 10 % of one core |
+| `1d39e2cf` (dark, nothing drawn) | 5.5 / s at the first sample, 6.0 / s at steady state | main loop no longer wakes every 16 ms |
+
+Cause: the dark branch of the main loop capped the wait at 50 ms, but LVGL's own refresh timer (16 ms) was always
+due, so every pass came back immediately: ~60 wakes/s and ~10 % CPU with nothing on the glass.
+Fix: `sl_idle_rest` is set by the dark-screen tick, cleared by any present; while set, the wait is at least 20 ticks.
+A key or a touch still wakes `button_get_w_tmo` at once, so wake-up latency is unchanged.
+
+Not measured: wakeups per second (`battery.csv` "wakes" counts a different counter) and the CPU state while music
+plays with the screen dark.
