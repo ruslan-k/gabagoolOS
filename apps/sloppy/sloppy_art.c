@@ -1766,9 +1766,9 @@ static bool find_retry_due(void)
 }
 static int fj_state(void) { return __atomic_load_n(&fj.state, __ATOMIC_ACQUIRE); }
 #if !defined(SIMULATOR)
-/* Every hosted target mounts the card somewhere under /; the walk's access()
- * needs the real path. Leaving this to HIBY_R1 made the M6 walk test
- * "/Music/..." against the Linux root, find nothing, and mark albums done. */
+/* The worker checks thumb files with access(), off Rockbox's pivot, so it needs
+ * the card's real path: the M6 used to leave this to HIBY_R1 and fall back to
+ * the UI thread for every lookup. */
 static bool find_exists(const char *path)
 {
     char real[MAX_PATH + 96];
