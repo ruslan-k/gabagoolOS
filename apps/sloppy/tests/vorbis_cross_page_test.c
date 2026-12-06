@@ -20,6 +20,7 @@
 #include <fcntl.h>
 #include <ctype.h>
 #include <sys/types.h>
+#include <sys/stat.h>
 
 #define TAG_NAME_LENGTH 32
 #define CHAR_ENC_UTF_8 0
@@ -54,7 +55,17 @@ struct ogg_file
     int fd;
     bool packet_ended;
     long packet_remaining;
+    off_t file_size;
 };
+
+/* the player's filesystem shim; the test reads a plain host file */
+static off_t filesize(int fd)
+{
+    struct stat st;
+    if (fstat(fd, &st) != 0)
+        return 0;
+    return st.st_size;
+}
 
 #define MIN(a, b) ((a) < (b) ? (a) : (b))
 
@@ -98,46 +109,73 @@ static int failures;
     if (!(cond)) { printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond); failures++; } \
 } while (0)
 
+/* Run the reader on `path` and report how many tags it accepted. */
+static long read_tags_from(const char *path, struct mp3entry *id3,
+                           char *title, char *artist)
+{
+    unsigned char hdr[27], t[256];
+    size_t n, left;
+    long r;
+    int fd;
+
+    memset(id3, 0, sizeof(*id3));
+    id3->codectype = AFMT_OGG_VORBIS;
+    id3->title = title;
+    id3->artist = artist;
+    title[0] = 0;
+    artist[0] = 0;
+
+    fd = open(path, O_RDONLY);
+    if (fd < 0)
+        return -1;
+
+    /* read_vorbis_tags() expects the fd at the start of the comment packet's
+     * page: page 0 is the identification header, so skip it */
+    if (read(fd, hdr, 27) != 27)
+    {
+        close(fd);
+        return 0;
+    }
+    if (read(fd, t, hdr[26]) != hdr[26])
+    {
+        close(fd);
+        return 0;
+    }
+    for (left = 0, n = 0; n < hdr[26]; n++)
+        left += t[n];
+    while (left > 0)
+    {
+        size_t chunk = left > sizeof(t) ? sizeof(t) : left;
+
+        if (read(fd, t, chunk) != (ssize_t)chunk)
+        {
+            close(fd);
+            return 0;
+        }
+        left -= chunk;
+    }
+
+    r = read_vorbis_tags(fd, id3, 0);
+    close(fd);
+    return r;
+}
+
 int main(int argc, char **argv)
 {
     const char *path = argc > 1 ? argv[1] : "/tmp/big.ogg";
     struct mp3entry id3;
     char title[2200], artist[32];
-    int fd;
+    long r;
 
-    memset(&id3, 0, sizeof(id3));
-    id3.codectype = AFMT_OGG_VORBIS;
-    id3.title = title;
-    id3.artist = artist;
-
-    fd = open(path, O_RDONLY);
-    if (fd < 0)
+    r = read_tags_from(path, &id3, title, artist);
+    if (r == -1)
     {
-        printf("skip: %s not built (run the runner script)\n", path);
-        return 0;
+        /* a missing fixture must not look like a pass */
+        printf("FAIL: fixture %s could not be opened\n", path);
+        return 1;
     }
 
-    {
-        /* read_vorbis_tags() expects the fd at the start of the comment
-         * packet's page: page 0 is the identification header, so skip it */
-        {
-            unsigned char hdr[27], t[256];
-            size_t n, left;
-            CHECK(read(fd, hdr, 27) == 27);
-            CHECK(hdr[26] < sizeof(t));
-            CHECK(read(fd, t, hdr[26]) == hdr[26]);
-            for (left = 0, n = 0; n < hdr[26]; n++)
-                left += t[n];
-            while (left > 0)
-            {
-                size_t chunk = left > sizeof(t) ? sizeof(t) : left;
-                CHECK(read(fd, t, chunk) == (ssize_t)chunk);
-                left -= chunk;
-            }
-        }
-        CHECK(read_vorbis_tags(fd, &id3, 0) > 0);
-    }
-    close(fd);
+    CHECK(r > 0);
 
     /* TITLE is 2740 bytes and its last byte is the last byte of the first
      * comment page; ARTIST starts on the next page. Two separate defects
@@ -146,6 +184,30 @@ int main(int argc, char **argv)
     CHECK(strncmp(title, "TTTT", 4) == 0);
     CHECK(strlen(title) == 255);
     CHECK(strcmp(artist, "After the page") == 0);
+
+    /* A file cut inside its comment packet must not yield tags. */
+    {
+        const char *trunc = "/tmp/vorbis-truncated.ogg";
+        long rt = read_tags_from(trunc, &id3, title, artist);
+
+        if (rt != -1)
+        {
+            CHECK(rt == 0);
+            printf("  truncated file: %ld tags accepted (0 is correct)\n", rt);
+        }
+    }
+
+    /* Absurd comment count / absurd length written by /tmp/vorbis-malformed.py */
+    {
+        const char *bad = "/tmp/vorbis-malformed.ogg";
+        long rb = read_tags_from(bad, &id3, title, artist);
+
+        if (rb != -1)
+        {
+            CHECK(rb == 0);
+            printf("  absurd length file: %ld tags accepted (0 is correct)\n", rb);
+        }
+    }
 
     if (failures)
     {

@@ -31,6 +31,21 @@
 /*#define LOGF_ENABLE*/
 #include "logf.h"
 
+/* True when count more bytes can be skipped or read from the current position
+ * without leaving the file. A malformed page or comment length must not make
+ * the reader walk past EOF and report success on bytes that do not exist. */
+static bool within_file(struct ogg_file* file, off_t count)
+{
+    off_t pos = lseek(file->fd, 0, SEEK_CUR);
+
+    /* a long is 32-bit on this target, so a negative length reads as huge:
+     * both the count and the position have to be sane before subtracting */
+    if (count < 0 || pos < 0 || file->file_size < pos)
+        return false;
+    return count <= file->file_size - pos;
+}
+
+
 /* Read an Ogg page header. file->packet_remaining is set to the size of the
  * first packet on the page; file->packet_ended is set to true if the packet
  * ended on the current page. Returns true if the page header was
@@ -80,7 +95,8 @@ static bool file_read_page_header(struct ogg_file* file)
                 file->packet_ended = true;
                 
                 /* Skip remainder of the table */
-                if (lseek(file->fd, table_left, SEEK_CUR) < 0)
+                if (table_left < 0 || !within_file(file, table_left)
+                    || lseek(file->fd, table_left, SEEK_CUR) < 0)
                 {
                     return false;
                 }
@@ -148,7 +164,7 @@ ssize_t ogg_file_read(struct ogg_file* file, void* buffer, size_t buffer_size)
         }
         else
         {
-            if (lseek(file->fd, count, SEEK_CUR) < 0)
+            if (!within_file(file, count) || lseek(file->fd, count, SEEK_CUR) < 0)
             {
                 count = -1;
             }
@@ -258,6 +274,7 @@ bool ogg_file_init(struct ogg_file* file, int fd, int type, int remaining)
 {
     memset(file, 0, sizeof(*file));
     file->fd = fd;
+    file->file_size = filesize(fd);
     
     if (type == AFMT_OGG_VORBIS || type == AFMT_SPEEX || type == AFMT_OPUS)
     {
@@ -411,6 +428,13 @@ long read_vorbis_tags(int fd, struct mp3entry *id3,
     {
         return 0;
     }
+
+    /* Each comment costs at least its 4-byte length, so a count the file
+     * cannot hold is a rejection rather than a long loop. */
+    if (comment_count < 0 || !within_file(&file, (off_t)comment_count * 4))
+    {
+        return 0;
+    }
     
     comment_size += (int64_t)4 + len + 4;   /* a file-supplied len: widen to add */
 
@@ -427,11 +451,10 @@ long read_vorbis_tags(int fd, struct mp3entry *id3,
             return 0;
         }
         
-        /* Only a negative length is impossible: a comment may span Ogg
-         * pages, and ogg_file_read() continues into the next page itself.
-         * The file size still bounds it — a bogus length must not make us
-         * read past EOF, which is what the caller's paging then catches. */
-        if (len < 0)
+        /* A comment may span Ogg pages and ogg_file_read() continues into the
+         * next page by itself, so the length is bound by the file, not by this
+         * page. */
+        if (!within_file(&file, len))
         {
             return 0;
         }

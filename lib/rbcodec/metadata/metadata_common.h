@@ -44,6 +44,7 @@ struct ogg_file
     int fd;
     bool packet_ended;
     long packet_remaining;
+    off_t file_size;    /* absolute size, so a bogus length cannot seek past EOF */
 };
 
 #ifdef HAVE_ALBUMART
