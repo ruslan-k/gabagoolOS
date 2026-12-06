@@ -151,24 +151,37 @@ entry) is the agreed next step and is not implemented yet.
 
 `utils/m6-native/m6-player-gate.sh` replaces the inittab entry
 (`::respawn:/bin/sh /etc/m6-player-gate.sh`) and is deliberately **not** part of
-the triple. It guarantees a deployment can never swap a running player:
+the triple.
 
-1. `flock -s -n 8` on `/run/m6-deploy.lock` — yields if a transaction is live.
-2. `flock -x 9` on `/run/m6-player-exec.lock` — held for the entire player
-   lifetime, inherited by supervisor and player.
-3. Refuses to start (`player held`, `sleep 30`) while any session under
-   `/run/m6-session/*` is not in a terminal state the deployer declared.
+1. `flock -s -n 8` on `/run/m6-deploy.lock`; if a transaction is live the gate
+   drops fd 8 and `exec sleep 5` (init respawn is rate-limited, so a burst of
+   respawns cannot hammer the locks).
+2. `flock -x 9` on `/run/m6-player-exec.lock`, held for the whole player
+   lifetime.
+3. Refuses to start while any directory under `/run/m6-session/` is not
+   `idle|RESTORED|ACCEPTED`; an unreadable state counts as unfinished. On the
+   held path both lock fds are dropped **before** `exec sleep 30`, otherwise the
+   operator's `recover` could never take them.
 
-The gate does **not** run recovery. An earlier version did, which the review
-rejected: it discovered sessions in `/run` that vanish on reboot, invoked the
-deployer through a shadow path, took EXEC and then deadlocked against its own
-recovery, and ignored failures with `|| true`. Recovery is now an explicit,
-operator-driven command (`deploy.sh recover`) and the boot path fails closed.
+Production sessions always live in `/run/m6-session/prod` (`M6_DEPLOY_STATE_DIR`
+overrides); the deployer refuses to start if that directory cannot be created.
+Shadow drills keep their session inside the shadow tree.
 
-The deployer takes the same two files: shared DEPLOY while preparing anything,
-and **exclusive DEPLOY + exclusive EXEC for every mutation** (`take_mutation_lock`).
-A player running or starting therefore aborts a restore/install without touching
-anything (`DEPLOY_ABORT NO_EXCLUSIVE_ACCESS`).
+The gate does **not** recover. An earlier version did, which the review rejected
+(discovered vanished `/run` sessions, shadow invocation path, deadlock against
+its own recovery, `|| true` ignored failures). Recovery is operator-driven:
+`deploy.sh recover`, and the boot path fails closed instead.
+
+The deployer takes the same two files: shared DEPLOY while preparing, and
+**exclusive DEPLOY + exclusive EXEC for every mutation**. A running or starting
+player therefore aborts a restore/install before anything is touched
+(`DEPLOY_ABORT NO_EXCLUSIVE_ACCESS`); inside a transaction ownership is
+continuous (`own_exec=1`), so rollback never re-opens a lock it already holds.
+
+Device evidence (2026-12-06, temporary copy in `/run`, original gate untouched):
+an `INSTALLING` session → gate alive, EXEC free (recoverable); `ARMED` → still
+held; `RESTORED` → supervisor starts, DEPLOY and EXEC both busy for a deployer;
+after the player exits both locks are free again.
 
 ## States and what removes a hold
 

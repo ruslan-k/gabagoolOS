@@ -78,6 +78,13 @@ else
     ROOT=
 fi
 
+if [ "$TOPMODE" = prod ]; then
+    # Exactly one production session directory, so the gate and the deployer can
+    # never disagree about where a transaction lives.
+    here=${M6_DEPLOY_STATE_DIR-/run/m6-session/prod}
+    mkdir -p "$here" 2>/dev/null || { echo "DEPLOY_FAIL session dir"; exit 1; }
+fi
+
 NAMES="rockbox.m6 m6-gaba-launch m6-gabagool.sh"
 LOCK=$here/lock
 CLEAR_POWER=${M6_DEPLOY_CLEAR_POWER-0}
@@ -96,6 +103,8 @@ if [ -z "$EXEC_LOCK" ]; then
     esac
 fi
 FLOCK=${M6_DEPLOY_FLOCK-flock}
+TASKDIR=${M6_DEPLOY_TASKDIR-$here/task}
+if [ "$TOPMODE" = shadow ]; then TASKDIR=$here/task; fi
 
 fail() { echo "DEPLOY_FAIL $*"; exit 1; }
 st() {
@@ -106,7 +115,12 @@ st() {
 }
 set_st() { printf '%s\n' "$1" > "$here/state.tmp" && mv -f "$here/state.tmp" "$here/state"; }
 make_stop() { : > "$STOP" && [ -e "$STOP" ] || { echo DEPLOY_STOP_FAILED; return 1; }; sync; return 0; }
-take_lock() { mkdir "$LOCK" 2>/dev/null || { echo "DEPLOY_BUSY owner=$(cat "$LOCK/pid" 2>/dev/null)"; return 1; }; echo $$ > "$LOCK/pid"; }
+take_lock() {
+    if [ "$TOPMODE" = shadow ]; then LOCK=$here/task; else LOCK=$TASKDIR; fi
+    mkdir "$LOCK" 2>/dev/null || { echo "DEPLOY_BUSY owner=$(cat "$LOCK/pid" 2>/dev/null)"; return 1; }
+    echo $$ > "$LOCK/pid"
+}
+task_of() { if [ "$TOPMODE" = shadow ]; then echo "$here/task"; else echo "$TASKDIR"; fi; }
 take_deploy_lock() {  # shared: only proves a transaction is running
     exec 8>>"$DEPLOY_LOCK" && $FLOCK -s -n 8 && return 0
     echo DEPLOY_GLOBAL_BUSY; return 1
@@ -223,7 +237,11 @@ launcher_quiet() {
 # tree is protective); only after exclusive ownership may the hold be dropped,
 # and only after all three originals are verified again.
 restore_originals() {
-    take_mutation_lock || { echo DEPLOY_ABORT NO_EXCLUSIVE_ACCESS; return 1; }
+    # Ownership is continuous: inside a transaction the mutation lock is already
+    # held, so only a standalone call has to take it.
+    if [ "${own_exec-0}" != 1 ]; then
+        take_mutation_lock || { echo "DEPLOY_ABORT NO_EXCLUSIVE_ACCESS"; return 1; }
+    fi
     set_st RESTORING || return 1
     make_stop || return 1
     launcher_quiet || { abandon LAUNCHER_RUNNING MIXED; return 1; }
@@ -236,9 +254,7 @@ restore_originals() {
         sync
     fi
     live_ok "$here/old.sha256" || { echo DEPLOY_RESTORE_UNVERIFIED; set_st MIXED; return 1; }
-    # Verified originals -> RESTORED must be on disk before the hold is released.
     set_st RESTORED || { echo DEPLOY_STATE_UNVERIFIED; set_st MIXED; return 1; }
-    # The power latch is an independent interlock; only an explicit request clears it.
     rm -f "$STOP"
     if [ "$CLEAR_POWER" = 1 ]; then rm -f "$POWER_LATCH"; fi
     sync
@@ -247,7 +263,8 @@ restore_originals() {
 }
 
 install_new() {
-    take_mutation_lock || { echo DEPLOY_ABORT NO_EXCLUSIVE_ACCESS; return 1; }
+    take_mutation_lock || { echo "DEPLOY_ABORT NO_EXCLUSIVE_ACCESS"; return 1; }
+    own_exec=1
     set_st INSTALLING || return 1
     make_stop || return 1
     launcher_quiet || { abandon LAUNCHER_RUNNING idle; return 1; }
@@ -328,6 +345,7 @@ recover() {
         idle) [ -e "$here/old.sha256" ] || { echo "DEPLOY_RECOVER_NOTHING state=idle"; return 0; } ;;
     esac
     echo "DEPLOY_RECOVER_START state=$(st) journal=$(wc -l < "$here/journal" 2>/dev/null)"
+    own_exec=0
     restore_originals
 }
 

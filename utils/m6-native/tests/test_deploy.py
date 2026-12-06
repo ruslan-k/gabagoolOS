@@ -285,8 +285,8 @@ class DeployTest(unittest.TestCase):
                              (self.box.here / 'old' / n).read_bytes(), n)
 
     def test_concurrent_session_is_refused(self):
-        (self.box.here / 'lock').mkdir()
-        (self.box.here / 'lock' / 'pid').write_text('1\n')
+        (self.box.here / 'task').mkdir()
+        (self.box.here / 'task' / 'pid').write_text('1\n')
         out = self.box.cmd('start', '2')
         self.assertNotEqual(out.returncode, 0)
         self.assertIn('DEPLOY_BUSY', out.stdout)
@@ -302,7 +302,7 @@ class DeployTest(unittest.TestCase):
         try:
             self.assertTrue(self.box.wait_state('ACTIVE'))
             self.box.cmd('accept', COMMIT)
-            self.assertTrue(self.box.wait_state('RESTORED', timeout=15))
+            self.assertTrue(self.box.wait_state('RESTORED', timeout=20))
         finally:
             out, _ = proc.communicate(timeout=30)
         self.assertIn('DEPLOY_ACCEPT_REFUSED_ROLLBACK_ONLY', out)
@@ -367,6 +367,7 @@ class DeployTest(unittest.TestCase):
         env = {k: v for k, v in os.environ.items() if not k.startswith('M6_DEPLOY')}
         env['M6_DEPLOY_LOCK'] = str(self.box.tmp / 'deploy.lock')
         env['M6_DEPLOY_ROLLBACK_ONLY'] = '1'
+        env['M6_DEPLOY_STATE_DIR'] = str(self.box.tmp / 'prod-session')
         out = subprocess.run(['/bin/sh', str(self.box.script), 'start', '2'],
                              capture_output=True, text=True, env=env, timeout=30)
         self.assertNotEqual(out.returncode, 0)

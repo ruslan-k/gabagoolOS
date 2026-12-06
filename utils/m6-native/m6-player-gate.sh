@@ -31,7 +31,8 @@ command -v flock >/dev/null 2>&1 || { say "flock missing, refusing to start play
 exec 8>"$DEPLOY"
 if ! flock -s -n 8; then
     say "deployment in progress, yielding"
-    exit 0
+    exec 8>&-
+    exec sleep 5
 fi
 
 # 2. Take exclusive player ownership for the whole player lifetime; released only
@@ -39,13 +40,17 @@ fi
 exec 9>"$EXEC"
 flock -x 9
 
-# 3. Refuse to start on a left-over session (anything that is not a terminal
-#    state declared by the deployer after re-verifying the triple).
-for st in "$SESSIONS"/*/state; do
-    [ -f "$st" ] || continue
-    case $(cat "$st") in
+# 3. Refuse to start while any registered session is unfinished. A session with
+#    no readable state is NOT clean. The locks are dropped first, otherwise the
+#    operator's `recover` could never take them.
+for d in "$SESSIONS"/*; do
+    [ -d "$d" ] || continue
+    s=$(cat "$d/state" 2>/dev/null || true)
+    case $s in
         idle|RESTORED|ACCEPTED) ;;
-        *) say "player held: unfinished session ${st%/state} ($(cat "$st"))"
+        *) say "player held: unfinished session $d (${s:-unknown})"
+           exec 9>&-
+           exec 8>&-
            exec sleep 30 ;;
     esac
 done
