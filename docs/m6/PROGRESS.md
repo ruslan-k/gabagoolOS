@@ -53,3 +53,23 @@
 - Two rebuilds lost their move to the device because the installer was still running in the background while the
   next build finished; the running player then no longer matched the expected hash. Always let the install finish
   and check `sha256sum` before rebuilding.
+
+## State after this session (2026-12-06, HEAD 7712bf3)
+
+Device: boot `ec92dfea-291e-4611-a964-234ad8319401`, player `15286fd9…` installed.
+
+Working on hardware now:
+- Boot chain (3 reboots in a row, the player came back by itself each time).
+- Music: 0 `stream error`, 0 underruns across the runs.
+- Dark-screen idle: ~100 → ~43 CPU ticks / 10 s with nothing drawing.
+- Screenshot path (`shot` command) gives a real 480x800 PNG of the glass.
+
+Open, proven by experiment:
+- **The screen never actually goes dark on this hardware.** In "dark" the PWM brightness stays at 1 (the M6's
+  lowest) and `actual_brightness` reads 91; forcing the sysfs value does not change that. What "dark" means
+  here is: no redraw, no touch reader, music on.
+- Any direct write to the backlight sysfs from the shell puts the frame back on the panel but leaves the player
+  in its dark state (no `power:` line, no redraw loop). That is why a plain `tap` after a reboot looked awake:
+  the panel was never actually off, only the UI was paused.
+- RSS while music plays on the home screen: ~20.8 MB (HWM 23.4 MB) — up from 10.4 MB dark idle; with the same
+  build the CPU is ~35 % of a core at 137 MHz with the home screen alive and music playing.
