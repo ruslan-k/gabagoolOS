@@ -107,11 +107,15 @@ static int present(struct m6_display *d) {
     }
     if(ioctl(d->fb,M6_IOCTL_WIN_CONFIG,&config)<0){perror("M6 WIN_CONFIG");return -1;}
     ++d->frames;
-    if(config.fence<0){errno=EIO;return -1;}
-    /* A fence that is already dead only means this frame is done; it must not
-       take the player down (seen every ~600 frames on the M6 driver). */
-    s->fence = fcntl(config.fence,F_GETFD)<0 ? -1 : config.fence;
-    if(s->fence<0) close(config.fence);
+    /* A present with no fence returns -1 and cost the player its life once
+       (M6, 2026-12-05: "M6 display present: No such file or directory" then
+       exit). WIN_CONFIG already succeeded, so the frame is on its way; a
+       missing fence only means there is nothing to wait on. Neither case is
+       fatal — the same rule the dead-fence path below follows. */
+    if(config.fence>=0 && fcntl(config.fence,F_GETFD)<0) {
+        close(config.fence);config.fence=-1;
+    }
+    s->fence=config.fence;
     if(d->active>=0) {
         retire(&d->s[d->active]);   /* best effort: a dead fence is not fatal */
         ++d->retired;
