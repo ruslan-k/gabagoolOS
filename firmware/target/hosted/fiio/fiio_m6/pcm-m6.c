@@ -296,6 +296,13 @@ static int m6_sync(struct m6_sync_ptr *s, unsigned int flags)
     return ioctl(dsp_fd, M6_IOCTL_SYNC_PTR, s);
 }
 
+/* Why the last DMA stop came in: Rockbox stops the stream itself when the
+ * track ends, and that stop must not be logged as a stream fault. */
+#define M6_DMSTOP_NONE          0
+#define M6_DMSTOP_SOURCE_ENDED  1
+#define M6_DMSTOP_OTHER         2
+static int dma_stop_reason = M6_DMSTOP_NONE;
+
 static int m6_queued(const struct m6_sync_ptr *s, unsigned int *queued)
 {
     uint32_t hw = s->s.status.hw_ptr, appl = s->c.control.appl_ptr;
@@ -324,9 +331,12 @@ static void *writer_thread(void *arg)
             (s.s.status.state != M6_STATE_PREPARED &&
              s.s.status.state != M6_STATE_RUNNING))
         {
+            /* Ending a track costs one idle ioctl that fails on a stopped
+             * stream; nothing was dropped, so this is not an XRUN. */
             if (!draining) xruns++;
-            fprintf(stderr, "M6 pcm: stream error state=%d errno=%d draining=%d active=%d pending=%zu frames=%lu\n",
-                    s.s.status.state, errno, draining, active, pending_size, frames_written);
+            if (!draining && dma_stop_reason != M6_DMSTOP_SOURCE_ENDED)
+                fprintf(stderr, "M6 pcm: stream error state=%d errno=%d draining=%d active=%d pending=%zu frames=%lu\n",
+                        s.s.status.state, errno, draining, active, pending_size, frames_written);
             if (active) pcm_play_stop_int();
             draining = false;
             ioctl(dsp_fd, M6_IOCTL_DROP, 0);
@@ -360,8 +370,13 @@ static void *writer_thread(void *arg)
                 bool more = pcm_play_dma_complete_callback(PCM_DMAST_OK, &addr, &size);
                 in_callback = false;
                 if (!more)
+                {
+                    dma_stop_reason = M6_DMSTOP_SOURCE_ENDED;
                     fprintf(stderr, "M6 pcm: source ended queued=%u started=%d draining=%d errno=%d\n",
                             queued, started, draining, errno);
+                }
+                else
+                    dma_stop_reason = M6_DMSTOP_NONE;
                 if (more && active && addr && size && !(size % M6_FRAME_BYTES))
                 {
                     pending_addr = addr;
