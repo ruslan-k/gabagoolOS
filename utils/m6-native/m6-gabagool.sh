@@ -9,12 +9,16 @@ READY=/.m6-gabagool-ready
 POWER_LATCH=/run/m6-power-request
 SMOKE_LATCH=/run/m6-smoke-request
 SMOKE_HOLD=/.m6-gabagool-smoke-hold
+DEPLOY_STOP=/run/m6-deploy-stop
 exec >>"$LOG" 2>&1
 m6_hold() { while :; do sleep 60; done; }
-# A returned power applet or a killed supervisor must never restart the player.
+# An armed power latch (exit 80/81) keeps respawn from restarting the player
+# even while the smoke gate is still set.
 if [ -e "$POWER_LATCH" ]; then echo GABA_NATIVE_POWER_LATCHED; m6_hold; fi
 # The smoke hold only blocks restarts; it must exist before a power call can run.
 if [ -e "$SMOKE_HOLD" ]; then echo GABA_NATIVE_SMOKE_LATCHED; m6_hold; fi
+# A deployment rollback sets this so respawn cannot relaunch a mixed triple.
+if [ -e "$DEPLOY_STOP" ]; then echo GABA_NATIVE_DEPLOY_STOPPED; m6_hold; fi
 m6_power_request()
 {
     case "$1" in

@@ -35,12 +35,26 @@ exactly what it backed up.
 6. Accepting does **not** remove the new files: the operator (or a later run)
    can still roll back with `restore`.
 
-## Planned subcommands
+## `deploy.sh` (device side)
 
-- `arm <seconds>` – start the watchdog for `<seconds>` and exit.
-- `restore`       – stop the watchdog (if any) and restore the original bytes.
-- `accept`        – create the accept marker.
-- `status`        – print watchdog state and current hashes.
+Only content hashes identify files; no PID from a manifest is ever signalled.
+
+- `check` — validates both manifests (exactly three expected basenames, each
+  once), verifies the backup hashes and prints `check_installed=original|candidate`.
+- `arm <seconds>` — refuses without a clean `check`; starts a watchdog that
+  refuses to leave while any candidate hash drifts, and on timeout or mismatch
+  calls `restore`.
+- `accept <commit>` — accepted only with matching candidate hashes, a matching
+  `commit` file and no prior restore in the watchdog log.
+- `restore` — creates `/run/m6-deploy-stop` **before** touching files (the
+  supervisor holds instead of relaunching), stages verified copies of all three
+  files, verifies every backup first, renames them in, re-checks the original
+  hashes, then clears the stop marker and `/run/m6-power-request` as one unit.
+- `status` — markers plus hash state.
+
+`stop_player` uses `pidof libc.so` (the player is PID 1 of its own namespace);
+setting `M6_DEPLOY_TEST` replaces that with a no-op so the sandbox tests never
+touch a real process.
 
 ## Rollback semantics
 
