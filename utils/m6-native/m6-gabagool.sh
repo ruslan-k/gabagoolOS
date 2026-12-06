@@ -11,14 +11,22 @@ SMOKE_LATCH=/run/m6-smoke-request
 SMOKE_HOLD=/.m6-gabagool-smoke-hold
 DEPLOY_STOP=/run/m6-deploy-stop
 exec >>"$LOG" 2>&1
+# Permanent holds (power/smoke) never return; the deployment hold is reversible
+# so a rollback can hand control back to BusyBox init instead of parking forever.
 m6_hold() { while :; do sleep 60; done; }
+m6_deploy_hold() {
+    echo GABA_NATIVE_DEPLOY_STOPPED
+    while [ -e "$DEPLOY_STOP" ]; do sleep 1; done
+    echo GABA_NATIVE_DEPLOY_RELEASED
+    exit 0
+}
 # An armed power latch (exit 80/81) keeps respawn from restarting the player
 # even while the smoke gate is still set.
 if [ -e "$POWER_LATCH" ]; then echo GABA_NATIVE_POWER_LATCHED; m6_hold; fi
 # The smoke hold only blocks restarts; it must exist before a power call can run.
 if [ -e "$SMOKE_HOLD" ]; then echo GABA_NATIVE_SMOKE_LATCHED; m6_hold; fi
 # A deployment rollback sets this so respawn cannot relaunch a mixed triple.
-if [ -e "$DEPLOY_STOP" ]; then echo GABA_NATIVE_DEPLOY_STOPPED; m6_hold; fi
+if [ -e "$DEPLOY_STOP" ]; then m6_deploy_hold; fi
 m6_power_request()
 {
     case "$1" in

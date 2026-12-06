@@ -91,9 +91,27 @@ accept.req  restore.req     host requests (presence / contents only)
 `python3 -m unittest discover -s utils/m6-native/tests -p 'test_*.py'` —
 deploy sandbox tests plus the shutdown suite: clean/mixed check, missing
 sandbox root, corrupt backup, install + timeout rollback, accept kept, accept
-refused outside `ACTIVE`, explicit idempotent restore, power-latch clearing,
-leftover staging removal, supervisor sharing the stop marker, and "no PID is
-ever signalled".
+refused outside `ACTIVE`, explicit idempotent restore, power-latch preservation,
+leftover staging removal, supervisor sharing the stop marker, refusal when the
+stop marker cannot be created, refusal of a second concurrent session,
+rollback-only mode rejecting acceptance, reversible deployment hold, and "no PID
+is ever signalled".
+
+## Interlocks that are never cleared implicitly
+
+- `/run/m6-deploy-stop` — the deployment hold. The supervisor **exits** when it
+  disappears, so BusyBox init relaunches the restored files. Permanent holds
+  (power latch, smoke hold) still use `m6_hold()` and never return.
+- `/run/m6-power-request` — the shutdown latch set by a player exit code 80/81.
+  A restore keeps it unless `M6_DEPLOY_CLEAR_POWER=1` is passed explicitly.
+- `$here/lock` (`M6_DEPLOY_LOCK` overrides) — exclusive transaction ownership.
+  A second `start` is refused as `DEPLOY_BUSY`.
+
+Rollback-only mode (`start <budget> rollback-only` or `M6_DEPLOY_ROLLBACK_ONLY=1`)
+rejects acceptance, never clears the power latch, and on the device refuses to
+run outside `/data`. It is the only mode approved for a first on-device
+exercise. `M6_DEPLOY_DEBUG_STDERR=1` keeps the session log on stderr instead of
+`watchdog.log` and exists for tests only.
 
 ## Post-deploy verification (device)
 

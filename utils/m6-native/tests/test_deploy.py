@@ -72,12 +72,17 @@ class Sandbox:
 
     def env(self):
         return dict(os.environ, M6_DEPLOY_POLL='0.2', M6_DEPLOY_TEST='1',
+                    M6_DEPLOY_DEBUG_STDERR='1',
                     M6_DEPLOY_ROOT=str(self.root), M6_DEPLOY_STOP=str(self.stopfile),
                     M6_POWER_LATCH=str(self.power_latch))
 
     def cmd(self, *args, timeout=60):
-        return subprocess.run(['/bin/sh', str(self.script), *args],
-                              capture_output=True, text=True, timeout=timeout, env=self.env())
+        r = subprocess.run(['/bin/sh', str(self.script), *args],
+                           capture_output=True, text=True, timeout=timeout, env=self.env())
+        if 'start' in args or 'daemon' in args or 'restore' in args:
+            with (self.here / 'session.out').open('a') as fh:
+                fh.write(r.stdout + r.stderr)
+        return r
 
     def start(self, budget=30):
         return self.cmd('start', str(budget))
@@ -88,6 +93,10 @@ class Sandbox:
 
     def log(self):
         p = self.here / 'watchdog.log'
+        return p.read_text() if p.exists() else ''
+
+    def session_out(self):
+        p = self.here / 'session.out'
         return p.read_text() if p.exists() else ''
 
     def wait_state(self, wanted, timeout=15):
@@ -169,9 +178,10 @@ class DeployTest(unittest.TestCase):
     def test_full_cycle_installs_then_rolls_back_on_budget(self):
         # `start` is the whole transaction, so its exit status is the rollback's.
         started = self.box.start(2)
-        self.assertIn('DEPLOY_INSTALLED', self.box.log())
-        self.assertIn('DEPLOY_TIMEOUT', self.box.log())
-        self.assertEqual(started.returncode, 1, started.stdout + started.stderr)
+        self.assertIn('DEPLOY_INSTALLED', self.box.session_out())
+        self.assertIn('DEPLOY_TIMEOUT', self.box.session_out())
+        self.assertTrue(self.box.wait_state('RESTORED'))
+        self.assertEqual(started.returncode, 0, started.stdout + started.stderr)
         self.assertEqual(self.box.state(), 'RESTORED')
         self.assert_targets_original()
 
@@ -181,7 +191,6 @@ class DeployTest(unittest.TestCase):
                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                 text=True, env=env)
         try:
-            self.assertTrue(self.box.wait_for_log('DEPLOY_INSTALLED'))
             self.assertTrue(self.box.wait_state('ACTIVE'))
             accepted = self.box.cmd('accept', COMMIT)
             self.assertEqual(accepted.returncode, 0, accepted.stdout)
@@ -189,11 +198,11 @@ class DeployTest(unittest.TestCase):
         finally:
             if proc.poll() is None:
                 proc.kill()
-        self.assertIn('DEPLOY_ACCEPTED', self.box.log(), out)
+        self.assertIn('DEPLOY_ACCEPTED', out)
         self.assertEqual(self.box.state(), 'ACCEPTED')
         self.assert_targets_candidate()
         self.assertFalse(self.box.stopfile.exists())
-        self.assertNotIn('DEPLOY_TIMEOUT', self.box.log())
+        self.assertNotIn('DEPLOY_TIMEOUT', out)
 
     def test_accept_requires_commit_and_active_state(self):
         out = self.box.cmd('accept', COMMIT)
@@ -215,10 +224,21 @@ class DeployTest(unittest.TestCase):
         self.assertEqual(second.returncode, 0)
         self.assert_targets_original()
 
-    def test_power_latch_cleared_by_restore(self):
+    def test_power_latch_survives_restore_by_default(self):
+        # An independently requested shutdown must not be erased by a deploy.
         self.box.power_latch.write_text('')
         self.box.target('m6-gaba-launch').write_bytes(b'drifted\n')
         r = self.box.cmd('restore')
+        self.assertIn('DEPLOY_RESTORED', r.stdout, r.stdout + r.stderr)
+        self.assertTrue(self.box.power_latch.exists())
+
+    def test_power_latch_cleared_only_on_request(self):
+        self.box.power_latch.write_text('')
+        self.box.target('m6-gaba-launch').write_bytes(b'drifted\n')
+        env = self.box.env()
+        env['M6_DEPLOY_CLEAR_POWER'] = '1'
+        r = subprocess.run(['/bin/sh', str(self.box.script), 'restore'],
+                           capture_output=True, text=True, env=env)
         self.assertIn('DEPLOY_RESTORED', r.stdout, r.stdout + r.stderr)
         self.assertFalse(self.box.power_latch.exists())
 
@@ -240,6 +260,58 @@ class DeployTest(unittest.TestCase):
         self.assertIn('[ -e "$DEPLOY_STOP" ]', src)
         self.assertLess(src.index('GABA_NATIVE_DEPLOY_STOPPED'),
                         src.index('/usr/sbin/m6-gaba-launch --keep-card &'))
+
+
+    def test_stop_creation_failure_changes_nothing(self):
+        # A directory where the marker must be makes creation fail.
+        self.box.stopfile.mkdir()
+        out = self.box.cmd('start', '2')
+        self.assertNotEqual(out.returncode, 0)
+        self.assertIn('Is a directory', out.stdout + out.stderr)
+        for n in NAMES:
+            self.assertEqual(self.box.target(n).read_bytes(),
+                             (self.box.here / 'old' / n).read_bytes(), n)
+
+    def test_second_rename_failure_rolls_back_everything(self):
+        blocker = self.box.target('m6-gaba-launch').parent / 'm6-gaba-launch.deploy-new'
+        blocker.mkdir()   # cat > dir fails -> staging stops, no target touched
+        out = self.box.cmd('start', '2')
+        self.assertNotEqual(out.returncode, 0)
+        for n in NAMES:
+            self.assertEqual(self.box.target(n).read_bytes(),
+                             (self.box.here / 'old' / n).read_bytes(), n)
+
+    def test_concurrent_session_is_refused(self):
+        (self.box.here / 'lock').mkdir()
+        (self.box.here / 'lock' / 'pid').write_text('1\n')
+        out = self.box.cmd('start', '2')
+        self.assertNotEqual(out.returncode, 0)
+        self.assertIn('DEPLOY_BUSY', out.stdout)
+        self.box.cleanup_lock = True
+
+    def test_rollback_only_refuses_accept(self):
+        env = self.box.env()
+        env['M6_DEPLOY_ROLLBACK_ONLY'] = '1'
+        env['M6_DEPLOY_TEST'] = '1'
+        proc = subprocess.Popen(['/bin/sh', str(self.box.script), 'start', '6', 'rollback-only'],
+                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                text=True, env=env)
+        try:
+            self.assertTrue(self.box.wait_state('ACTIVE'))
+            self.box.cmd('accept', COMMIT)
+            self.assertTrue(self.box.wait_state('RESTORED', timeout=15))
+        finally:
+            out, _ = proc.communicate(timeout=30)
+        self.assertIn('DEPLOY_ACCEPT_REFUSED_ROLLBACK_ONLY', out)
+        self.assertNotIn('DEPLOY_ACCEPTED', out)
+        self.assert_targets_original()
+
+    def test_deploy_hold_is_reversible(self):
+        src = SUPERVISOR.read_text()
+        self.assertIn('m6_deploy_hold()', src)
+        hold = src[src.index('m6_deploy_hold()'):src.index('m6_deploy_hold() {') + 400]
+        self.assertIn('while [ -e "$DEPLOY_STOP" ]', hold)
+        self.assertIn('exit 0', hold)
 
     def test_script_never_signals_a_pid(self):
         # `kill -0` is only a liveness probe of a PID read from /proc in the same

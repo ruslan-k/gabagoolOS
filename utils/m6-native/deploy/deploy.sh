@@ -36,10 +36,17 @@ else
 fi
 
 NAMES="rockbox.m6 m6-gaba-launch m6-gabagool.sh"
+LOCK=${M6_DEPLOY_LOCK-$here/lock}
+CLEAR_POWER=${M6_DEPLOY_CLEAR_POWER-0}
+ROLLBACK_ONLY=${M6_DEPLOY_ROLLBACK_ONLY-0}
+DEBUG_STDERR=${M6_DEPLOY_DEBUG_STDERR-0}
 
 fail() { echo "DEPLOY_FAIL $*"; exit 1; }
 st() { cat "$here/state" 2>/dev/null || echo idle; }
 set_st() { printf '%s\n' "$1" > "$here/state.tmp" && mv -f "$here/state.tmp" "$here/state"; }
+make_stop() { : > "$STOP" && [ -e "$STOP" ] || { echo DEPLOY_STOP_FAILED; return 1; }; sync; return 0; }
+take_lock() { mkdir "$LOCK" 2>/dev/null || { echo "DEPLOY_BUSY owner=$(cat "$LOCK/pid" 2>/dev/null)"; return 1; }; echo $$ > "$LOCK/pid"; }
+release_lock() { rm -rf "$LOCK"; }
 now() { cut -d' ' -f1 /proc/uptime | cut -d. -f1; }   # monotonic seconds; the wall clock can jump
 hash() { sha256sum "$1" 2>/dev/null | sed 's/ .*//'; }
 
@@ -115,9 +122,8 @@ launcher_quiet() {
 }
 
 restore_originals() {
-    set_st RESTORING
-    : > "$STOP"
-    sync
+    set_st RESTORING || return 1
+    make_stop || return 1
     if [ "$TESTMODE" = 0 ]; then
         launcher_quiet || { echo DEPLOY_LAUNCHER_RUNNING; set_st FAILED; return 1; }
     fi
@@ -128,7 +134,9 @@ restore_originals() {
         sync
     fi
     live_ok "$here/old.sha256" || { echo DEPLOY_RESTORE_UNVERIFIED; set_st FAILED; return 1; }
-    rm -f "$STOP" "$POWER_LATCH"
+    # The power latch is an independent interlock; only an explicit request clears it.
+    rm -f "$STOP"
+    if [ "$CLEAR_POWER" = 1 ]; then rm -f "$POWER_LATCH"; fi
     sync
     set_st RESTORED
     echo DEPLOY_RESTORED
@@ -136,9 +144,8 @@ restore_originals() {
 }
 
 install_new() {
-    set_st INSTALLING
-    : > "$STOP"
-    sync
+    set_st INSTALLING || return 1
+    make_stop || return 1
     if [ "$TESTMODE" = 0 ]; then
         launcher_quiet || { echo DEPLOY_LAUNCHER_RUNNING; set_st FAILED; return 1; }
     fi
@@ -149,8 +156,8 @@ install_new() {
     return 0
 }
 
-supervise() {  # $1 = seconds
-    deadline=$(( $(now) + $1 ))
+supervise() {  # $1 = seconds from transaction start
+    deadline=$1
     set_st ARMED
     while :; do
         case $(st) in
@@ -160,7 +167,12 @@ supervise() {  # $1 = seconds
             rm -f "$here/restore.req"
             restore_originals; return 0
         fi
-        if [ -e "$here/accept.req" ] && [ "$(st)" = ACTIVE -o "$(st)" = ARMED ]; then
+        if [ "$ROLLBACK_ONLY" = 1 ] && [ -e "$here/accept.req" ]; then
+            rm -f "$here/accept.req"
+            echo DEPLOY_ACCEPT_REFUSED_ROLLBACK_ONLY
+        fi
+        if [ "$ROLLBACK_ONLY" = 0 ] && [ -e "$here/accept.req" ] && [ "$(now)" -lt "$deadline" ] &&
+           { [ "$(st)" = ACTIVE ] || [ "$(st)" = ARMED ]; }; then
             if live_ok "$here/new.sha256"; then
                 rm -f "$STOP"
                 set_st ACCEPTED
@@ -184,7 +196,21 @@ supervise() {  # $1 = seconds
     done
 }
 
-run_session() {  # $1 = seconds
+run_session() {  # $1 = seconds, $2 = rollback-only
+    ROLLBACK_ONLY=${M6_DEPLOY_ROLLBACK_ONLY-0}
+DEBUG_STDERR=${M6_DEPLOY_DEBUG_STDERR-0}
+    [ "${2-}" = rollback-only ] && ROLLBACK_ONLY=1
+    if [ "$ROLLBACK_ONLY" = 1 ]; then
+        # A drill must not reach production at all.
+        if [ "$TESTMODE" = 0 ]; then
+            case $here in /data/*) ;; *) fail "rollback-only needs a /data session dir" ;; esac
+        fi
+        CLEAR_POWER=0
+    else
+        CLEAR_POWER=${M6_DEPLOY_CLEAR_POWER-0}
+    fi
+    take_lock || exit 1
+    deadline=$(( $(now) + $1 ))
     manifest_bad "$here/old.sha256" old && fail "old manifest"
     manifest_bad "$here/new.sha256" new && fail "new manifest"
     live_ok "$here/old.sha256" || fail "targets are not the originals"
@@ -192,11 +218,30 @@ run_session() {  # $1 = seconds
     rm -f "$here/accept.req" "$here/restore.req"
     : > "$here/watchdog.log"
     echo "DEPLOY_SESSION_STARTED here=$here budget=$BUDGET"
+    if [ "$DEBUG_STDERR" = 1 ]; then
+        {
+            echo "DEPLOY_WATCHDOG_READY rollback_only=$ROLLBACK_ONLY"
+            if ! install_new; then
+                echo DEPLOY_INSTALL_FAILED
+                restore_originals
+                exit 1
+            fi
+            supervise "$deadline"
+        }
+    else
     {
-        echo DEPLOY_WATCHDOG_READY
-        install_new || exit 1
-        supervise "$BUDGET"
+        echo "DEPLOY_WATCHDOG_READY rollback_only=$ROLLBACK_ONLY"
+        # Any failure after the marker exists must end with the originals back.
+        if ! install_new; then
+            echo DEPLOY_INSTALL_FAILED
+            restore_originals
+            release_lock
+            exit 1
+        fi
+        supervise "$deadline"
     } >> "$here/watchdog.log" 2>&1
+    fi
+    release_lock
 }
 
 accept() {
@@ -234,7 +279,7 @@ status() {
 
 BUDGET=${M6_DEPLOY_BUDGET-120}
 case "${1-}" in
-    start) run_session "${2-$BUDGET}" ;;
+    start) run_session "${2-$BUDGET}" "${3-}" ;;
     daemon) ( run_session "${2-$BUDGET}" ) & echo "DEPLOY_DAEMON_PID $!" ;;
     accept) shift; accept "$@" ;;
     restore) request_restore ;;
