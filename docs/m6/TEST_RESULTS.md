@@ -1,3 +1,24 @@
+## 2026-12-06 boot stub, gate and inittab installed (b0f33f1)
+
+- `VERIFIED` (device) topology corrected: the running handoff root is `/` on
+  `/dev/mmcblk0p43` (`/etc/inittab`, 36 lines, ends `::respawn:/etc/m6-gabagool.sh`);
+  `/data/local/br` is a leftover bind of the blob strip and holds only an old
+  inittab copy. `/m6-cache/compasos/root` exists but is not the live root. The
+  earlier `df` data (290 MB root) that suggested near-full came from a different
+  view; `du -skx /` on the live root is ~126 MB.
+- `VERIFIED` (device) 1,298 stale `/.m6-gabagool-native-*.log` files from
+  Dec 5 removed (5 MB); the two newest kept.
+- `VERIFIED` (device) bootstrap installed atomically (stage → `sha256sum`
+  check → `mv`, 512 KB free-space probe passed): `/etc/m6-brain.sh`
+  `ae8af513…`, `/etc/m6-player-gate.sh` `0f6a8f7f…`, `/etc/inittab`
+  `6dceb90c…`, plus `/etc/m6-gabagool.sh.lkg` `06ed6338…`. Backup of the
+  previous supervisor and inittab in `/data/m6-bootstrap-backup-1796549538/`.
+- `NOT_TESTED` the new boot path in a real boot: it only takes effect on the
+  next boot, and a real power cycle is not yet authorised.
+- `VERIFIED` (host + device) brain semantics on a sandbox copy: healthy start,
+  missing gate → supervisor restored from `.lkg` + `SUPER_HOLD` (start refused
+  while held), four quick deaths → crash loop → hold.
+
 ## 2026-12-06 deploy protocol v2 + space reclamation (7d3b8af)
 
 - `VERIFIED` (host) 49/49 `unittest discover` pass, two consecutive runs, after
