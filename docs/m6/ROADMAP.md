@@ -4,6 +4,10 @@ Scope: `sync/1.2.9-m6`, native Linux 3.18 on the prepared M6, Rockbox/Sloppy. `V
 
 ## P0 — protect the unit and its media
 
+- [x] Diagnose one-shot selector handoff without p28 writes: root-owned `0600` marker booted Linux and was consumed; watchdog returned to Android. See [current evidence](TEST_RESULTS.md).
+- [ ] Bootstrap a **genuine, durable, hash-verified** triple session before native gate autostart; no invented `RESTORED`/`ACCEPTED` state, no persistent default yet. Gate currently holds because `/data/m6-deploy/prod` is absent.
+- [ ] Prove direct launcher/audio on isolated or read-only test media in a bounded one-shot, then review and exercise production rollback, physical screen and long-run playback before enabling the default marker.
+
 - [ ] Fix native shutdown/reboot: the capless sandbox cannot power off the global system; after a shutdown attempt its player spun at ~100% of one core for hours. Keep shutdown authority in the root supervisor, not in the player. Guarded install, backup/readback, real shutdown and cold-start verification.
 - [ ] Verify SD flush/unmount, settings persistence, early-boot guard behavior and rollback on a failed player launch. Never touch user media or publish wireless credentials.
 - [ ] Exercise playback across sample rates, basic controls, pause/stop, route/mute and repeated error/restart paths. Fault injection for ALSA START failure before shipping any change.

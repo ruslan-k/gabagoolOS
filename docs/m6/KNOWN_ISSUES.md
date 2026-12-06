@@ -4,6 +4,12 @@ Statuses are `VERIFIED`, `FAILED`, `BLOCKED`, `NOT_TESTED`, `UNSUPPORTED`. Absen
 
 ## P0
 
+- `VERIFIED` One-shot selector handoff works with root-owned **0600** `boot-once`; 0644 caused an early Android fallback at the second `private_file()` check. Read-only p28 dump confirms selector `/init`, so no p28 changes are required. See the latest [progress](PROGRESS.md).
+- `BLOCKED` Current native boot gate has **no `/data/m6-deploy/prod` session/manifest**. Linux starts but gate correctly refuses to launch a player; the one-shot watchdog returns to Android after ~180 s. Do not fabricate a terminal session or enable a 0600 persistent-default marker. A safe bootstrapping/acceptance and rollback protocol plus direct player proof are required.
+- `NOT_TESTED` Installed boot-accepted marker fix `d7ddd9d` on a launched player: the latest one-shot only exercised the selector and fail-closed gate. Physical audio/screen and long-term run remain open.
+
+Entries below describe earlier revisions; check [PROGRESS.md](PROGRESS.md) for live state.
+
 - `FAILED` **Boot gate currently installed but not executed:** `/etc/inittab` will enter the `ae8af513…` brain / `0f6a8f7f…` gate on next boot. Independent review of commit `2a0e930` found that normal gate waits are counted as failures, causing a false permanent `SUPER_HOLD`, and the brain can restore only one supervisor without locks or hashes. Fixed scripts in pushed commit `0488295` passed 53/53 host tests and an isolated `/run` hardware drill, but are **not yet installed**. Reboot remains **NO-GO** until installed and verified.
 - `BLOCKED` **Deploy state disappears across reboot:** `/run` is tmpfs on the M6, whereas production state/journal/backups currently default to `/run/m6-session/prod`. An interrupted triple could be mixed and appear clean after reboot. No production deployment is permitted until the state/backup is persistent and gate verifies it; initial old supervisor also does not honor deployment STOP and the current lock order prevents acquiring DEPLOY before STOP.
 - `FAILED` **Installed player/supervisor mismatch:** player `a376a886…` contains exit-80/81 shutdown handoff, but installed supervisor `06ed6338…` does not handle those codes; shutdown from the UI cannot be claimed functional. The candidate supervisor arms `/run/m6-smoke-request` and intentionally refuses actual poweroff even after install. Do not attempt real shutdown until the safe handoff is complete and remote power-on/recovery is proven.

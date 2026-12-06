@@ -1,5 +1,14 @@
 # M6 test results
 
+## 2026-12-06 current p28 readback and one-shot handoff (`d7ddd9d`)
+
+- `VERIFIED` Read-only dump of mmcblk0p28: 5,242,880 bytes, SHA-256 `9d99f92273bd02e5a09c1748398dbc05889469a02e71860daa3d9d9e0f63123a`. Parsed uImage/gzip/newc has selector `/init` (28,112 bytes, SHA-256 `69b1991e99f150f91f68f4e9396585b5083af2059cb71ccb72f32438dd267ce0`), byte-identical to `/m6-init-selector` in Android. No partition writes.
+- `VERIFIED` On disk: one-shot marker root:root 0644/17 bytes and ignored default marker root:root 0644/23 bytes. Source `m6-init-gabagool-default.c:123–135` requires 0600 at the second check. One-shot marker chmod 0600 and guard restore to saved 210 s script were read back before reboot. New Linux boot `6931fa88-6dd6-4a8e-b9f3-100bcb547fd0` accepted the flag and reached SSH via ADB forward; marker consumed, watchdog rebooted after ~180 s to Android boot `ad295bf3-116c-4b92-abed-8d6e41d63a60`, `sys.boot_completed=1`. Default marker remains 0644; one-shot flag absent after return.
+- `BLOCKED` Gate under Linux logged `held: no matching committed triple` to uptime 183 s. `/data/m6-deploy/prod` absent; no player launched, so neither the new first-frame marker nor playback was tested on this run. No fake terminal state was written.
+- `VERIFIED` Exact target BusyBox `grep -E '^[0-9a-f]{64}  rockbox.m6$'` matched a 64-digit probe (rc 0). This does **not** prove the gate's missing manifest or playback works.
+- `VERIFIED` Full host suite after the checkpoint: **74/74 pass** in 46.254 s (`python3 -m unittest discover -s utils/m6-native/tests -p 'test_*.py'`); `sh -n` for boot guard and `git diff --check` also pass. A prior invocation was interrupted by its 180 s command timeout and is not evidence of failure. The pre-existing dirty `apps/sloppy/sloppy.c` was left untouched.
+
+
 Historical entries below describe the state **at the time of that test**; their "currently installed" labels are not the live state. See [PROGRESS.md](PROGRESS.md) for current hashes and GO/NO-GO.
 
 ## 2026-12-06 independent gate review and isolated M6 rerun (`0488295`)

@@ -79,6 +79,8 @@ adb -s "$SERIAL" reboot
 
 Confirm BusyBox PID 1, visible GabagoolOS, a real headphone track, and automatic Android return after about 180 seconds with the one-shot flag absent. If any of those fail, restore the V3 preimage or use the rollback ZIP; do not enable the persistent marker.
 
+**Preflight on this revision:** the selector checks `boot-once` *twice*. Exact content alone passes the first read, but the second requires root-owned mode `0600`; `0644` falls back to Android without consuming the flag or appending a persistent selector log. Read back the final flag mode before reboot. A Linux boot may still fail closed if `/data/m6-deploy/prod` lacks a committed triple; that is not a selector failure and must not be bypassed with a fake session. See [current progress](../../docs/m6/PROGRESS.md).
+
 Only after that test, while in Android rescue with no one-shot flag, enable the default marker atomically. The commands below affect **only the selector's file inside the prepared internal root**, not p3 or user SD content:
 
 ```sh

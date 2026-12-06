@@ -43,6 +43,8 @@ Status vocabulary: **VERIFIED**, **FAILED**, **BLOCKED**, **NOT_TESTED**, **UNSU
 - **NOT_TESTED** — Battery percent, charging, low-battery shutdown.
 - **FAILED** — Installed old build's shutdown: screen dark, process spinning at 99.8% of one core. Candidate software first frame and rollback were verified, but physical shutdown remains NOT_TESTED.
 - **NOT_TESTED** — Reboot, cold start, early-boot guards, and recovery after physical poweroff.
+- **VERIFIED** — Root-owned 0600 one-shot Linux handoff from p28 selector (boot `6931fa88…`), auto-return to Android after ~180 s, and consumed flag; this does **not** verify player autostart, full reboot/cold start, audio or screen.
+- **BLOCKED** — Current player autostart: missing persistent `/data/m6-deploy/prod` manifest; gate fails closed on physical M6. See [TEST_RESULTS.md](TEST_RESULTS.md).
 - **NOT_TESTED** — Settings persist after reboot.
 - **NOT_TESTED** — Theme, language, layouts, lock/Now Playing.
 - **NOT_TESTED** — UI input-to-present p50/p95/p99, stalls.
