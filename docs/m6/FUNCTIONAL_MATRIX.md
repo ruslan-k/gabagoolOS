@@ -7,7 +7,7 @@ Status vocabulary: **VERIFIED**, **FAILED**, **BLOCKED**, **NOT_TESTED**, **UNSU
 ### Audio
 
 - **VERIFIED** — MP3 headphone, 44.1 kHz (owner heard MP3 on 2026-12-05; one track and route only, not a fresh test).
-- **NOT_TESTED** — FLAC / lossless.
+- **BLOCKED (was: only MP3 installed)** — FLAC / lossless. Found 2026-12-06: `/opt/gabagool/codecs/` on the device held **one** file, `mpa.codec`, so every format but MP3 had no decoder to load — `lc_open()` (`firmware/target/hosted/lc-unix.c`) resolves each codec under `/opt/gabagool/codecs/`, and the folder is not shipped by any script. All 42 codecs from the ARM build were copied in (`codecs.bak-one` keeps the single-file folder); every one of the 42 loads under the player's own musl loader (`libc.so --list <codec>` => `libc.so => …`), so the ABI is right. Playback itself is still unverified: needs a file and a screen.
 - **NOT_TESTED** — WAV / PCM.
 - **NOT_TESTED** — AAC / M4A.
 - **NOT_TESTED** — OGG / Opus.

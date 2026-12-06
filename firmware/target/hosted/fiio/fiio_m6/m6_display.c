@@ -105,15 +105,32 @@ static int present(struct m6_display *d) {
        fcntl(d->s[d->active].fence,F_GETFD)<0) {
         close(d->s[d->active].fence);d->s[d->active].fence=-1;
     }
-    if(ioctl(d->fb,M6_IOCTL_WIN_CONFIG,&config)<0){perror("M6 WIN_CONFIG");return -1;}
+    if(ioctl(d->fb,M6_IOCTL_WIN_CONFIG,&config)<0){
+        perror("M6 WIN_CONFIG");
+        /* The DECON stops answering when Android's framework is taken down
+           around it (m6-hosted-run.sh stops the framework, 2026-12-07:
+           "M6 WIN_CONFIG: Bad file descriptor" at frame 191, and EBADF is not
+           a fence problem — our fb0 fd was never closed by us). Retrying a
+           dead transport every frame only fills the log. Mark the display
+           failed and return 0: lcd-m6.c exits the player on any negative
+           return, and a dead panel must not take playback with it. The open
+           failure still exits, so a missing DECON is reported as before. */
+        d->failed=1;
+        return 0;   /* the caller treats <0 as "stop the player": frames are all we lose */
+    }
     ++d->frames;
     /* A present with no fence returns -1 and cost the player its life once
        (M6, 2026-12-05: "M6 display present: No such file or directory" then
        exit). WIN_CONFIG already succeeded, so the frame is on its way; a
        missing fence only means there is nothing to wait on. Neither case is
        fatal — the same rule the dead-fence path below follows. */
-    if(config.fence>=0 && fcntl(config.fence,F_GETFD)<0) {
-        close(config.fence);config.fence=-1;
+    /* The vendor ioctl reports "no fence" as 0, not -1 (proved 2026-12-07:
+       "M6 retire unexpected fd=0 name=/dev/null" — 0 is a real fd in this
+       process, so the >=0 test kept it). Both zeros mean the same thing:
+       nothing to wait on. */
+    if(config.fence==0 || (config.fence>=0 && fcntl(config.fence,F_GETFD)<0)) {
+        if(config.fence>0) close(config.fence);
+        config.fence=-1;
     }
     s->fence=config.fence;
     if(d->active>=0) {
