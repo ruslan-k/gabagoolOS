@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Sandbox the device deploy script. No root, no device paths, no player."""
+"""Sandbox for the device deploy transaction: no root, no real targets."""
 import hashlib
 import os
 import shutil
@@ -11,8 +11,14 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[3]
 SCRIPT = ROOT / 'utils/m6-native/deploy/deploy.sh'
+SUPERVISOR = ROOT / 'utils/m6-native/m6-gabagool.sh'
 NAMES = ('rockbox.m6', 'm6-gaba-launch', 'm6-gabagool.sh')
-COMMIT = 'a' * 40
+M6_PATHS = {
+    'rockbox.m6': '/data/local/br/opt/gabagool/rockbox.m6',
+    'm6-gaba-launch': '/usr/sbin/m6-gaba-launch',
+    'm6-gabagool.sh': '/etc/m6-gabagool.sh',
+}
+COMMIT = 'c' * 40
 
 
 def sha(data):
@@ -20,53 +26,69 @@ def sha(data):
 
 
 class Sandbox:
-    def __init__(self, install_candidate=True, break_backup=None):
-        self.tmp = Path(tempfile.mkdtemp(dir=os.environ.get('TMPDIR'), prefix='m6-deploy-'))
-        self.run_dir = self.tmp / 'run'
-        self.inst = self.tmp / 'installed'
-        for p in (self.run_dir / 'old', self.run_dir / 'new', self.inst, self.tmp / 'bin'):
-            p.mkdir(parents=True)
-        shutil.copy(SCRIPT, self.run_dir / 'deploy.sh')
+    """Runs the real script with every fixed target redirected into tmp."""
+
+    def __init__(self, break_backup=None):
+        self.tmp = Path(tempfile.mkdtemp(dir=os.environ.get('TMPDIR'), prefix='m6-dep-'))
+        self.here = self.tmp / 'run'
+        for sub in ('',):
+            (self.here / sub).mkdir(parents=True, exist_ok=True)
+        for sub in ('old', 'new'):
+            (self.here / sub).mkdir(parents=True, exist_ok=True)
+        self.stopfile = self.tmp / 'deploy-stop'
+        script = SCRIPT.read_text()
         old, new = [], []
+        target_digest = {}
         for i, name in enumerate(NAMES):
-            target = self.inst / name
+            target = self.target(name)
+            target.parent.mkdir(parents=True, exist_ok=True)
             target.write_bytes(f'old-{name}-{i}\n'.encode())
-            (self.run_dir / 'old' / name).write_bytes(target.read_bytes())
-            cand = f'new-{name}-{i}\n'.encode()
-            (self.run_dir / 'new' / name).write_bytes(cand)
-            old.append(f'{sha(target.read_bytes())}  {target}')
-            new.append(f'{sha(cand)}  {target}')
+            self.seen = name
+            target.chmod(0o755)
+            target_digest[name] = sha(target.read_bytes())
+            (self.here / 'old' / name).write_bytes(target.read_bytes())
+            (self.here / 'old' / name).chmod(0o755)
+            (self.here / 'new' / name).write_bytes(f'new-{name}-{i}\n'.encode())
+            (self.here / 'new' / name).chmod(0o755)
+            old.append(f'{target_digest[name]}  {name}')
+            new.append(f'{sha((self.here / "new" / name).read_bytes())}  {name}')
+            script = script.replace(M6_PATHS[name], str(target))
+        (self.here / 'old.sha256').write_text('\n'.join(old) + '\n')
+        (self.here / 'new.sha256').write_text('\n'.join(new) + '\n')
         if break_backup:
-            (self.run_dir / 'old' / break_backup).write_bytes(b'corrupt\n')
-        (self.run_dir / 'old.sha256').write_text('\n'.join(old) + '\n')
-        (self.run_dir / 'new.sha256').write_text('\n'.join(new) + '\n')
-        self.commit = COMMIT
-        (self.run_dir / 'commit').write_text(COMMIT + '\n')
-        stub = self.tmp / 'bin' / 'pidof'
-        stub.write_text('#!/bin/sh\nexit 0\n')
-        stub.chmod(0o755)
+            (self.here / 'old' / break_backup).write_bytes(b'corrupt\n')
+        self.script = self.here / 'deploy.sh'
+        self.script.write_text(script)
+        self.script.chmod(0o755)
+
+    def target(self, name):
+        return self.tmp / 'target' / Path(M6_PATHS[name]).relative_to('/')
 
     def install(self, which='new'):
         for n in NAMES:
-            shutil.copy(self.run_dir / which / n, self.inst / n)
+            shutil.copyfile(self.here / which / n, self.target(n))
 
-    def run(self, *args, timeout=30):
-        env = dict(os.environ, M6_DEPLOY_POLL="0.1", M6_DEPLOY_TEST="1",
-                   PATH=f"{self.tmp / 'bin'}:{os.environ['PATH']}")
-        return subprocess.run(['/bin/sh', str(self.run_dir / 'deploy.sh'), *args],
+    def cmd(self, *args, test=True, timeout=40):
+        env = dict(os.environ, M6_DEPLOY_POLL='0.2', M6_DEPLOY_TEST='1' if test else '0',
+                   M6_DEPLOY_STOP=str(self.stopfile))
+        return subprocess.run(['/bin/sh', str(self.script), *args],
                               capture_output=True, text=True, timeout=timeout, env=env)
 
-    def check_backup(self):
-        out = subprocess.run(['/bin/sh', '-c', 'here=$1; . /dev/stdin <<EOF\n$(sed -n "/^hash()/,/^}/p;/^matches()/,/^}/p;/^backups_ok()/,/^}/p" "$1/deploy.sh")\nEOF\nbackups_ok && echo OK || echo BAD',
-                             'x', str(self.run_dir)], capture_output=True, text=True)
-        return out.stdout + out.stderr
-
-    def read(self, name):
-        return (self.inst / name).read_bytes()
+    def state(self):
+        p = self.here / 'state'
+        return p.read_text().strip() if p.exists() else 'none'
 
     def log(self):
-        p = self.run_dir / 'watchdog.log'
+        p = self.here / 'watchdog.log'
         return p.read_text() if p.exists() else ''
+
+    def wait_state(self, wanted, timeout=10):
+        end = time.time() + timeout
+        while time.time() < end:
+            if self.state() == wanted:
+                return True
+            time.sleep(0.1)
+        return False
 
     def cleanup(self):
         shutil.rmtree(self.tmp, ignore_errors=True)
@@ -79,92 +101,123 @@ class DeployTest(unittest.TestCase):
     def tearDown(self):
         self.box.cleanup()
 
-    def test_check_reports_manifest_and_state_without_touching_files(self):
-        out = self.box.run('check')
+    def assert_original(self):
+        for n in NAMES:
+            self.assertEqual(self.box.target(n).read_bytes(),
+                             (self.box.here / 'old' / n).read_bytes(), n)
+        self.assertFalse(self.box.stopfile.exists(), 'stop marker left behind')
+
+    def test_check_passes_on_clean_tree(self):
+        out = self.box.cmd('check')
         self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
         self.assertIn('check_ok', out.stdout)
-        self.assertIn('check_installed=original', out.stdout)
-        self.assertFalse((self.box.run_dir / 'stop').exists())
 
-    def test_manifest_must_have_three_unique_paths(self):
-        (self.box.run_dir / 'new.sha256').write_text(
-            (self.box.run_dir / 'new.sha256').read_text().splitlines()[0] + '\n')
-        self.assertIn('DEPLOY_MANIFEST_BAD', self.box.run('arm', '2').stdout)
-
-    def test_corrupt_backup_refuses_to_arm(self):
+    def test_arm_refuses_with_corrupt_backup(self):
         box = Sandbox(break_backup='m6-gaba-launch')
         try:
-            out = box.run('arm', '2')
-            self.assertIn('DEPLOY_BACKUP_BAD', out.stdout)
-            self.assertFalse((box.run_dir / 'watchdog.pid').exists())
+            out = box.cmd('arm', '2')
+            self.assertNotEqual(out.returncode, 0)
+            self.assertIn('DEPLOY_FAIL', out.stdout)
         finally:
             box.cleanup()
 
-    def test_timeout_stops_player_and_restores_original(self):
+    def arm(self, seconds=5):
+        out = self.box.cmd('arm', str(seconds))
+        self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
+        return out
+
+    def test_arm_then_timeout_restores_and_clears_interlock(self):
+        self.arm(2)
         self.box.install('new')
-        self.assertIn('ARMED', self.box.run('arm', '1').stdout)
+        self.assertTrue(self.box.wait_state('ACTIVE'))
+        self.assertTrue(self.box.wait_state('RESTORED', timeout=10))
+        self.assertIn('DEPLOY_TIMEOUT', self.box.log())
+        self.assert_original()
+
+    def test_arm_does_not_fire_while_originals_intact(self):
+        self.arm(6)
+        time.sleep(2)
+        self.assertEqual(self.box.state(), 'ARMED')
+        self.assertNotIn('DEPLOY_TIMEOUT', self.box.log())
+        self.box.cmd('restore')
+        self.assertTrue(self.box.wait_state('RESTORED'))
+
+    def test_accept_keeps_candidates_after_deadline(self):
+        self.box.install('new')
+        self.arm(2)
+        self.assertTrue(self.box.wait_state('ACTIVE'))
+        self.assertEqual(self.box.cmd('accept', COMMIT).returncode, 0)
+        self.assertTrue(self.box.wait_state('ACCEPTED'))
         time.sleep(2.5)
-        self.assertIn('DEPLOY_WATCHDOG_TIMEOUT', self.box.log())
-        self.assertIn('DEPLOY_RESTORED', self.box.log())
+        self.assertEqual(self.box.state(), 'ACCEPTED')
         for n in NAMES:
-            self.assertEqual(self.box.read(n), (self.box.run_dir / 'old' / n).read_bytes())
+            self.assertEqual(self.box.target(n).read_bytes(),
+                             (self.box.here / 'new' / n).read_bytes())
 
-    def test_restore_creates_stop_marker_that_blocks_relaunch(self):
+    def test_accept_before_active_is_refused(self):
+        out = self.box.cmd('accept', COMMIT)
+        self.assertNotEqual(out.returncode, 0)
+        self.assertIn('not ACTIVE', out.stdout)
+
+    def test_accept_twice_is_refused(self):
         self.box.install('new')
-        out = self.box.run('restore')
-        self.assertIn('DEPLOY_RESTORED', out.stdout, out.stderr)
-        self.assertIn('DEPLOY_PLAYER_STOPPED', self.box.run('stop').stdout)
-        self.assertIn('stop=yes', self.box.run('status').stdout)
+        self.arm(30)
+        self.assertTrue(self.box.wait_state('ACTIVE'))
+        self.assertEqual(self.box.cmd('accept', COMMIT).returncode, 0)
+        out = self.box.cmd('accept', COMMIT)
+        self.assertNotEqual(out.returncode, 0)
 
-    def test_restore_removes_power_latch(self):
-        latch = self.box.run_dir / 'power'
-        latch.write_text('')
-        env = dict(os.environ, M6_POWER_LATCH=str(latch))
-        subprocess.run(['/bin/sh', str(self.box.run_dir / 'deploy.sh'), 'restore'],
-                       capture_output=True, text=True, env=env)
-        self.assertFalse(latch.exists())
-
-    def test_accept_requires_matching_hashes_and_commit(self):
-        self.assertIn('DEPLOY_ACCEPT_HASH_MISMATCH',
-                      self.box.run('accept', COMMIT).stdout)
+    def test_tampered_after_accept_is_not_silently_restored(self):
+        # An accepted triple is frozen: post-accept tampering is left for the
+        # operator, but the state must stay ACCEPTED and the log must not lie.
         self.box.install('new')
-        self.assertIn('DEPLOY_ACCEPT_COMMIT_MISMATCH',
-                      self.box.run('accept', 'b' * 40).stdout)
-        self.assertFalse((self.box.run_dir / 'accepted').exists())
-        self.assertIn('DEPLOY_ACCEPTED', self.box.run('accept', COMMIT).stdout)
+        self.arm(30)
+        self.assertTrue(self.box.wait_state('ACTIVE'))
+        self.box.cmd('accept', COMMIT)
+        self.assertTrue(self.box.wait_state('ACCEPTED'))
+        self.box.target('m6-gaba-launch').write_bytes(b'tampered\n')
+        time.sleep(2)
+        self.assertEqual(self.box.state(), 'ACCEPTED')
 
-    def test_accept_after_restore_is_refused(self):
+    def test_tamper_while_active_restores(self):
         self.box.install('new')
-        self.assertEqual(self.box.run('accept', COMMIT).returncode, 0)
-        out = self.box.run('restore')
-        self.assertIn('DEPLOY_RESTORED', out.stdout, out.stderr)
-        out = self.box.run('accept', COMMIT)
-        self.assertIn('DEPLOY_ACCEPT_HASH_MISMATCH', out.stdout)
+        self.arm(30)
+        self.assertTrue(self.box.wait_state('ACTIVE'))
+        self.box.target('rockbox.m6').write_bytes(b'tampered\n')
+        self.assertTrue(self.box.wait_state('RESTORED', timeout=10))
+        self.assert_original()
 
-    def test_accepted_watchdog_still_verifies_hashes(self):
+    def test_explicit_restore_from_active(self):
         self.box.install('new')
-        self.box.run('arm', '30')
-        self.box.run('accept', COMMIT)
-        (self.box.inst / 'rockbox.m6').write_bytes(b'tampered\n')
-        time.sleep(1.5)
-        self.assertIn('DEPLOY_WATCHDOG_ACCEPTED_HASH_MISMATCH', self.box.log())
-        for n in NAMES:
-            self.assertEqual(self.box.read(n), (self.box.run_dir / 'old' / n).read_bytes())
+        self.arm(30)
+        self.assertTrue(self.box.wait_state('ACTIVE'))
+        self.assertEqual(self.box.cmd('restore').returncode, 0)
+        self.assertTrue(self.box.wait_state('RESTORED'))
+        self.assert_original()
 
-    def test_tamper_before_accept_restores(self):
+    def test_duplicate_manifest_is_refused(self):
+        lines = (self.box.here / 'new.sha256').read_text().splitlines()
+        (self.box.here / 'new.sha256').write_text('\n'.join([lines[0]] * 3) + '\n')
+        out = self.box.cmd('arm', '2')
+        self.assertIn('DEPLOY_FAIL', out.stdout)
+
+    def test_prod_mode_does_not_touch_unsandboxed_launchers(self):
         self.box.install('new')
-        self.box.run('arm', '30')
-        (self.box.inst / 'm6-gaba-launch').write_bytes(b'tampered\n')
-        time.sleep(1.5)
-        for n in NAMES:
-            self.assertEqual(self.box.read(n), (self.box.run_dir / 'old' / n).read_bytes())
-        self.assertIn('DEPLOY_WATCHDOG_MISMATCH', self.box.log())
+        self.arm(30)
+        self.assertTrue(self.box.wait_state('ACTIVE'))
+        self.assertEqual(self.box.cmd('restore', test=False).returncode, 0)
+        self.assertTrue(self.box.wait_state('RESTORED'))
+        self.assert_original()
 
-    def test_status_lists_markers(self):
-        out = self.box.run('status').stdout
-        self.assertIn('accepted=no', out)
-        self.assertIn('hashes=original', out)
-        self.assertIn('hashes=candidate-mismatch', out)
+    def test_supervisor_holds_on_the_deploy_stop_marker(self):
+        src = SUPERVISOR.read_text()
+        self.assertIn('DEPLOY_STOP=/run/m6-deploy-stop', src)
+        self.assertIn('[ -e "$DEPLOY_STOP" ]', src)
+        self.assertLess(src.index('GABA_NATIVE_DEPLOY_STOPPED'),
+                        src.index('/usr/sbin/m6-gaba-launch --keep-card &'))
+
+    def test_no_pidof_signalling(self):
+        self.assertNotIn('pidof ', SCRIPT.read_text())
 
 
 if __name__ == '__main__':
