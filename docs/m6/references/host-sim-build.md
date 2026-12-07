@@ -42,6 +42,21 @@ device and asks for `mipsel-rockbox-linux-gnu-gcc`.
 
 ## What still blocks the build
 
+Status at `f0ad9eb`: the language files generate correctly once `make.dep` and
+the stale `apps/features` are removed (`make.dep` pins a dependency on
+`m6_display.h` that no longer exists). `video_menu.c:124` is fixed. What is left
+is M6-only code compiled unconditionally for the sim target:
+`m6_headphones_inserted()` in `sloppy_settings.inc:2031`, and `syscall(SYS_gettid)`
+in `sloppy_art.c`, `sloppy_png.c`, `sloppy_libjob.c`, `sloppy_epub.c` — glibc hides
+the `syscall` prototype when `unistd.h` is reached under a strict-ANSI path, which
+the Rockbox include order triggers here but not in the musl cross build.
+
+Note this simulator has never built in this fork: `git log --all --grep=simulator`
+finds only the docs above. Treating it as a prerequisite for art tests was
+overreach — it is its own piece of work.
+
+## Original notes
+
 `make` in that directory fails for three reasons unrelated to each other, none
 of them art:
 
