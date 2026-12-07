@@ -1,5 +1,26 @@
 # M6 test results
 
+## 2026-12-07 — continuation-flag check abandoned, with the reason
+
+Attempted after review, then reverted; the tree is back at `f1ca2e8`.
+
+The proposed check ("a page may only claim to continue an open packet") cannot
+fire in this reader:
+
+- `ogg_file_read()` reads a page header only inside
+  `if (packet_remaining <= 0) { if (packet_ended) break; ... }`.
+- While a packet spans pages, `packet_remaining > 0`, so no header is read and
+  no flag can be inspected.
+- Once a packet has ended, the reader breaks out, so the next page's flag is
+  never reached either.
+
+The fixture itself built and behaved (page A: flags 0x02, last lace 255; page B:
+flags 0x01), but both the honest and the lying file produced the same 568 bytes,
+because the second page is not read on that path at all.
+
+Three attempts were spent here before the reason was found by reading the call
+sequence rather than by trying more variants. Recorded so it is not retried.
+
 ## 2026-12-07 — Ogg page version (`fc70010`)
 
 `HOST_VERIFIED`, Linux host.
