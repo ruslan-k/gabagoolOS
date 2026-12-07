@@ -131,8 +131,9 @@ python3 apps/sloppy/tests/ogg_picture_fixture.py "$CROSS" /tmp/vorbis-picture.og
 # a small cover whose block claims 32 bytes it does not carry: the total still
 # fits the command, so only the arithmetic can catch it
 # The lie has to be larger than the comment can hold, or the bytes really are
-# there and the block is honest: the comment is ~800 letters, so about 600
-# bytes of picture.  These declare a few bytes past that.
+# there and the block is honest.  The small cover's block needs 748 letters of
+# a 796-letter comment, so a few extra bytes still fit -- only a declaration
+# past the comment's end is a lie.  Two sizes, both past it.
 python3 apps/sloppy/tests/ogg_picture_fixture.py "$CROSS" /tmp/vorbis-picture-lie3.ogg \
     --jpeg "$PIC" --pages 4 --lie 600 >/dev/null
 python3 apps/sloppy/tests/ogg_picture_fixture.py "$CROSS" /tmp/vorbis-picture-lie.ogg \

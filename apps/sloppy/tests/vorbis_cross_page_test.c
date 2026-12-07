@@ -237,6 +237,7 @@ int main(int argc, char **argv)
         const char *pic = getenv("VORBIS_PIC") ? getenv("VORBIS_PIC") : "/tmp/vorbis-picture.ogg";
         long rp = read_tags_from(pic, &id3, title, artist);
 
+        CHECK(rp != -1);
         if (rp != -1)
         {
             char enc[4096], raw[3000];
@@ -284,6 +285,7 @@ int main(int argc, char **argv)
             const char *big = getenv("VORBIS_PIC_BIG") ? getenv("VORBIS_PIC_BIG") : "/tmp/vorbis-picture-big.ogg";
             long rb = read_tags_from(big, &id3, title, artist);
 
+            CHECK(rb != -1);   /* a missing fixture is a failure, not a skip */
             if (rb != -1)
             {
                 CHECK(rb > 0);
@@ -298,6 +300,7 @@ int main(int argc, char **argv)
          * announced: those bytes are the tags after it, not pixels. */
         const char *lie3 = getenv("VORBIS_PIC_LIE3") ? getenv("VORBIS_PIC_LIE3") : "/tmp/vorbis-picture-lie3.ogg";
         long rl3 = read_tags_from(lie3, &id3, title, artist);
+        CHECK(rl3 != -1);
         if (rl3 != -1)
         {
             /* three bytes over is still a lie: the comment is cut short and
@@ -310,6 +313,7 @@ int main(int argc, char **argv)
         const char *lie = getenv("VORBIS_PIC_LIE") ? getenv("VORBIS_PIC_LIE") : "/tmp/vorbis-picture-lie.ogg";
         long rl = read_tags_from(lie, &id3, title, artist);
 
+        CHECK(rl != -1);
         if (rl != -1)
         {
             CHECK(rl > 0);
