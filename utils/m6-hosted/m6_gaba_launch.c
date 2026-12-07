@@ -512,6 +512,9 @@ int main(int argc,char **argv) {
     sigset_t blocked,previous;
     prepare_signals(&blocked,&previous);
     int ready[2];if(pipe2(ready,O_CLOEXEC)<0)fail("pipe");
+    /* Removed before the fork: if the child dies before it creates its own log,
+     * the scan must find nothing, not last session's frames. */
+    if(candidate)unlink(logpath);
     pid_t p=fork();if(p<0)fail("fork");
     if(p>0) {
         close(ready[1]);
