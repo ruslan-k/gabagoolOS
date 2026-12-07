@@ -36,9 +36,17 @@ The unit runs the player from the internal root. To replace it:
    by sha1 before touching the target, copies the old binary to
    `<target>.bak-<epoch>` and checks that backup's sha1 against the file it
    replaced, renames the new binary into place and reads the sha1 back. A
-   read-back that is neither the old nor the new binary restores the backup and
-   fails. It does **not** run the player: a replacement is not a passing
-   verdict.
+   read-back that is neither the old nor the new binary restores the backup
+   atomically and fails. It says `ALREADY_INSTALLED` and does nothing when the
+   target already holds the artifact, and `RECOVERY_REQUIRED` when it cannot
+   establish what state the target is in - in that case it stops touching the
+   tree and points at the backup instead of guessing. It does **not** run the
+   player: a replacement is not a passing verdict.
+
+   Host tests drive it against a fake `adb` (`tests/run-m6-update-test.sh`, 29
+   checks: dry run, bad sha, traversal and shell metacharacters in paths, wrong
+   model, missing target, missing and flat battery, already-installed, a
+   poisoned read-back that must restore, mode preservation, no leftovers).
 
    The target is explicit on purpose. The same tool installed and then restored
    the candidate tree on the bench unit (`alpha.2` -> `alpha.1` -> `alpha.2`,
