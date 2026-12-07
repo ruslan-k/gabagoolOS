@@ -931,3 +931,15 @@ Every track advanced ~90 k frames in 2 s (~45 k/s at 44.1 kHz), state never
 left RUNNING, and the log had zero `xrun`/`underrun`/decoder-error lines.
 DEVICE_PLAYBACK_VERIFIED (frames + state + identity) for all seven; physical
 audibility still needs the jack plugged in.
+
+### 2026-12-07 — damaged-file negative control (candidate dfa290ef)
+
+Card with one good MP3 (5 s) and one truncated copy of it (2000 bytes, header
+intact, frames cut off):
+
+* the library indexes both (`2 songs`) — an MP3 with a valid first frame is a
+  track even when the body is missing, which is the honest outcome;
+* `play 0` → `/Music/good.mp3`, plays;
+* `play 1` → `/Music/bad.mp3` starts, then `track: -` 1.2 s later: the decoder
+  runs out of data and the player ends the track;
+* no crash, no hang, the session process exits on its own.
