@@ -1,5 +1,19 @@
 # M6 test results
 
+## 2026-12-07 — cover sizing (`f7c3183`)
+
+`HOST_VERIFIED`, Linux host, no device run.
+
+- `run-art-alloc-test.sh` takes `stb_fit565()` out of `sloppy_art.c` and drives
+  it directly. Requests: 1x1 -> 2 B, 240x240 -> 115200 B, 4000x3000 -> 86400 B,
+  30000x30000 -> 115200 B, 16666x240 -> 1440 B, 240x16666 -> 1440 B,
+  4000x1 -> 480 B. All within `fit*fit*2`. A refused allocation returns NULL
+  with the caller's `out_w`/`out_h` untouched. A 10x6 image is not upscaled.
+- The 16666x240 case is the defect: before the fix it requested 7.6 MB, since
+  only the short side was capped.
+- M6 build: `rockbox.m6` `879ecd649d56d2f8…`. One pre-existing `stb_image.h`
+  `-Wunused-function` warning, unrelated to this change.
+
 ## 2026-12-07 — host checkpoint at `4f8ae1b`
 
 All green, Linux host, gcc/shell only, no device run:
