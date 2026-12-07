@@ -30,16 +30,31 @@ Tests: `tests/run-all-host-tests.sh` runs six suites plus the unittest tree.
 `candidate_verdict()`; `tests/run-soak-monitor-test.sh` drives advancing,
 frozen, stale-XRUN, swapped-pid and no-PCM cases with a fake player.
 
-Open from the review, accepted rather than fixed:
+A second review returned **NO-GO** for the first device run. Rechecked each
+item; all but two held, and those were fixed at `746df32`:
 
-- the sandbox does not make the musl rootfs read-only, so a candidate can write
-  under `/data/local/br`. It cannot reach user music or settings, but it could
-  replace the installed binary.
-- the pass criterion reads the player's own stderr. A player that lied would
-  pass; nothing cheaper than a screenshot can tell.
-- `M6_SESSION_BASE` is now honoured only by the self-checks.
-- the hash/exec window is closed for attribution (rehash after the session),
-  not for prevention.
+- **the persistent root was writable.** Dropping capabilities removes
+  `CAP_DAC_OVERRIDE`, but the player is still uid 0 and
+  `/data/local/br/opt/gabagool/rockbox.m6` is `-rwxr-xr-x root root` — writing
+  it is ordinary ownership, not a capability. Candidate mode now binds the root
+  onto itself and remounts it read-only; the scratch, card, `/sys` and `/proc`
+  are separate mounts.
+- **the verdict log was inside the sandbox.** It lived in the scratch, which is
+  chrooted to `/usr/data`, so the candidate could unlink it or replace it with
+  a symlink or a FIFO before the supervisor re-read the path: a false pass, a
+  follow out of the sandbox, or a supervisor blocked for ever. It now lives
+  beside the record under `/data`, unreachable after chroot.
+- nothing closed inherited descriptors before exec; no deadline (now
+  `--timeout`, default 120 s, `SIGALRM` kills the child and exits 4);
+  `--keep` accepted a symlink as the scratch; `sha256_file()` ignored
+  `ferror()`.
+
+Left open, with reasons:
+
+- a hash taken before and after cannot see an artifact swapped and restored in
+  between.
+- a player that lied on stderr would pass. Only a screenshot can settle that,
+  which is what the device run is for.
 
 ## 2026-12-07 — the device is measurable again (`76ac9ac`)
 
