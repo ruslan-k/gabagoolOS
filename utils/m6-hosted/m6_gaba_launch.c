@@ -13,6 +13,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/file.h>
+#include <sys/resource.h>
 #include <sys/mount.h>
 #include <sys/statfs.h>
 #include <sys/prctl.h>
@@ -35,6 +36,74 @@ static void stop_child(int sig) {
     (void)sig;
     if(child_pid>0)kill(child_pid,SIGKILL);
     errno=saved_errno;
+}
+/* Close everything that could carry a writable handle past the chroot.  A
+ * fixed 3..255 range is an assumption, and a descriptor above it survives;
+ * the list comes from /proc/self/fd instead.  The two backlight descriptors
+ * are kept on purpose - they are opened before the chroot and used after it. */
+static void close_inherited_fds(void) {
+    static int fds[4096];
+    DIR *d=opendir("/proc/self/fd");
+    if(!d) {                       /* no /proc: the limit is the only bound */
+        for(int fd=3;fd<256;fd++)
+            if(fd!=M6_BRIGHTNESS_FD&&fd!=M6_POWER_FD)close(fd);
+        return;
+    }
+    int self=dirfd(d),n=0;
+    struct dirent *e;
+    while((e=readdir(d))&&n<(int)(sizeof fds/sizeof *fds)) {
+        if(e->d_name[0]=='.')continue;
+        int fd=atoi(e->d_name);
+        if(fd<=2||fd==self||fd==M6_BRIGHTNESS_FD||fd==M6_POWER_FD)continue;
+        fds[n++]=fd;
+    }
+    closedir(d);                   /* closes `self` as well */
+    for(int i=0;i<n;i++)close(fds[i]);
+}
+/* The sweep, proved with a real exec: the list below is what the shell
+ * inherited after close_inherited_fds(), not what we think it should be. */
+static int fd_check(const char *dir) {
+    int fails=0;
+    #define FC(x,msg) do{ if(!(x)){printf("FAIL %s\n",msg);fails++;} }while(0)
+    char out[600];
+    snprintf(out,sizeof out,"%s/fds.txt",dir);
+    struct rlimit rl={4096,4096};
+    setrlimit(RLIMIT_NOFILE,&rl);   /* only so 1024 can exist at all */
+
+    int canary=open("/dev/null",O_WRONLY);
+    if(canary<0){printf("FAIL cannot open canary\n");return 1;}
+    int want[]={42,256,1024};
+    for(unsigned i=0;i<3;i++) dup2(canary,want[i]);
+    int bl=open("/dev/null",O_WRONLY);
+    if(bl<0){printf("FAIL cannot open backlight dummy\n");return 1;}
+    dup2(bl,M6_BRIGHTNESS_FD); dup2(bl,M6_POWER_FD);
+    /* No CLOEXEC anywhere: these are exactly what a careless caller leaves. */
+    int fl=fcntl(canary,F_GETFD); fcntl(canary,F_SETFD,fl&~FD_CLOEXEC);
+
+    pid_t q=fork();
+    if(q==0) {
+        close_inherited_fds();
+        char cmd[700];
+        snprintf(cmd,sizeof cmd,"ls /proc/self/fd > %s 2>&1",out);
+        execl("/bin/sh","sh","-c",cmd,(char *)NULL);
+        _exit(9);
+    }
+    int st;waitpid(q,&st,0);
+    FC(WIFEXITED(st)&&WEXITSTATUS(st)==0,"probe exec");
+
+    char list[2048]="";
+    FILE *f=fopen(out,"r");
+    if(f){size_t n=fread(list,1,sizeof list-1,f);list[n]=0;fclose(f);}
+    printf("  inherited: %s",list);
+    FC(!strstr(list,"\n42\n")&&strncmp(list,"42\n",3)!=0,"fd 42 closed");
+    FC(!strstr(list,"\n256\n")&&strncmp(list,"256\n",4)!=0,"fd 256 closed");
+    FC(!strstr(list,"\n1024\n")&&strncmp(list,"1024\n",5)!=0,"fd 1024 closed");
+    FC(strstr(list,"\n71\n")!=NULL,"fd 71 (bl_power) kept");
+    FC(strstr(list,"\n70\n")!=NULL,"fd 70 (brightness) kept");
+    unlink(out);
+    if(fails)printf("%d failure(s)\n",fails); else printf("M6_FD_ISOLATION_TEST_OK\n");
+    return fails?1:0;
+    #undef FC
 }
 /* A hung candidate must not hold the session open for ever. */
 static void on_alarm(int sig) {
@@ -354,7 +423,7 @@ int main(int argc,char **argv) {
      * under ROOT.  Nothing else changes, so a candidate is checked exactly as
      * the installed player would be. */
     const char *player="opt/gabagool/rockbox.m6";
-    const char *lockcheck=NULL,*verdictcheck=NULL;
+    const char *lockcheck=NULL,*verdictcheck=NULL,*fdcheck=NULL;
     long deadline=120;
     int test=0,inject=0,keep=0;
     for(int i=1;i<argc;i++) {
@@ -364,6 +433,7 @@ int main(int argc,char **argv) {
         else if(!strncmp(argv[i],"--timeout=",10) && atoi(argv[i]+10)>0)deadline=atoi(argv[i]+10);
         else if(!strncmp(argv[i],"--lock-check=",13) && argv[i][13])lockcheck=argv[i]+13;
         else if(!strncmp(argv[i],"--verdict-check=",16) && argv[i][16])verdictcheck=argv[i]+16;
+        else if(!strncmp(argv[i],"--fd-check=",11) && argv[i][11])fdcheck=argv[i]+11;
         else if(!strncmp(argv[i],"--player=",9) && argv[i][9] && !strstr(argv[i]+9,".."))player=argv[i]+9;
         else return 2;
     }
@@ -371,6 +441,7 @@ int main(int argc,char **argv) {
     setvbuf(stdout,NULL,_IONBF,0);setvbuf(stderr,NULL,_IONBF,0);
     if(lockcheck)return lock_check(lockcheck);
     if(verdictcheck)return verdict_check(verdictcheck);
+    if(fdcheck){mkdir(fdcheck,0700);return fd_check(fdcheck);}
     /* A candidate must be able to play, so it binds the card without being
      * asked, read-only.  A candidate that cannot see music proves nothing. */
     const int candidate=!test && strcmp(player,"opt/gabagool/rockbox.m6");
@@ -623,8 +694,7 @@ int main(int argc,char **argv) {
         /* Only the two backlight descriptors and stderr cross into the exec:
          * an inherited writable descriptor is a way out of the sandbox that
          * no mount flag covers. */
-        for(int fd=3;fd<256;fd++)
-            if(fd!=M6_BRIGHTNESS_FD&&fd!=M6_POWER_FD&&fd!=STDERR_FILENO)close(fd);
+        close_inherited_fds();
         char relative[PATH_MAX];
         snprintf(relative,sizeof relative,"./%s",player);
         execl("/lib/libc.so","libc.so",relative,(char *)NULL);

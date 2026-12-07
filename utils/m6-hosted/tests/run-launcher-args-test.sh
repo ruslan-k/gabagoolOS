@@ -24,4 +24,8 @@ gcc -std=gnu99 -g -Wall -Wno-unused-function -o "$tmp/lchk" "$src" 2>&1 | head -
 [ -x "$tmp/lchk" ] || { echo "FAIL: launcher did not build"; exit 1; }
 "$tmp/lchk" --lock-check="$tmp/lock" || exit 1
 "$tmp/lchk" --verdict-check="$tmp/verdict" || exit 1
+# Descriptors a caller left open must not cross into the exec, and the two
+# backlight descriptors must.  Proved with a real exec of a shell.
+"$tmp/lchk" --fd-check="$tmp/fd" || exit 1
+
 echo "ok"
