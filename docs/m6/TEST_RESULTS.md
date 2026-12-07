@@ -798,3 +798,43 @@ passes nor writes a verdict, and a new session cannot inherit frames.
 
 Not claimed: that a `STARTUP` session played anything. Frames are the panel, not
 the PCM. Playback proof needs the soak path, which reads audio progress.
+## Screenshots reach the scratch, and a tap moves the UI - on the device
+
+The player wrote screenshots to `<card>/Screenshots`, and a sandboxed session has
+the card read-only, so every shot died with `EROFS`. The card is now only the
+preferred place: `shot_real()` asks `access(card, W_OK)` once and falls back to
+`$HOME` when the card is not writable. Inside a candidate session `HOME` is the
+session scratch, so the same `/Screenshots` name lands where the test data lives.
+Production, where the card is writable, keeps writing to the card.
+
+On the M6, driven only through the command file and the player's own screenshot
+path (no framebuffer reads):
+
+```
+printf 'tap 123 261' > /data/m6-candidate-data/rb/sloppy/cmd
+printf 'shot'        > /data/m6-candidate-data/rb/sloppy/cmd
+```
+
+the player's log says
+
+```
+cmd: tap 123 261
+action 12 (pages 1)
+doing a page: Playlists
+screenshot saved: /Screenshots/gabagoolOS 2026-12-07 at 15.19.01.png
+```
+
+and the file is at `/data/m6-candidate-data/Screenshots/` (6 069 bytes), pulled
+and read: header "Playlists", back arrow, an honest empty state ("No saved
+playlists found. Rockbox playlists in the Playlists folder will appear here."),
+the "Spotify playlists" row, and the status bar at volume 66, 15:19, battery 100%.
+
+DEVICE_VERIFIED for: screenshot to scratch, command file acknowledgement (the
+file is emptied after the command runs), and a tap that navigates to a named page.
+
+Simulator unchanged: its card is writable, so the same build still writes to
+`simdisk/Screenshots` (new shot at 15:20:09).
+
+The command channel is still the plain file: one command per poll, no ids, no
+result code. It is test-only because the file lives in the session scratch, which
+only a candidate session mounts.
