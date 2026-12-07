@@ -46,9 +46,13 @@ cmd: []
 The file is consumed and the tap opens a page. UI automation on the device
 works through `cmd`, which is what the simulator could not do.
 
-Still open: screenshots. `shot` logs "screenshot taken" then "screenshot not
-saved: write failed" - the path is `/Screenshots` at the chroot root, which does
-not exist and which the port does not create.
+Screenshots are impossible in the candidate sandbox, and correctly so: the
+worker writes to `sl_net_card_root() + "/Screenshots"`, which on this target is
+the card, and the sandbox mounts the card read-only. `open(O_CREAT|O_EXCL)` gets
+EROFS, the port maps every error but ENOSPC to "write failed", and the toast says
+so. Creating `/data/local/br/Screenshots` changes nothing - that is not the path.
+A writable card is what the feature needs, and giving the sandbox one is the
+opposite of what the sandbox is for.
 
 ## P0 — the sandbox is a UI session, so stop probing it
 
