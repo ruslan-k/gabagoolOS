@@ -311,7 +311,7 @@ void sl_art_rgb_free(unsigned char *rgb) { stbi_image_free(rgb); }
  * before it was done is freed when the thread ends. */
 static struct pic_job {
     int state;                       /* 0 idle, 1 decoding, 2 done */
-    bool ok, abandoned;
+    bool ok;
     unsigned char *in;
     int in_len, max_w, max_h, w, h, out_w, out_h;
     uint16_t *px;
@@ -351,7 +351,14 @@ static void *pic_worker(void *arg)
 int sl_pic_start(unsigned char *bytes, int len, int max_w, int max_h)
 {
     if (pj_state() == 1) { free(bytes); return SL_PIC_BUSY; }
-    if (pj_state() == 2) { free(pj.px); pj.px = NULL; pj.state = 0; }
+    if (pj_state() == 2)
+    {
+        /* The worker finished but nobody polled it: reap it before its slot is
+         * reused, or its stack and pthread_t are lost and pj.thread starts a
+         * second one underneath. */
+        pthread_join(pj.thread, NULL);
+        free(pj.px); pj.px = NULL; pj.state = 0;
+    }
     int w, h, comp;
     if (!bytes || len <= 0 || !stbi_info_from_memory(bytes, len, &w, &h, &comp) || w <= 0 || h <= 0)
     { free(bytes); return SL_PIC_UNREADABLE; }
@@ -364,7 +371,7 @@ int sl_pic_start(unsigned char *bytes, int len, int max_w, int max_h)
         return SL_PIC_TOO_BIG;
     }
     pj.in = bytes; pj.in_len = len; pj.max_w = max_w; pj.max_h = max_h;
-    pj.px = NULL; pj.ok = pj.abandoned = false;
+    pj.px = NULL; pj.ok = false;
     __atomic_store_n(&pj.state, 1, __ATOMIC_RELEASE);
     if (pthread_create(&pj.thread, NULL, pic_worker, NULL) != 0)
     {
