@@ -1,5 +1,23 @@
 # M6 test results
 
+## 2026-12-07 — Ogg page version (`fc70010`)
+
+`HOST_VERIFIED`, Linux host.
+
+`run-ogg-version-test.sh` builds two 63-byte pages that differ in one byte (the
+structure version, offset 4) and drives the real `file_read_page_header()`:
+
+- version 0 -> accepted
+- version 1 -> refused
+
+RED on the old code: both were accepted. GREEN now.
+
+All other Ogg tests still pass: `run-vorbis-cross-page-test.sh`,
+`run-ogg-picture-consumer-test.sh`, `run-base64-test.sh`,
+`run-flac-picture-test.sh`.
+
+M6 build: `rockbox.m6` `88aa0c49950b276f…`.
+
 ## 2026-12-07 — ASan/UBSan on the FLAC picture parser (`ac2f0b5`)
 
 `HOST_VERIFIED`, Linux host.
