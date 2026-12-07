@@ -49,13 +49,12 @@ of them art:
    `LANG_TOUCHSCREEN_CALIBRATE`, `LANG_CLEAR_BACKDROP` and friends are
    undeclared in `apps/main.c`, `apps/menus/display_menu.c`, `theme_menu.c`.
    The `.lang` sources are there; the generation step has not run.
-2. `apps/sloppy/sloppy.c` includes `m6_display.h` with no guard, and the sim
-   Makefile expects it in the build directory. A symlink from the build
-   directory to `firmware/target/hosted/fiio/fiio_m6/m6_display.h` gets past
-   that one dependency, but it shows the include is M6-only in a file that is
-   built for every target.
-3. `apps/main.c` redefines `write` under the sim build, conflicting with
-   `unistd.h`.
+2. ~~`sloppy.c` includes `m6_display.h` with no guard~~ -- fixed in `9eb36d0`.
+   Nothing in the file used any symbol from it; the M6 binary is byte-identical
+   after removing it.
+3. ~~`apps/main.c` redefines `write`~~ -- fixed in `adf20b9`. `gaba_mark()` is
+   now compiled only for `LCD_FIIO_M6 && !SIMULATOR`. M6 output unchanged
+   (`d989e531e8819685`) and still carries the `GABA_MARK` string.
 
 So configuring the simulator is a solved problem now (above); producing a
 working simulator build is a separate piece of work, and should be done
