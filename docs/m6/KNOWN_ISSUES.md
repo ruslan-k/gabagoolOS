@@ -208,3 +208,10 @@ Verified on the M6, candidate `dfa290ef…`:
   `track:`, PCM `RUNNING`.
 
 `tests/run-all-host-tests.sh` stays green (rc=0, no SKIP).
+
+Regression: `tests/run-ogg-library-test.sh` builds a 30 s Vorbis file (its last
+page header sits far from the end), runs the simulator on it and requires the
+database to end up non-empty (`usable=1 empty=0`), then kills only its own
+player. It skips with exit 77 when no simulator build is present and is part
+of `run-all-host-tests.sh`. RED was observed with the pre-fix simulator binary
+(database stayed empty for the same fixture), GREEN with the fix.
