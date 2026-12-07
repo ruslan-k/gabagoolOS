@@ -90,7 +90,8 @@ database, no residue.
 Also learned: `next` and `toggle` through the command file do work (the file is
 read and truncated), but against a stopped player they only move the selection,
 so driving a playthrough that way needs a state machine the player does not
-expose. One file per card is the reliable form.
+expose - and one file per card, which was the fallback, turned out not to prove
+playback either (see above).
 
 ## 2026-12-07 — candidate launcher and soak monitor, after review (`c2e977d`)
 

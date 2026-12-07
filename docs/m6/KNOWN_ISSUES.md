@@ -90,3 +90,14 @@ make prints for dsp_core.o, adds stubs for `sl_log()` and `sl_net_card_root()`
 passes them through that variable.
 
 Two fixtures still need macOS to generate (`afconvert`), so they are skipped here.
+
+## NOT_A_DEFECT — flac picture data length is not validated
+
+Rejected after trying it. `parse_flac_album_art()` does not compare the picture
+data length against `bytes_read`, and adding that check breaks
+`run-vorbis-cross-page-test.sh`: its big-picture fixture declares 40 000+ bytes
+while the buffer holds only the block header, which is what the metadata reader
+actually hands over. Validating there would drop album art for large pictures.
+The function's contract is "where the length field starts", not "the data is
+here". Reverted; the suite is 14/14.
+
