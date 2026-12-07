@@ -1,7 +1,8 @@
 # Upstream sync: GabagoolOS 1.2.9 → 1.5 on FiiO M6
 
-Status: **analysis complete, migration not started.** Nothing from upstream
-1.5 is in `integration/upstream-1.5-m6` beyond the M6 baseline yet.
+Status: **migration started.** First groups landed: eight redirect hops
+(`18674b9`) and the original release year with its tagcache tag and magic bump
+(`9bd3193`).
 
 ## Identity
 
@@ -68,7 +69,7 @@ its own commit series with RED/GREEN tests.
 | G1 | Host test harness + new test suites (abrepeat, album shuffle, artist art, playlist reorder, NES stubs) | `apps/sloppy/tests/*` | P1 | PLANNED |
 | G2 | Playback correctness: faster track switching, recovery after repeatedly failing track | `sloppy_playback.inc`, `playback.c`, `pcmbuf.c` | P1 | PLANNED |
 | G3 | HTTPS certificate verification | `sloppy_net.c` | P1 | PLANNED |
-| G4 | Library/metadata correctness (tagcache, rbcodec) | `tagcache.c`, `lib/rbcodec/*` | P1 | PLANNED |
+| G4 | Library/metadata correctness (tagcache, rbcodec) | `tagcache.c`, `lib/rbcodec/*` | P1 | IN_PROGRESS - original release year shipped (`9bd3193`); rest of the rbcodec diff is the same feature |
 | G5 | Memory/resource optimisations | `apps/sloppy/*` | P1 | PLANNED |
 | G6 | Bluetooth recovery | `sloppy_bluetooth.inc` | P1 | PLANNED |
 | G7 | Star ratings, top rated, shuffle albums, A-B repeat | `sloppy_playback.inc`, `sloppy.c`, `tagcache` | P2 | PLANNED |

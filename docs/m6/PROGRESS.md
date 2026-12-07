@@ -70,3 +70,18 @@ Integration branch `integration/upstream-1.5-m6` exists with
 `docs/m6/UPSTREAM_SYNC.md`: 205 M6 files vs 228 upstream files, 33
 overlapping, 14 feature groups ordered by priority.  TLS download
 verification cannot be ported yet - no TLS stack in the M6 buildroot.
+
+## 2026-12-07 (later) - soak monitor and the first upstream group
+
+`soak-monitor.sh`: atomic `mkdir` lock, CPU from utime+stime over measured
+elapsed time with the kernel's CLK_TCK (busy-loop calibration: 100 Hz), hw_ptr
+as the progress signal, no zero fill for missing frames, and battery/SoC
+temperature aborts. Two Android shell traps measured and fixed: `${12}` is
+`$1`+"2" (needs `shift`), and toybox's `tail -1`/`head -1` print the whole
+input while exiting 0 (only `-n 1` works). Device smoke: 4 clean samples with
+frames and hw_ptr.
+
+Upstream G4 started: original release year from TDOR/TORY/TOR, MP4
+`originaldate`, tagcache `tag_origyear`, magic `0x54434811` (an existing
+database rebuilds itself once). `run-meta-origyear-test.sh` drives the real
+`parse_tag`; ARM and simulator build.
