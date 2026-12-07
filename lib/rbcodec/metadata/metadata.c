@@ -30,7 +30,11 @@
 
 #include "metadata_parsers.h"
 
+#ifdef __PCTOOL__
+void sl_log(const char *fmt, ...) { (void)fmt; }   /* tools have no log; the player's is in sloppy.c */
+#else
 extern void sl_log(const char *fmt, ...);   /* TEMP diagnostic */
+#endif
 
 /* For trailing tag stripping and base audio data types */
 #include "buffering.h"

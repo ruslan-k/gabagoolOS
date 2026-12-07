@@ -1154,3 +1154,22 @@ not, so the one file that dispatches every parser was the one file ASan never
 saw. Fixed with the include: `40 ok, 0 failed`. The ARM rebuild is byte
 identical to the artifact on the device (`f4c94e38...`), so this changes no
 code, only what the tests can see.
+
+## 2026-12-07 - the metadata fuzz harness runs for the first time
+
+`apps/sloppy/tests/run-meta-fuzz.sh` could not run as documented:
+
+- `[ -n "$KEEP_WORK" ]` under `set -u` aborted the script whenever KEEP_WORK
+  was unset, so the only documented invocation was the failing one.
+- `tag_table.h` was never put in the build directory, so `make -j8` stopped at
+  `tools/database/database.o` before compiling anything under test.
+- After those two, the link failed with nine `undefined reference to sl_log`:
+  the port's diagnostic calls in `metadata.c` and `tagcache.c` have no
+  definition in the database tool or the fuzzer. `metadata.c` now defines a
+  no-op under `__PCTOOL__`; the player keeps its own in `sloppy.c`.
+
+Evidence inside `localhost/m6-gabagool-fuzz:22.04` (buildroot image plus
+ffmpeg; the host cannot link ASan because its runtime `libasan.so.8` is not in
+the live root): 15 seeds x 50 mutants = 750 damaged files, `rc=0`, no
+`runtime error` or AddressSanitizer line. 200 mutants per seed also pass. The
+ARM rebuild is still byte identical (`f4c94e38...`).
