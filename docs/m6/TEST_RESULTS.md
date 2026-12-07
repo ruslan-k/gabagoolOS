@@ -993,3 +993,21 @@ rebuilt in the podman image; `run-all-host-tests.sh`: rc=0, no SKIP.
 Not done from the review (explicit, see the comment in ogg.c): the Ogg CRC is
 not verified — a false page would also have to end exactly at EOF — and the
 64-bit granule above 32 bits is refused rather than used.
+
+### 2026-12-07 — transport verbs on the test channel (candidate f37b004a)
+
+`m6_cmd_poll` grew `stop`, `pause`, `resume`, `seek <ms>` and `status`. The
+status line is written to the player log, so a test reads the decoder state
+instead of scraping pixels:
+
+    status: flags=3 track=/Music/t7-alac.m4a pos=1021 len=5000
+
+Measured on the M6, seven-track card:
+
+* `play 6`, then `pause` -> `flags=3` (PLAY|PAUSE), `pos=1021` frozen;
+* `resume` -> `flags=1`, position advanced to 1857 ms;
+* `seek 1000` on a live track -> `pos=1000`; `seek 999999` is clamped to
+  `length-250` instead of ending the track;
+* `stop` -> `flags=0`, no track;
+* `next`/`prev` keep their upstream behaviour: `play <index>` builds a
+  one-track queue, so a skip ends that queue rather than switching tracks.

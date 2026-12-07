@@ -8392,6 +8392,31 @@ static void m6_cmd_poll(void)
     }
     else if (!strcmp(w, "wifi")) sl_wifi_page();
     else if (!strcmp(w, "bluetooth")) sl_bt_page();
+    else if (!strcmp(w, "stop")) audio_stop();
+    else if (!strcmp(w, "pause")) audio_pause();
+    else if (!strcmp(w, "resume")) audio_resume();
+    else if (!strncmp(w, "seek ", 5))
+    {
+        /* A seek past the end stops the track, which looks like a crash to a
+         * test; clamp inside the file when its length is known. */
+        long ms = atol(w + 5);
+        struct mp3entry *id3 = audio_current_track();
+        if (ms > 0)
+        {
+            if (id3 && id3->length && ms > (long)id3->length - 250)
+                ms = (long)id3->length - 250;
+            audio_ff_rewind(ms);
+        }
+    }
+    else if (!strcmp(w, "status"))
+    {
+        /* One line in the log instead of scraping the UI: the test needs the
+         * track, the position and the decoder flags, not a picture. */
+        struct mp3entry *id3 = audio_current_track();
+        sl_log("status: flags=%x track=%s pos=%lu len=%lu",
+               audio_status(), id3 ? id3->path : "-",
+               id3 ? id3->elapsed : 0UL, id3 ? id3->length : 0UL);
+    }
     else if (!strncmp(w, "tap ", 4))
     {
         /* "tap <x> <y> [ms]": a finger down and up where the panel would
