@@ -296,6 +296,17 @@ int main(int argc, char **argv)
 
         /* A picture that declares more bytes than its comment holds must not be
          * announced: those bytes are the tags after it, not pixels. */
+        const char *lie3 = getenv("VORBIS_PIC_LIE3") ? getenv("VORBIS_PIC_LIE3") : "/tmp/vorbis-picture-lie3.ogg";
+        long rl3 = read_tags_from(lie3, &id3, title, artist);
+        if (rl3 != -1)
+        {
+            /* three bytes over is still a lie: the comment is cut short and
+             * the picture's tail is not in the file */
+            CHECK(rl3 > 0);
+            CHECK(id3.has_embedded_albumart == false);
+            printf("  picture declaring past its comment: art %d (0 is correct)\n", id3.has_embedded_albumart);
+        }
+
         const char *lie = getenv("VORBIS_PIC_LIE") ? getenv("VORBIS_PIC_LIE") : "/tmp/vorbis-picture-lie.ogg";
         long rl = read_tags_from(lie, &id3, title, artist);
 

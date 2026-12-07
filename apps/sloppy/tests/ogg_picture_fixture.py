@@ -114,7 +114,7 @@ def selfcheck(pages):
 
 
 
-def picture_block(jpeg, lie):
+def picture_block(jpeg, lie, desclen=0):
     """A FLAC PICTURE block: every field big-endian, the JPEG last.
 
     Layout: type, MIME length + MIME, description length + text, width,
@@ -124,7 +124,7 @@ def picture_block(jpeg, lie):
     field that would give it away.
     """
     mime = b"image/jpeg"
-    desc = b""
+    desc = b"D" * desclen    # a real description shifts the picture's start
     # `lie` is added to the picture's real length, so the block still starts
     # where it should and only its arithmetic is wrong
     declared = max(len(jpeg) + lie, 0)
@@ -146,6 +146,9 @@ def main():
     ap.add_argument("--jpeg", required=True)
 
     ap.add_argument("--lie", type=int, default=0)
+    ap.add_argument("--desc", type=int, default=0,
+                    help="description length: 0-2 shifts where the picture starts "
+                         "inside the base64 group")
     ap.add_argument("--pages", type=int, default=4)
     a = ap.parse_args()
 
@@ -164,7 +167,7 @@ def main():
     ident = body
 
     jpeg = pathlib.Path(a.jpeg).read_bytes()
-    pic = picture_block(jpeg, a.lie)
+    pic = picture_block(jpeg, a.lie, a.desc)
     vendor = b"test"
     comments = [b"TITLE=" + b"T" * 40,
                 b"METADATA_BLOCK_PICTURE=" + base64.b64encode(pic)]

@@ -458,7 +458,6 @@ long read_vorbis_tags(int fd, struct mp3entry *id3,
         {
             return 0;
         }
-        int32_t comment_len = len;   /* the value's length, before the name is taken off */
         comment_size += (int64_t)4 + len;
         read_len = file_read_string(&file, name, sizeof(name), '=', len);
         
@@ -494,13 +493,13 @@ long read_vorbis_tags(int fd, struct mp3entry *id3,
                && id3->albumart.type != AA_TYPE_UNKNOWN
                && (size_t)(picframe_pos + 4) <= outlen)
                 pic_size = (int32_t)get_long_be(buf + picframe_pos);
-            /* A block that declares nothing, or a length that would reach
-             * past the comment it sits in, is not a cover.  The comment is
-             * base64: its bytes are four thirds of the block's, plus the
-             * tag name. */
+            /* A block that declares nothing, or a length that would run past
+             * the comment it sits in, is not a cover.  `len` is now the
+             * value's length without the tag name; the block, base64'd, is
+             * four thirds of its size plus the header. */
             if (pic_size > 0
-                && (int64_t)base64_encoded_size((size_t)(picframe_pos + 4)
-                                                + (size_t)pic_size) <= comment_len)
+                && 4 * (((uint64_t)picframe_pos + 4 + (uint64_t)pic_size + 2) / 3)
+                   <= (uint64_t)len)
             {
                 //NOTE: This is not exact location due to padding in base64 (up to 3 chars)!!
                 // But it's OK with our jpeg decoder if we add or miss few bytes in jpeg header
