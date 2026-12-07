@@ -423,7 +423,7 @@ int main(int argc,char **argv) {
      * under ROOT.  Nothing else changes, so a candidate is checked exactly as
      * the installed player would be. */
     const char *player="opt/gabagool/rockbox.m6";
-    const char *lockcheck=NULL,*verdictcheck=NULL,*fdcheck=NULL,*card_src=NULL;
+    const char *lockcheck=NULL,*verdictcheck=NULL,*fdcheck=NULL,*card_src=NULL,*shacheck=NULL;
     long deadline=120;
     int test=0,inject=0,keep=0;
     for(int i=1;i<argc;i++) {
@@ -435,12 +435,20 @@ int main(int argc,char **argv) {
         else if(!strncmp(argv[i],"--verdict-check=",16) && argv[i][16])verdictcheck=argv[i]+16;
         else if(!strncmp(argv[i],"--fd-check=",11) && argv[i][11])fdcheck=argv[i]+11;
         else if(!strncmp(argv[i],"--card=",7) && argv[i][7])card_src=argv[i]+7;
+        else if(!strncmp(argv[i],"--sha=",6) && argv[i][6])shacheck=argv[i]+6;
         else if(!strncmp(argv[i],"--player=",9) && argv[i][9] && !strstr(argv[i]+9,".."))player=argv[i]+9;
         else return 2;
     }
     if(test && argc!=2)return 2;
     setvbuf(stdout,NULL,_IONBF,0);setvbuf(stderr,NULL,_IONBF,0);
     if(lockcheck)return lock_check(lockcheck);
+    /* What is actually on the disk, for a deploy to compare before it runs it. */
+    if(shacheck) {
+        char dig[65];
+        if(sha256_file(shacheck,dig)<0){fprintf(stderr,"M6_SHA cannot read %s\n",shacheck);return 1;}
+        printf("%s  %s\n",dig,shacheck);
+        return 0;
+    }
     if(verdictcheck)return verdict_check(verdictcheck);
     if(fdcheck){mkdir(fdcheck,0700);return fd_check(fdcheck);}
     /* A candidate must be able to play, so it binds the card without being

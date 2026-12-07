@@ -23,6 +23,11 @@ M6_SESSION_BASE="$tmp/base" "$tmp/t" "$tmp/base" || exit 1
 gcc -std=gnu99 -g -Wall -Wno-unused-function -o "$tmp/lchk" "$src" 2>&1 | head -8
 [ -x "$tmp/lchk" ] || { echo "FAIL: launcher did not build"; exit 1; }
 "$tmp/lchk" --lock-check="$tmp/lock" || exit 1
+# --sha says what is really on the disk; compare it against sha256sum, and
+# refuse a file that is not there.
+[ "$("$tmp/lchk" --sha="$src")" = "$(sha256sum "$src")" ] || { echo "FAIL --sha disagrees with sha256sum"; exit 1; }
+"$tmp/lchk" --sha="$tmp/nothing" >/dev/null 2>&1 && { echo "FAIL --sha passed a missing file"; exit 1; }
+echo "sha check ok"
 "$tmp/lchk" --verdict-check="$tmp/verdict" || exit 1
 # Descriptors a caller left open must not cross into the exec, and the two
 # backlight descriptors must.  Proved with a real exec of a shell.
