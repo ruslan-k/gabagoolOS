@@ -186,3 +186,25 @@ Everything below is ruled out for this defect: the metadata parser (never
 entered), the extension table (bypassed on purpose, no change), the codec file
 (`codecs/vorbis.codec` is deployed), the card image (the same directory indexes
 an MP3), the database files (36-byte skeletons; the count comes from RAM).
+
+## FIXED: every Ogg Vorbis and Opus file failed metadata (2026-12-07)
+
+`get_ogg_metadata()` read the last 64 kB of the file into `id3->path`, which is
+only `MAX_PATH` (260) bytes, and looped while `remaining < MAX_PATH`. After the
+first window `MAX_PATH - remaining` became 0, `read()` returned 0, the loop
+ended, and the header of the last Ogg page was usually still further back. So
+`last_serial` stayed 0, the `serial != last_serial` check failed, and every Ogg
+was dropped from the library — no decoder involvement at all.
+
+The tail is now walked in `MAX_PATH`-sized windows with a 3-byte carry; only
+the offset of the last `OggS` is kept, and 18 bytes are read from it.
+
+Verified on the M6, candidate `dfa290ef…`:
+
+* `/Music/t5-vorbis.ogg` — `library read finished: 1 songs`, `play 0` →
+  `play 1 tracks from 0: /Music/t5-vorbis.ogg`, `track:`, PCM `RUNNING`,
+  `hw_ptr` 155648;
+* `/Music/t6-opus.opus` — `1 songs`, `play 1 tracks from 0: /Music/t6-opus.opus`,
+  `track:`, PCM `RUNNING`.
+
+`tests/run-all-host-tests.sh` stays green (rc=0, no SKIP).

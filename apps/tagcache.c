@@ -77,6 +77,10 @@
 #include "usb.h"
 #include "metadata.h"
 #include "tagcache.h"
+#include <stdarg.h>
+
+/* TEMP: the port's own logger is the only channel that reaches the log. */
+extern void sl_log(const char *fmt, ...);
 #if defined(HAVE_VIDEO) && !defined(__PCTOOL__)
 #include "video/video_lib.h"
 #endif
@@ -2381,6 +2385,7 @@ static void db_log(const char *prefix, const char *msg)
  */
 static void NO_INLINE add_tagcache(char *path, unsigned long mtime)
 {
+    sl_log("tcscan enter: %s", path);
     #define ADD_TAG(entry, tag, data) \
         /* Adding tag */                              \
         entry.tag_length[tag] = check_if_empty(data); \
@@ -2413,7 +2418,11 @@ static void NO_INLINE add_tagcache(char *path, unsigned long mtime)
 
     /* Check if the file is supported. */
     if (probe_file_format(path) == AFMT_UNKNOWN)
+    {
+        sl_log("tcscan probe=unknown: %s", path);
         return ;
+    }
+    sl_log("tcscan probe=%u: %s", probe_file_format(path), path);
 #if defined(HAVE_VIDEO) && !defined(__PCTOOL__)
     /* A music video or canvas is not a track. */
     if (video_is_sidecar(path))
@@ -2468,6 +2477,7 @@ static void NO_INLINE add_tagcache(char *path, unsigned long mtime)
 
     if (!ret)
     {
+        sl_log("tcscan meta failed: %s", path);
         logf("get_metadata failed: %s", path);
         DB_LOG("error", "get_metadata failed");
         return ;

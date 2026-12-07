@@ -29,6 +29,8 @@
 
 #include "metadata_parsers.h"
 
+extern void sl_log(const char *fmt, ...);   /* TEMP diagnostic */
+
 /* For trailing tag stripping and base audio data types */
 #include "buffering.h"
 
@@ -442,6 +444,7 @@ bool get_metadata_ex(struct mp3entry* id3, int fd, const char* trackname, int fl
         flags |= METADATA_CLOSE_FD_ON_EXIT;
         if (fd < 0)
         {
+            sl_log("mtadiag open failed errno=%d: %s", errno, trackname);
             DEBUGF("Error opening %s\n", trackname);
             res_str = " - [Error opening]\n";
             success = false;
@@ -459,8 +462,11 @@ bool get_metadata_ex(struct mp3entry* id3, int fd, const char* trackname, int fl
     id3->tracknum = -1;
 
     entry = &audio_formats[id3->codectype];
+    sl_log("mtadiag afmt=%u label=%s parse=%d", id3->codectype, entry->label,
+           entry->parse_func != NULL);
 
     /* Load codec specific track tag information and confirm the codec type. */
+    sl_log("mtadiag calling %s", entry->label);
     if (!entry->parse_func)
     {
         DEBUGF("nothing to parse for %s (format %s)\n", trackname, entry->label);

@@ -28,6 +28,8 @@
 #include "metadata.h"
 #include "metadata_common.h"
 #include "metadata_parsers.h"
+
+
 #include "logf.h"
 
 //NOTE: buf size must be >= 92 bytes
@@ -88,6 +90,7 @@ int get_ogg_format_and_move_to_comments(int fd, unsigned char *buf)
  */
 bool get_ogg_metadata(int fd, struct mp3entry* id3)
 {
+
     /* An Ogg File is split into pages, each starting with the string 
      * "OggS". Each page has a timestamp (in PCM samples) referred to as
      * the "granule position".
@@ -110,11 +113,10 @@ bool get_ogg_metadata(int fd, struct mp3entry* id3)
     long comment_size;
     long last_serial = 0;
     long serial, r;
-    int segments;
     int i;
-    bool eof = false;
 
     id3->codectype = get_ogg_format_and_move_to_comments(fd, buf);
+
     switch (id3->codectype)
     {
         case AFMT_OGG_VORBIS:
@@ -147,73 +149,42 @@ bool get_ogg_metadata(int fd, struct mp3entry* id3)
      * by ('O','g','g','S',0) and retrieve totalsamples.
      */
 
-    /* A page is always < 64 kB */
-    if (lseek(fd, -(MIN(64 * 1024, id3->filesize)), SEEK_END) < 0)
-    {
+    /* A page is always < 64 kB, but id3->path is only MAX_PATH bytes, so the
+     * tail is walked in windows and only the last "OggS" header is kept.
+     * Reading the tail into that buffer in one go ended after a single
+     * window and lost the last page, which made every Ogg fail the serial
+     * check below (found on the M6: 93 kB file, header 4 kB before the end). */
+    long tail_start = id3->filesize - MIN(64 * 1024, id3->filesize);
+    long found = -1;
+    int carry = 0;
+
+    if (lseek(fd, tail_start, SEEK_SET) < 0)
         return false;
-    }
 
-    while (!eof) 
+    while (tail_start < id3->filesize)
     {
-        r = read(fd, &buf[remaining], MAX_PATH - remaining);
-        
-        if (r <= 0) 
-        {
-            eof = true;
-        } 
-        else 
-        {
-            remaining += r;
-        }
-        
-        /* Inefficient (but simple) search */
-        i = 0;
-        
-        while (i < (remaining - 3)) 
-        {
-            if ((buf[i] == 'O') && (memcmp(&buf[i], "OggS", 4) == 0))
-            {
-                if (i < (remaining - 17)) 
-                {
-                    /* Note that this only reads the low 32 bits of a
-                     * 64 bit value.
-                     */
-                     id3->samples = get_long_le(&buf[i + 6]);
-                     last_serial = get_long_le(&buf[i + 14]);
+        int want = (int)MIN((long)(MAX_PATH - carry), (long)id3->filesize - tail_start);
+        r = read(fd, &buf[carry], want);
+        if (r <= 0)
+            break;
 
-                    /* If this page is very small the beginning of the next
-                     * header could be in buffer. Jump near end of this header
-                     * and continue */
-                    i += 27;
-                } 
-                else 
-                {
-                    break;
-                }
-            } 
-            else 
-            {
-                i++;
-            }
+        int have = carry + r;
+        for (i = 0; i + 3 < have; i++)
+        {
+            if (buf[i] == 'O' && memcmp(&buf[i], "OggS", 4) == 0)
+                found = tail_start - carry + i;
         }
 
-        if (i < remaining) 
-        {
-            /* Move the remaining bytes to start of buffer.
-             * Reuse var 'segments' as it is no longer needed */
-            segments = 0;
-            while (i < remaining)
-            {
-                buf[segments++] = buf[i++];
-            }
-            remaining = segments;
-        }
-        else
-        {
-            /* Discard the rest of the buffer */
-            remaining = 0;
-        }
+        carry = have < 3 ? have : 3;
+        memmove(buf, &buf[have - carry], carry);
+        tail_start += r;
     }
+
+    if (found < 0 || lseek(fd, found, SEEK_SET) < 0 || read(fd, buf, 18) < 18)
+        return false;
+
+    id3->samples = get_long_le(&buf[6]);
+    last_serial = get_long_le(&buf[14]);
 
     /* This file has mutiple vorbis bitstreams (or is corrupt). */
     /* FIXME we should display an error here. */
