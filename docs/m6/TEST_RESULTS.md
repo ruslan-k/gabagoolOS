@@ -739,3 +739,30 @@ Still NOT tested: gapless and resume. Gapless needs two files whose boundary is
 seamless and an audio capture to prove there is no gap - the player's own `pos`
 cannot show a 30 ms silence. Resume needs a real restart of the player, which in
 the simulator means a fresh process and the same card.
+## The transport checks have an instrument now
+
+`tests/api-transport-check.sh` starts a headless player of its own, drives the
+transport over `/api/*`, reads every result back from `/api/now`, and kills only
+the process it started. Thirteen checks: play, pause, resume, volume down/up,
+next, prev, shuffle both ways, repeat both ways, seek. Last run:
+
+```
+ok  play starts (true)              ok  volume down (100 -> 99)
+ok  pause freezes the position      ok  volume up returns (100)
+ok  pause reports stopped (false)   ok  next changes the track (t-flac -> t-mp3)
+ok  resume moves the position       ok  prev comes back (t-flac)
+ok  seek jumps (pos 21362)          ok  all transport checks pass
+```
+
+Two traps it now encodes, each of which cost a failed run first:
+
+- **The player must start from its build tree.** Codecs are opened as
+  `lib/rbcodec/codecs/<name>.codec`, relative to the working directory. Started
+  from anywhere else, FLAC dies with `os_lc_open(...) failed` and playback stops
+  after `Q_AUDIO_CODEC_COMPLETE: -1` - which reads like a decode bug and is a
+  missing path. The earlier "it plays fine" runs were done from `sim-build`.
+- **A cold start swallows the first play.** The script retries until
+  `playing:true` instead of trusting a fixed sleep.
+
+Raw measurements are kept beside it: `tests/data/soak-15min-20261207.csv` is the
+fifteen-minute soak, one sample every five seconds, 183 lines.
