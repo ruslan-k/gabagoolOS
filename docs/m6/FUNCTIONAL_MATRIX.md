@@ -1,30 +1,46 @@
 # FiiO M6 functional matrix
 
 Status vocabulary: **VERIFIED**, **FAILED**, **BLOCKED**, **NOT_TESTED**, **UNSUPPORTED**.
-This file predates the split and means by **VERIFIED** what [TEST_RESULTS.md](TEST_RESULTS.md) calls **DEVICE_VERIFIED** — evidence on the M6. Work that only passed on the host is not marked VERIFIED here; it is recorded in TEST_RESULTS and in [BACKLOG.md](BACKLOG.md). A row from static source is an inventory lead, **not** proof it works on M6. Evidence in [TEST_RESULTS.md](TEST_RESULTS.md), [PERFORMANCE.md](PERFORMANCE.md) and the linked code. Source snapshot: `sync/1.2.9-m6` at `e4e41756`; the inventory is provisional until runtime traversal of dynamic pages and dialogs.
+This file predates the split and means by **VERIFIED** what [TEST_RESULTS.md](TEST_RESULTS.md) calls **DEVICE_VERIFIED** — evidence on the M6. Work that only passed on the host is not marked VERIFIED here; it is recorded in TEST_RESULTS and in [BACKLOG.md](BACKLOG.md). A row from static source is an inventory lead, **not** proof it works on M6. Evidence in [TEST_RESULTS.md](TEST_RESULTS.md), [PERFORMANCE.md](PERFORMANCE.md) and the linked code. Source snapshot: `sync/1.2.9-m6` at `6cc9aab`; the inventory is provisional until runtime traversal of dynamic pages and dialogs.
 
 ## Hardware and user journeys
 
 ### Audio
 
-- **VERIFIED** — MP3 headphone, 44.1 kHz (owner heard MP3 on 2026-12-05; one track and route only, not a fresh test).
-- **HOST_VERIFIED (device: NOT_TESTED)** — FLAC, WAV, MP3, AAC/M4A, Ogg Vorbis, Opus, ALAC. Each played to the end in the simulator: seven synthetic 3 s files, positions 2.66-2.99 s of 3.00 s (`tests/sim-playback-check.sh`, `ef74ca9`). Earlier the device had only `mpa.codec` in `/opt/gabagool/codecs/`, which `lc_open()` (`firmware/target/hosted/lc-unix.c`) resolves; all 42 codecs are in place and load under the player's own musl loader. On the device playback is still unverified for a different reason: the sandbox never loads a track, so nothing can ask a decoder to run there.
-- **HOST_VERIFIED** — a 15-minute monitored run in the simulator: 7 tracks in a queue, position sampled every 5 s, RSS/threads/CPU from `/proc` (`tests/sim-soak.sh`).
-- **NOT_TESTED** — 48 kHz / rate change.
-- **NOT_TESTED** — Headphone route, line out, DAC gain, mute, volume.
-- **NOT_TESTED** — Play, pause, stop, skip, seek.
-- **NOT_TESTED** — Gapless, shuffle, repeat, resume.
-- **NOT_TESTED** — Equalizer, DSP, tone and presets.
+- **DEVICE_PLAYBACK_VERIFIED (digital), ANALOG SILENT** - MP3, FLAC, WAV,
+  AAC/M4A, Ogg Vorbis, Opus and ALAC all start on the M6 from the synthetic
+  card: track identity, PCM `RUNNING` and an advancing `hw_ptr`. Nothing is
+  heard at the jack, which is the open P0 (`BLOCKED_EXTERNAL`): PCM, mute
+  register, volume registers and mixer routing have been excluded; the
+  remaining difference needs a codec register dump from stock Android.
+  Earlier note, kept as history: the owner reported hearing MP3 on 2026-12-05,
+  before the current route was pinned down; that is not a fresh result.
+- **DEVICE_VERIFIED** - transport verbs over the test channel: `play`, `pause`,
+  `resume`, `seek`, `stop` (5/5 burst), plus `status`, `shot`, `tap`, `meta`.
+- **DEVICE_VERIFIED** - file tags through the scan's own reader: `meta` on a
+  TDOR 1991-05-02 file logs `origyear=1991`.
+- **HOST_VERIFIED** - a 15-minute monitored run in the simulator: 7 tracks in a
+  queue, position sampled every 5 s, RSS/threads/CPU from `/proc`
+  (`tests/sim-soak.sh`).
+- **NOT_TESTED** - 48 kHz / rate change.
+- **NOT_TESTED** - line out, DAC gain and the analog route beyond "silent".
+- **NOT_TESTED** - gapless, shuffle, repeat, resume.
+- **NOT_TESTED** - equalizer, DSP, tone and presets.
 
 ### Media
 
-- **NOT_TESTED** — microSD and internal paths.
-- **NOT_TESTED** — File manager read/write/rename/delete.
-- **NOT_TESTED** — Database scan and recovery.
-- **NOT_TESTED** (device) — Tags, album art, lazy art cache. The art *parsers* are host-tested: FLAC PICTURE on a real ffmpeg-produced file, Ogg version byte, base64 offsets, and stb_image on 1774 damaged inputs under ASan (`d93b898`). What is unverified is the on-device path: cache, scrolling, eviction.
-- **NOT_TESTED** — Artist/album/song sorting and search.
-- **NOT_TESTED** — Playlists, queue, favorites, history.
-- **NOT_TESTED** — Audiobooks, podcasts, music servers.
+- **DEVICE_VERIFIED** - microSD scan writes the library database; it rebuilt
+  itself once after the tagcache magic moved to `0x54434811`.
+- **NOT_TESTED** - internal paths, file manager read/write/rename/delete,
+  database recovery after corruption.
+- **DEVICE_VERIFIED (tags), NOT_TESTED (art on device)** - tags come from the
+  same reader the scan uses (`meta` verb). The art parsers are host-tested:
+  FLAC PICTURE on an ffmpeg file, Ogg version byte, base64 offsets, stb_image
+  on 1774 damaged inputs under ASan (`d93b898`). On-device cache, scrolling and
+  eviction are not tested.
+- **NOT_TESTED** - artist/album/song sorting and search.
+- **NOT_TESTED** - playlists, queue beyond one track, favorites, history.
+- **NOT_TESTED** - audiobooks, podcasts, music servers.
 
 ### Connectivity
 
