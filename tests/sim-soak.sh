@@ -10,8 +10,9 @@
 # that is a child of this shell behaves worse than a detached one.
 MIN=${1:-15}
 OUT=${2:-/tmp/m6-sim-soak.csv}
-SIM=${SIM:-/home/ruslan/m6-build/gabagoolos/sim-build}
-ROOT=${ROOT:-/home/ruslan/m6-build/gabagoolos/simdisk}
+repo=$(cd "$(dirname "$0")/.." && pwd)
+SIM=${SIM:-$repo/../sim-build}
+ROOT=${ROOT:-$repo/../simdisk}
 TOK=0123456789abcdef0123456789abcdef
 B=http://127.0.0.1:4400
 STEP=5

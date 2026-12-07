@@ -3,7 +3,7 @@
 # EXTRA_CFLAGS/CFLAGS overrides here, so the compile line is spelled out;
 # without this the readers are uninstrumented and ASan only sees raw SIGSEGVs.
 set -u
-REPO=/home/ruslan/m6-build/gabagoolos/port-active
+REPO=$(cd "$(dirname "$0")/../../.." && pwd)
 BUILD=${BUILD:-/tmp/dbuild}
 OUT=${1:-/tmp/insmeta}; mkdir -p "$OUT"
 ok=0; bad=0
