@@ -1,5 +1,23 @@
 # M6 test results
 
+## 2026-12-07 — big cover off the UI thread (`0ae241c`)
+
+`SOURCE_VERIFIED` on the device path, `HOST_VERIFIED` for the pieces that can
+run here. No device measurement: the M6 is at load 238 (P0-0).
+
+- `album_big_cover()` now calls `sl_art_apply_scaled_async()`. That function was
+  already in use by the live tiles and tested by `art_scaled_test.c`; it falls
+  back to `sl_art_apply_scaled()` when all slots are busy, so the old behaviour
+  is the fallback.
+- Host timing of the scale alone (`scale565`, 240->480 box filter): 1.72 ms.
+  The card read of 96 KB is the larger cost and is what moved off the thread.
+- `run-art-scaled-test.sh` cannot run here: it wants
+  `../build-support/compile-sloppy.log`, which this tree does not have. It fails
+  the same way on unmodified HEAD, so it is an infrastructure gap, not a
+  regression.
+
+M6 build: `rockbox.m6` `d8ba47ef1a0ec0d0…`.
+
 ## 2026-12-07 — picture worker reuse (`e952138`)
 
 `HOST_VERIFIED`, Linux host (glibc), no device run.
