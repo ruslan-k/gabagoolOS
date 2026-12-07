@@ -55,3 +55,4 @@ frame or a successful ALSA write is not that evidence.
 |----|------|--------|
 | P3-1 | Compiler flags: LTO, dead-code elimination, NEON | `TODO` — only with measurements |
 | P3-2 | Scroll/frame pacing tuning | `TODO` — needs baseline numbers |
+| P3-3 | The three suites needing ffmpeg or a sanitizer runtime skip silently as passes | `HOST_VERIFIED` | `d0fcb3a`: they exit 77 and `tests/run-art-suites.sh` reports SKIP separately from ok, exiting 77 when anything skipped. Fifteen-a-minute check that a skipped suite is not counted as passing. |

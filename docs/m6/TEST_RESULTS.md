@@ -1,5 +1,17 @@
 # M6 test results
 
+## 2026-12-07 — one runner, and skip is not a pass (`d0fcb3a`)
+
+`HOST_VERIFIED`, Linux host.
+
+`tests/run-art-suites.sh` runs all fourteen art/Ogg/FLAC/launcher/gate suites
+and keeps three outcomes apart. Before this, the three suites that need ffmpeg
+or the sanitizer runtime exited 0 when they skipped, so a host without ffmpeg
+reported a clean pass for work that had not run. They exit 77 now; the runner
+counts SKIP separately and exits 77 itself if anything was skipped.
+
+Current host: 14 passed, 0 failed, 0 skipped.
+
 ## 2026-12-07 — stb_image on damaged headers (`d93b898`)
 
 `HOST_VERIFIED`, Linux host, needs ffmpeg.
