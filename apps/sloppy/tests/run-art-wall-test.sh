@@ -4,13 +4,12 @@
 set -eu
 test_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 repo=$(CDPATH= cd -- "$test_dir/../../.." && pwd)
-support=${SLOPPY_SUPPORT:-$repo/../build-support}
-# The compile flags still come from a build-support/compile-sloppy.log made in
-# another checkout.  Without it the test cannot be built; say so as a skip
-# (77) instead of dying inside the flag scraper.  Removing that dependency is
-# on the backlog: it needs the simulator's flags from make, not a saved log.
-if [ ! -f "$support/compile-sloppy.log" ]; then
-    echo "art test: SKIP (needs clang, a completed simulator build and a saved compile-sloppy.log)"
+# The flags come from the simulator's own Makefile: `make -n` prints the exact
+# compile line for sloppy_art.c without running the compiler, so nothing here
+# depends on a log left behind by an older checkout.
+sim=${SIMBUILD:-$repo/../sim-host}
+if [ ! -f "$sim/Makefile" ]; then
+    echo "art test: SKIP (no configured simulator build in $sim; run tools/configure --target=fiiom6linux --type=s there)"
     exit 77
 fi
 work=$(mktemp -d "${TMPDIR:-/tmp}/sloppy-wall.XXXXXX")
@@ -38,24 +37,15 @@ else
     echo "art test: SKIP (no sips or ffmpeg to make the JPEG)"
     exit 77
 fi
-flags=$(python3 - "$support" "$repo" <<'PY'
+flags=$(make -C "$sim" -n -W apps/sloppy/sloppy_art.c apps/sloppy/sloppy_art.o 2>/dev/null | python3 -c '
 import re, shlex, sys
-from pathlib import Path
-support, repo = Path(sys.argv[1]), sys.argv[2]
-line = next(l for l in (support / 'compile-sloppy.log').read_text().splitlines() if 'gcc-15 -I' in l)
-# the log was made in an older checkout: its folders, whatever they were, as the paths below expect
-line = re.sub(r'/[^\s]*/work/sloppyos', '/tmp/sloppyos-r1', line)
-line = re.sub(r'/[^\s]*/work/build-support', '/tmp/sloppy-build-r1', line)
-a = shlex.split(line); a = a[1:a.index('-c')]
-a = [x for x in a if x != '-Wimplicit-fallthrough=0']
-a += ['-I' + str(support / 'build-sim'), '-I' + repo + '/firmware/include', '-I' + repo + '/firmware/kernel/include',
-      '-I' + repo + '/firmware/export', '-I' + repo + '/firmware', '-I' + repo + '/firmware/target/hosted/sdl',
-      '-I' + repo + '/firmware/target/hosted', '-I' + repo + '/firmware/target/hosted/hiby/r1', '-I' + repo + '/uisimulator/common',
-      '-I' + repo + '/apps', '-I' + repo + '/apps/recorder', '-I' + repo + '/apps/gui', '-I' + repo + '/lib/skin_parser', '-I' + repo + '/apps/sloppy',
-      '-I' + repo + '/lib/rbcodec/metadata', '-I' + repo + '/lib/rbcodec', '-I' + repo + '/lib/rbcodec/dsp', '-I' + repo + '/lib/lvgl',
-      '-I' + str(support / 'build-sim/lib/lvgl'), '-O1', '-U_FORTIFY_SOURCE', '-D_FORTIFY_SOURCE=0', '-Wno-incompatible-function-pointer-types']
+line = next((l for l in sys.stdin if re.search(r"gcc .*-I", l)), None)
+if not line:
+    sys.exit(1)
+a = shlex.split(line); a = a[1:a.index("-c")]
+a = [x for x in a if x not in ("-Wimplicit-fallthrough=0", "-Wno-incompatible-function-pointer-types")]
+a += ["-O1", "-U_FORTIFY_SOURCE", "-D_FORTIFY_SOURCE=0", "-D_GNU_SOURCE", "-Wno-unused-parameter"]
 print(shlex.join(a))
-PY
-)
-eval "clang $flags \"$test_dir/art_wall_test.c\" -o \"$work/art-wall-test\"" 2> "$work/build.log" || { grep -E "error" "$work/build.log" | head -20; exit 1; }
+') || { echo "art test: SKIP (the simulator build did not say how it compiles)"; exit 77; }
+eval "${CC:-gcc} $flags \"$test_dir/art_wall_test.c\" -o \"$work/art-wall-test\"" 2> "$work/build.log" || { tail -15 "$work/build.log"; exit 1; }
 "$work/art-wall-test" "$work/root"

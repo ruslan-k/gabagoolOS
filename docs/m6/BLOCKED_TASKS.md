@@ -166,3 +166,38 @@ already carries (it appends a complete `-I` set itself; only the `-D` flags come
 from the log), or make the sim's make emit its command line so the log can be
 generated on any host. The first is the smaller change and does not need a log at
 all.
+
+## Analog output: what is measured, what is needed
+
+Status: BLOCKED_EXTERNAL until one of the two missing instruments exists.
+
+Measured on the device, in this order, so the next person does not repeat it:
+
+- The PCM ring holds the source signal and ALSA never underruns in 100 s of
+  playback (`audio: N underruns` never appears; `hw_ptr` advances).
+- The route is on and stays on: `AudioMixer CH1 Mixer En` On,
+  `AudioMixer Mixer En` On, `CH1 DOUT Select` AIF4IN, `CH1 XFS` 64fs, read once
+  a second for eight seconds with nothing reverting.
+- The clocks run and do not change: `d1_dispaud_mi2s` 90 316 796 Hz, enabled,
+  prepare 2/2; `d1_dispaud_mixer` 22 579 199 Hz.
+- The codec registers do not move while the sound disappears (`0x07` stays
+  0x80, `0x0f/0x10` stay 0x0f, `0x11` stays 0xff over 24 s).
+- Android's own `tinyplay` on the same file is equally silent after the first
+  second, so the fault is not in this player's PCM code.
+
+Open mismatch worth the next hour: `hw_params` is 44100 Hz while
+`AudioMixer CH1 Master PCM Sample Rate` is 8KHz and accepts only 8, 16, 24 and
+32KHz. Whether the music path crosses that mixer or bypasses it through AIF4IN
+decides whether the stream rate must change or the route must be switched. The
+one attempt at 32KHz could not be trusted because the playback start itself
+failed.
+
+What would settle it, cheapest first:
+
+1. The kernel's `sound/soc/samsung/samsung-i2s.c` for this firmware, to read what
+   `Unable to configure i2s gpio as default` means and when the driver gates the
+   bit clock. Not present in any tree on this host.
+2. A logic analyser or scope on the I2S lines during the first two seconds and
+   after, to see whether the data line keeps toggling.
+3. A person with headphones to say whether sound continues past the first
+   seconds at a level the microphone cannot resolve.
