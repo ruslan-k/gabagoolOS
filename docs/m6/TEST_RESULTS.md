@@ -943,3 +943,24 @@ intact, frames cut off):
 * `play 1` → `/Music/bad.mp3` starts, then `track: -` 1.2 s later: the decoder
   runs out of data and the player ends the track;
 * no crash, no hang, the session process exits on its own.
+
+### 2026-12-07 — Ogg tail page is validated, not assumed (candidate 0f8ab033)
+
+`get_ogg_metadata()` used to remember the newest `OggS` in the 64 kB tail and
+believe it. Audio payload and trailing tags can contain those bytes, so the
+offset is now validated: complete 27-byte header, `stream_structure_version 0`,
+a non-empty segment table that fits the read, and — first choice — a page that
+ends exactly at EOF. If nothing ends at EOF (trailing ID3v1-style tag), the
+newest structurally valid page is used instead. Reads retry on `EINTR`, offsets
+are `off_t`, and the window size comes from `sizeof(id3->path)`.
+
+Device, card with the same 5 s Vorbis twice — one copy with 128 trailing tag
+bytes, one with 128 junk bytes that start with `OggS`:
+
+* `library read finished: 2 songs` — both files indexed;
+* `play 0` -> `/Music/trailing.ogg`, `play 1` -> `/Music/junk.ogg`, PCM
+  `hw_ptr 241664` and rising.
+
+Host regression `tests/run-ogg-library-test.sh` now builds both fixtures and
+requires `usable=1 empty=0` plus both names in the metadata log (the flags alone
+do not count files). Simulator rebuilt with the new parser: ok. `run-all-host-tests.sh`: rc=0, no SKIP.

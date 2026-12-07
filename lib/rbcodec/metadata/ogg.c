@@ -23,6 +23,10 @@
 #include <stdlib.h>
 #include <ctype.h>
 #include <inttypes.h>
+#include <errno.h>
+#ifndef EINTR
+#define EINTR 4
+#endif
 #include "platform.h"
 
 #include "metadata.h"
@@ -82,6 +86,48 @@ int get_ogg_format_and_move_to_comments(int fd, unsigned char *buf)
     /* Unsupported format, try to print the marker, catches Ogg/FLAC at least */
     DEBUGF("Unsupported format in Ogg stream: %16s\n", &buf[28]);
     return AFMT_UNKNOWN;
+}
+
+/* Validate a page header found by the tail scan: complete 27-byte header,
+ * stream_structure_version 0, a non-empty segment table inside the read.
+ * With require_eof the page must also end exactly at filesize, i.e. it is
+ * really the last page. Returns false for audio payload that merely contains
+ * the letters "OggS". */
+#define OGG_TAIL_MAX_HITS 64
+
+static bool ogg_page_is_last(int fd, off_t pos, off_t filesize, bool require_eof)
+{
+    unsigned char hdr[27 + 255];
+    long r;
+    off_t body = 0;
+    int nsegs;
+    int k;
+
+    if (pos < 0 || pos + 27 > filesize)
+        return false;
+
+    do
+    {
+        if (lseek(fd, pos, SEEK_SET) < 0)
+            return false;
+        r = read(fd, hdr, sizeof(hdr));
+    }
+    while (r < 0 && errno == EINTR);
+
+    if (r < 27 || memcmp(hdr, "OggS", 4) != 0 || hdr[4] != 0)
+        return false;
+
+    nsegs = hdr[26];
+    if (nsegs <= 0 || r < 27 + nsegs)
+        return false;
+
+    for (k = 0; k < nsegs; k++)
+        body += hdr[27 + k];
+
+    if (require_eof && pos + 27 + nsegs + body != filesize)
+        return false;
+
+    return true;
 }
 
 /* A simple parser to read vital metadata from an Ogg Vorbis file. 
@@ -150,21 +196,33 @@ bool get_ogg_metadata(int fd, struct mp3entry* id3)
      */
 
     /* A page is always < 64 kB, but id3->path is only MAX_PATH bytes, so the
-     * tail is walked in windows and only the last "OggS" header is kept.
+     * tail is walked in windows and every "OggS" offset in it is remembered.
      * Reading the tail into that buffer in one go ended after a single
      * window and lost the last page, which made every Ogg fail the serial
-     * check below (found on the M6: 93 kB file, header 4 kB before the end). */
-    long tail_start = id3->filesize - MIN(64 * 1024, id3->filesize);
-    long found = -1;
+     * check below (found on the M6: 93 kB file, header 4 kB before the end).
+     * The offsets are validated afterwards: payload bytes can look like a
+     * page header, and the old code believed the last hit unconditionally. */
+    off_t filesize = (off_t)id3->filesize;
+    off_t tail_start = filesize - MIN((off_t)(64 * 1024), filesize);
+    off_t found = -1;
+    off_t found_at[OGG_TAIL_MAX_HITS];
+    int nfound = 0;
     int carry = 0;
+    int k;
+
+    if (tail_start < 0)
+        return false;
 
     if (lseek(fd, tail_start, SEEK_SET) < 0)
         return false;
 
-    while (tail_start < id3->filesize)
+    while (tail_start < filesize)
     {
-        int want = (int)MIN((long)(MAX_PATH - carry), (long)id3->filesize - tail_start);
-        r = read(fd, &buf[carry], want);
+        int want = (int)MIN((off_t)((int)sizeof(id3->path) - carry),
+                            filesize - tail_start);
+        do
+            r = read(fd, &buf[carry], want);
+        while (r < 0 && errno == EINTR);
         if (r <= 0)
             break;
 
@@ -172,7 +230,15 @@ bool get_ogg_metadata(int fd, struct mp3entry* id3)
         for (i = 0; i + 3 < have; i++)
         {
             if (buf[i] == 'O' && memcmp(&buf[i], "OggS", 4) == 0)
-                found = tail_start - carry + i;
+            {
+                if (nfound == OGG_TAIL_MAX_HITS)
+                {
+                    memmove(found_at, &found_at[1],
+                            (OGG_TAIL_MAX_HITS - 1) * sizeof(found_at[0]));
+                    nfound--;
+                }
+                found_at[nfound++] = tail_start - carry + i;
+            }
         }
 
         carry = have < 3 ? have : 3;
@@ -180,7 +246,23 @@ bool get_ogg_metadata(int fd, struct mp3entry* id3)
         tail_start += r;
     }
 
-    if (found < 0 || lseek(fd, found, SEEK_SET) < 0 || read(fd, buf, 18) < 18)
+    /* Newest page that ends exactly at EOF; if a file has trailing data after
+     * its last page, fall back to the newest structurally valid page. */
+    for (k = nfound - 1; k >= 0 && found < 0; k--)
+        if (ogg_page_is_last(fd, found_at[k], filesize, true))
+            found = found_at[k];
+    for (k = nfound - 1; k >= 0 && found < 0; k--)
+        if (ogg_page_is_last(fd, found_at[k], filesize, false))
+            found = found_at[k];
+
+    if (found < 0 || lseek(fd, found, SEEK_SET) < 0)
+        return false;
+
+    do
+        r = read(fd, buf, 27);
+    while (r < 0 && errno == EINTR);
+
+    if (r < 27)
         return false;
 
     id3->samples = get_long_le(&buf[6]);
