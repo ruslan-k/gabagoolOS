@@ -1,6 +1,6 @@
 # M6 known issues and limits
 
-Statuses are `VERIFIED`, `FAILED`, `BLOCKED`, `NOT_TESTED`, `UNSUPPORTED`. Absence of a test is not an unsupported hardware feature.
+Statuses are `VERIFIED` (meaning `DEVICE_VERIFIED` — observed on the M6), `FAILED`, `BLOCKED`, `NOT_TESTED`, `UNSUPPORTED`; host-only results live in [TEST_RESULTS.md](TEST_RESULTS.md). Absence of a test is not an unsupported hardware feature.
 
 ## P0
 

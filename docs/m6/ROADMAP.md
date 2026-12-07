@@ -1,6 +1,6 @@
 # FiiO M6 roadmap
 
-Scope: `sync/1.2.9-m6`, native Linux 3.18 on the prepared M6, Rockbox/Sloppy. `VERIFIED` means observed on the physical unit or a specified host test, not inferred from a successful build. See [functional matrix](FUNCTIONAL_MATRIX.md), [performance](PERFORMANCE.md), [test results](TEST_RESULTS.md), [known issues](KNOWN_ISSUES.md), and [progress](PROGRESS.md). No bootloader/kernel/DTB/p28/recovery changes are in scope.
+Scope: `sync/1.2.9-m6`, native Linux 3.18 on the prepared M6, Rockbox/Sloppy. `DEVICE_VERIFIED` means observed on the physical unit; `HOST_VERIFIED` means a named host test passed. Neither is inferred from a successful build. See [functional matrix](FUNCTIONAL_MATRIX.md), [performance](PERFORMANCE.md), [test results](TEST_RESULTS.md), [known issues](KNOWN_ISSUES.md), and [progress](PROGRESS.md). No bootloader/kernel/DTB/p28/recovery changes are in scope.
 
 ## P0 — protect the unit and its media
 
@@ -15,7 +15,7 @@ Scope: `sync/1.2.9-m6`, native Linux 3.18 on the prepared M6, Rockbox/Sloppy. `V
 
 ## P1 — function and responsiveness
 
-- [ ] Inventory each screen and action in [FUNCTIONAL_MATRIX.md](FUNCTIONAL_MATRIX.md); test on M6, classify `VERIFIED`, `FAILED`, `BLOCKED`, `NOT_TESTED` or `UNSUPPORTED` with evidence.
+- [ ] Inventory each screen and action in [FUNCTIONAL_MATRIX.md](FUNCTIONAL_MATRIX.md); test on M6, classify `DEVICE_VERIFIED`, `FAILED`, `BLOCKED`, `NOT_TESTED` or `UNSUPPORTED` with evidence.
 - [ ] Measure input-to-render, LVGL handler/frame time p50/p95/p99 and stalls per scenario; investigate remaining synchronous cover/clock/filesystem work.
 - [ ] Baseline and A/B idle/playing with display on/off; CPU, scheduler wakeups, RSS/PSS/VmHWM, fd, threads, memory pressure and audio XRUNs. Eliminate regressions rather than just raising the clock.
 - [ ] Test Wi-Fi scan/join/forget/reconnect/DHCP and BT discovery/pairing/A2DP with the actual hardware; document kernel-dependent limits.

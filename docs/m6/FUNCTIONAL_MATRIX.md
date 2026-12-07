@@ -1,6 +1,7 @@
 # FiiO M6 functional matrix
 
-Status vocabulary: **VERIFIED**, **FAILED**, **BLOCKED**, **NOT_TESTED**, **UNSUPPORTED**. A row from static source is an inventory lead, **not** proof it works on M6. Evidence in [TEST_RESULTS.md](TEST_RESULTS.md), [PERFORMANCE.md](PERFORMANCE.md) and the linked code. Source snapshot: `sync/1.2.9-m6` at `e4e41756`; the inventory is provisional until runtime traversal of dynamic pages and dialogs.
+Status vocabulary: **VERIFIED**, **FAILED**, **BLOCKED**, **NOT_TESTED**, **UNSUPPORTED**.
+This file predates the split and means by **VERIFIED** what [TEST_RESULTS.md](TEST_RESULTS.md) calls **DEVICE_VERIFIED** — evidence on the M6. Work that only passed on the host is not marked VERIFIED here; it is recorded in TEST_RESULTS and in [BACKLOG.md](BACKLOG.md). A row from static source is an inventory lead, **not** proof it works on M6. Evidence in [TEST_RESULTS.md](TEST_RESULTS.md), [PERFORMANCE.md](PERFORMANCE.md) and the linked code. Source snapshot: `sync/1.2.9-m6` at `e4e41756`; the inventory is provisional until runtime traversal of dynamic pages and dialogs.
 
 ## Hardware and user journeys
 
