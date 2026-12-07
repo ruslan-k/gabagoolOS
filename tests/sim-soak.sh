@@ -20,19 +20,20 @@ STALL=6
 RSS_MAX_KB=$((200 * 1024))
 
 j() { curl -s -m 3 -b "gbtok=$TOK" "$B$1"; }
-cleanup() { pkill -x rockboxui 2>/dev/null; }
+# Only the player this run started is ours to stop: a `pkill -x rockboxui`
+# would kill somebody else's simulator, which the brief forbids.
+PIDF=/tmp/m6-sim-soak.pid
+cleanup() { [ -f "$PIDF" ] && kill "$(cat "$PIDF")" 2>/dev/null; rm -f "$PIDF"; }
 trap cleanup EXIT INT TERM
 
 # One player or none: a survivor keeps port 4400 and every sample would then
-# describe the wrong process.
-pkill -x rockboxui 2>/dev/null
-for _ in $(seq 1 20); do pgrep -x rockboxui >/dev/null || break; sleep 0.5; done
+# describe the wrong process. Say so and stop; do not kill it.
 pgrep -x rockboxui >/dev/null && { echo "FAIL another player is running"; exit 1; }
 
 mkdir -p "$ROOT/.rockbox/sloppy"
 printf '%s\n' "$TOK" > "$ROOT/.rockbox/sloppy/remote-phones"
 ( cd "$SIM" && SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy \
-    setsid ./rockboxui --root "$ROOT" >/tmp/m6-sim-soak.log 2>&1 < /dev/null & )
+    setsid sh -c 'echo $$ >'"$PIDF"'; exec ./rockboxui --root '"$ROOT"     >/tmp/m6-sim-soak.log 2>&1 < /dev/null & )
 
 for _ in $(seq 1 30); do j "/api/hello" >/dev/null 2>&1 && break; sleep 1; done
 j "/api/hello" >/dev/null 2>&1 || { echo "FAIL the player never answered"; exit 1; }
