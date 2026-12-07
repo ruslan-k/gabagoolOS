@@ -9544,6 +9544,44 @@ static void sl_audio_watch(void)
 #endif
 }
 
+/* A track that dies at the very start is what an unplayable file looks like
+ * from here: the decoder moves on before any of it was heard. Three in a row
+ * and the folder or the card is not playing at all, so stop instead of walking
+ * the rest of the queue in silence. Upstream 1.5 counts the same way; its note
+ * and its car-mode rule are not ported yet. */
+static void sl_bad_track_watch(void)
+{
+    static char prev[MAX_PATH];
+    static int fails;
+    static bool heard;
+    struct mp3entry *id3 = audio_current_track();
+
+    if (!id3 || !id3->path[0] || !is_playing())
+        return;
+
+    if (strcmp(id3->path, prev) != 0)
+    {
+        if (prev[0] && !heard)
+        {
+            if (++fails >= 3)
+            {
+                sl_log("audio: %d tracks failed at the start, stopping", fails);
+                fails = 0;
+                prev[0] = '\0';
+                heard = false;
+                audio_stop();
+                return;
+            }
+        }
+        else if (prev[0])
+            fails = 0;
+        strlcpy(prev, id3->path, sizeof prev);
+        heard = false;
+    }
+    if (id3->elapsed > 3000)
+        heard = true;
+}
+
 /* the battery log's second half (sloppy_batlog.inc): one getrusage and one
  * small file read a minute */
 /* Once a start, in the log: what this kernel offers for sleeping, so the
@@ -9718,6 +9756,7 @@ static void periodic(lv_timer_t *t)
     sl_paused_poll();
     sleep_end_poll(wallpaper_screen_dark ? 1000 : 250);
     sl_audio_watch();
+    sl_bad_track_watch();
     sl_hold_watch();
     if (db_update_state != DBU_IDLE) db_update_poll();
     pet_tick();
