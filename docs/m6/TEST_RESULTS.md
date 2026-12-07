@@ -1143,3 +1143,14 @@ and on the built ARM launcher (`sha256
 d8c79cdebea0dc7fd547983aafde150eb1192d6f0a6f62af522f9673c7ff1ca8`,
 `M6_VERDICT_CHECK_OK`), host suite pass, and the soak was restarted with
 `idle poweroff: 0` in the sandbox settings so it can reach a full hour.
+
+## 2026-12-07 - the metadata dispatcher is instrumented at last
+
+`apps/sloppy/tests/instrument-metadata.sh` reported `39 ok, 1 failed` and had
+done so for as long as the script existed: `lib/rbcodec/metadata/metadata.c`
+used `errno` in a diagnostic without including `<errno.h>`. The Rockbox build
+got away with it through include order; the standalone sanitizer compile did
+not, so the one file that dispatches every parser was the one file ASan never
+saw. Fixed with the include: `40 ok, 0 failed`. The ARM rebuild is byte
+identical to the artifact on the device (`f4c94e38...`), so this changes no
+code, only what the tests can see.
