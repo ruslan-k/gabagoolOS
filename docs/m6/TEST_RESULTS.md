@@ -895,3 +895,18 @@ M6, candidate `d62e4b0b…`, card with an MP3 beside an Ogg:
 DEVICE_VERIFIED for the command channel itself (`play`, `shot`); the Ogg beside
 the MP3 in the same folder is still absent from the library (see
 KNOWN_ISSUES).
+
+### 2026-12-07 — all seven formats: indexed and started on the M6
+
+Candidate `dfa290ef…` (Ogg tail fix), card `synth.img` with one file per format:
+
+* `library read finished: 7 songs, 1 albums` (was 5 before the fix);
+* `play 0…6` each produced `play 1 tracks from 0: <the expected file>` and a
+  matching `track:` line: `t1-mp3.mp3`, `t2-flac.flac`, `t3-wav.wav`,
+  `t4-aac.m4a`, `t5-vorbis.ogg`, `t6-opus.opus`, `t7-alac.m4a`;
+* PCM `RUNNING` with advancing `hw_ptr` was measured separately for FLAC
+  (`462848→643072`), Ogg (`155648`) and Opus.
+
+DEVICE_PLAYBACK_VERIFIED for track identity + start for all seven. Still open:
+per-track PCM/XRUN sweep and the physical (audible) confirmation, which needs
+the headphones plugged into the player (BLOCKED_EXTERNAL).
