@@ -129,3 +129,23 @@ progress.
 | P3-2 | Scroll/frame pacing tuning | `TODO` — needs baseline numbers |
 | P3-3 | The three suites needing ffmpeg or a sanitizer runtime skip silently as passes | `HOST_VERIFIED` | `d0fcb3a`: they exit 77 and `tests/run-art-suites.sh` reports SKIP separately from ok, exiting 77 when anything skipped. Fifteen-a-minute check that a skipped suite is not counted as passing. |
 | P3-4 | `stb_start()` leaks its buffer when the bytes are not an image | `NOT_A_DEFECT` | Every `return` after the `malloc` at sloppy_art.c:242 has a `free` on the way out (lines 257, 266, 269, 280) — the `if (!ok)` at 268 catches both the stb rejection and the memory refusal. Checked by enumerating every exit of the function, not by reading one branch. The leak-shaped path looked real because `ok = ok && stbi_info...` reads as if only one outcome reaches the free below it. |
+
+## P0 - analog audio: compare the codec register file with stock Android
+
+Everything digital is proven (PCM running, codec unmuted, volume max, clocks
+right, jack detected) and the headphone output stays silent even with the
+cups against a microphone.  The remaining discriminating test is to boot the
+stock Android side, play the same tone, and dump the same ES9018 registers
+`00`-`15` plus the DAPM state; any register the vendor driver changes that we
+do not is the candidate.  Requires a mode switch and the unit in hand, so it
+is BLOCKED_EXTERNAL until then.  Do not repeat microphone sweeps; they cannot
+distinguish "no output" from "output too quiet for this microphone" any
+further than they already have.
+
+## P1 - upstream 1.5 groups that are ready without a TLS stack
+
+G1 harness, G4 metadata, G5 memory and G7 ratings/shuffle/A-B are the groups
+with no missing dependency.  G3 (HTTPS verification) waits for a TLS stack in
+the M6 buildroot.  G11 audio extras wait for the P0 above.  Start with G4's
+`lib/rbcodec` and `tagcache` hunks - smallest overlap, testable on the
+synthetic cards.
