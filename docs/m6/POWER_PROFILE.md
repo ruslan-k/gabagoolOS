@@ -163,3 +163,19 @@ after naming our own threads (`m6ui`, `m6pcm` in `/proc/<tid>/comm`):
   culprit and was changed to 20 ms when idle - then measured: nothing moved,
   because this thread is not the one in `sigtimedwait`. The change was
   reverted rather than kept on a story.
+
+## The loop is not spinning (2026-12-08)
+
+The probe used to be the only way to see the loop, and the probe's own writes
+throttled the loop to about 5 passes a second - so the measurement changed the
+thing measured. The test channel's `status` line now carries `loops` and
+`wait`, which costs nothing:
+
+```
+[80.23]  status: ... loops=11904 wait=92 dark=1
+[100.37] status: ... loops=12000 wait=83 dark=1
+```
+
+96 passes in 20.14 s: **4.8 passes a second**, not 86. The loop is asleep, as
+`sl_idle_rest` intends, and the 11 % of a core the main thread burns with the
+panel dark is spent *inside* those few passes, not between them.
