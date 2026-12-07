@@ -327,6 +327,9 @@ struct mp3entry {
 
     /* For ASF files with MP3 audio stream */
     bool is_asf_stream;
+
+    /* original release year (TDOR, ORIGINALDATE...), 0 if none */
+    int original_year;
 };
 
 unsigned int probe_file_format(const char *filename);

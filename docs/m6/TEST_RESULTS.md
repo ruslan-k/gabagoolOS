@@ -1063,3 +1063,17 @@ Tests: `run-soak-monitor-test.sh` gained thermal and battery abort cases and a
 second-monitor case; all pass. Device smoke with a fake player and a fake PCM
 node wrote header + 4 clean rows, frames and hw_ptr populated, CPU 0 % for a
 sleeping player.
+
+### 2026-12-07 - original release year (upstream 1.5)
+
+Ported the first G4 hunk: `original_year` in `struct mp3entry`, ID3 TDOR /
+TORY / TOR frames and the `originalyear` / `originaldate` user text, MP4
+`originaldate`/`year`, and the tagcache tag `tag_origyear`.  The tag database
+magic moved to `0x54434811`, which makes an existing database rebuild itself
+once; no migration is attempted, and nothing touches the user's card during
+tests.
+
+`apps/sloppy/tests/run-meta-origyear-test.sh` calls the real `parse_tag` and
+checks: a date gives its year, the first tag wins over a later one, the name is
+case-insensitive, junk gives 0.  It is in `run-all-host-tests.sh`.  ARM and
+simulator both build with the new field.

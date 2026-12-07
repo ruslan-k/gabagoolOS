@@ -120,7 +120,7 @@ extern void sl_log(const char *fmt, ...);
 #define IDX_BUF_DEPTH 64
 
 /* Tag Cache Header version 'TCHxx'. Increment when changing internal structures. */
-#define TAGCACHE_MAGIC  0x54434810
+#define TAGCACHE_MAGIC  0x54434811   /* 1.5: tag_origyear appended */
 
 /* Dump store/restore header version 'TCSxx'. */
 #define TAGCACHE_STATEFILE_MAGIC 0x54435301
@@ -226,7 +226,7 @@ static const char * const tags_str[] = { "artist", "album", "genre", "title",
     "filename", "composer", "comment", "albumartist", "grouping", "year",
     "discnumber", "tracknumber", "canonicalartist", "bitrate", "length",
     "playcount", "rating", "playtime", "lastplayed", "commitid", "mtime",
-    "lastelapsed", "lastoffset"
+    "lastelapsed", "lastoffset", "origyear"
 #if !defined(LOGF_ENABLE) || !defined(LOGF_CLAUSES)
 };
 #define logf_clauses(...) do { } while(0)
@@ -2492,6 +2492,7 @@ static void NO_INLINE add_tagcache(char *path, unsigned long mtime)
 
     /* Numeric tags */
     entry.tag_offset[tag_year] = id3.year;
+    entry.tag_offset[tag_origyear] = id3.original_year;
     entry.tag_offset[tag_discnumber] = id3.discnum;
     entry.tag_offset[tag_tracknumber] = id3.tracknum;
     entry.tag_offset[tag_length] = id3.length;
