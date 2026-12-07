@@ -682,3 +682,25 @@ because the pushes into the root-owned directory had not landed. The hash told
 the truth about the bytes even when the name did not.
 
 DEVICE_VERIFIED.
+## Transport controls, through the player's own remote (host)
+
+Driven over `/api/*` against the simulator, token in
+`<root>/.gabagoolos-m6/sloppy/remote-phones`:
+
+```
+play:   playing=true pos=2140
+pause:  playing=false, pos 2420 -> 2420 (frozen for 2 s)
+volume: 100 -> 99 -> 100   (c=down, c=up)
+next:   t-wav -> t-flac    (queue of all seven files)
+prev:   t-flac -> t-wav
+```
+
+HOST_VERIFIED for play, pause, volume down/up, next and prev.
+
+Two corrections that cost a round each and are worth writing down: the verbs are
+`up`/`down` for volume (`voldown` is the name in the port's cmd file, not in the
+API), and `next`/`prev` need a queue - `/api/play?t=N` builds a one-track list,
+so skipping past it leaves nothing playing and the title reads "Unknown song".
+
+NOT tested this way: seek, shuffle, repeat, gapless, resume. The synthetic files
+are three seconds long, which is shorter than a reliable measurement window.
