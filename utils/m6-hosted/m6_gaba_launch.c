@@ -37,28 +37,19 @@ static void stop_child(int sig) {
     if(child_pid>0)kill(child_pid,SIGKILL);
     errno=saved_errno;
 }
-/* Close everything that could carry a writable handle past the chroot.  A
- * fixed 3..255 range is an assumption, and a descriptor above it survives;
- * the list comes from /proc/self/fd instead.  The two backlight descriptors
- * are kept on purpose - they are opened before the chroot and used after it. */
+/* Close everything that could carry a writable handle past the chroot.  The
+ * bound is RLIMIT_NOFILE: no descriptor above it can exist, so this needs no
+ * enumeration and has no failure mode to fall back from - an earlier /proc
+ * version quietly reintroduced the hole when opendir() failed, and truncated
+ * at 4096 when it did not.  The two backlight descriptors are kept on purpose:
+ * they are opened before the chroot and used after it. */
 static void close_inherited_fds(void) {
-    static int fds[4096];
-    DIR *d=opendir("/proc/self/fd");
-    if(!d) {                       /* no /proc: the limit is the only bound */
-        for(int fd=3;fd<256;fd++)
-            if(fd!=M6_BRIGHTNESS_FD&&fd!=M6_POWER_FD)close(fd);
-        return;
-    }
-    int self=dirfd(d),n=0;
-    struct dirent *e;
-    while((e=readdir(d))&&n<(int)(sizeof fds/sizeof *fds)) {
-        if(e->d_name[0]=='.')continue;
-        int fd=atoi(e->d_name);
-        if(fd<=2||fd==self||fd==M6_BRIGHTNESS_FD||fd==M6_POWER_FD)continue;
-        fds[n++]=fd;
-    }
-    closedir(d);                   /* closes `self` as well */
-    for(int i=0;i<n;i++)close(fds[i]);
+    struct rlimit rl;
+    int max=65536;
+    if(getrlimit(RLIMIT_NOFILE,&rl)==0 && rl.rlim_cur!=RLIM_INFINITY && (int)rl.rlim_cur<max)
+        max=(int)rl.rlim_cur;
+    for(int fd=3;fd<max;fd++)
+        if(fd!=M6_BRIGHTNESS_FD&&fd!=M6_POWER_FD)close(fd);
 }
 /* The sweep, proved with a real exec: the list below is what the shell
  * inherited after close_inherited_fds(), not what we think it should be. */
@@ -73,10 +64,12 @@ static int fd_check(const char *dir) {
     int canary=open("/dev/null",O_WRONLY);
     if(canary<0){printf("FAIL cannot open canary\n");return 1;}
     int want[]={42,256,1024};
-    for(unsigned i=0;i<3;i++) dup2(canary,want[i]);
+    for(unsigned i=0;i<3;i++)
+        if(dup2(canary,want[i])<0){printf("FAIL cannot place fd %d\n",want[i]);return 1;}
     int bl=open("/dev/null",O_WRONLY);
     if(bl<0){printf("FAIL cannot open backlight dummy\n");return 1;}
-    dup2(bl,M6_BRIGHTNESS_FD); dup2(bl,M6_POWER_FD);
+    if(dup2(bl,M6_BRIGHTNESS_FD)<0||dup2(bl,M6_POWER_FD)<0){
+        printf("FAIL cannot place the backlight dummies\n");return 1;}
     /* No CLOEXEC anywhere: these are exactly what a careless caller leaves. */
     int fl=fcntl(canary,F_GETFD); fcntl(canary,F_SETFD,fl&~FD_CLOEXEC);
 
