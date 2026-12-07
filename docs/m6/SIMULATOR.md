@@ -164,3 +164,15 @@ that `sl_ms()` stands still in the simulator - is therefore unproven.
 Two `rockboxui` processes were alive at the same time during that test, which is
 its own trap, but a single instance was not tried afterwards. Whoever picks this
 up: `pgrep -x rockboxui` must be empty, then one instance, then `cmd`.
+### Why, as far as this went
+
+`LOG_DIR` is `/.gabagoolos-m6/sloppy/` - an absolute path that the simulator's
+file layer redirects under `--root`. A probe inside `m6_cmd_poll` printed the
+path and the result of `open`: the path is right and **the open succeeds**. The
+file is still never emptied, so what fails is the positional read or the
+truncate that follows, not the lookup. The device, with real syscalls, empties
+the same file at the same code.
+
+That makes it a gap in the simulator's file emulation, not a player bug. Next
+place to look: `FS_PREFIX(pread)` / `FS_PREFIX(ftruncate)` in the SDL target's
+file layer.
