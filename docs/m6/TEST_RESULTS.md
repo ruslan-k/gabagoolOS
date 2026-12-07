@@ -1,6 +1,6 @@
 # M6 test results
 
-## 2026-12-07 — Ogg cover length and offset (`fd29e55`)
+## 2026-12-07 — Ogg cover length and offset (`244827f`)
 
 `HOST_VERIFIED`, Linux host, gcc, no device run.
 
@@ -26,9 +26,25 @@
   no cover (`art 0`).
 - `run-base64-test.sh`, `run-flac-picture-test.sh`, `run-flac-meta-test.sh`,
   `run-library-tests.sh`, `run-art-retry-test.sh` — all pass after the change.
+- `run-ogg-picture-consumer-test.sh` — the consumer's own `stb_ogg_picture()`
+  and `stb_b64*()`, extracted from `sloppy_art.c` at run time, decode the
+  `(pos, size)` span for pictures starting at all three residues mod 3
+  (38/39/40 bytes into the block, via picture descriptions of 0/1/2).  Each
+  decodes to bytes identical to the JPEG on disk.
+- A missing fixture now fails the suite instead of silently skipping its case.
 - M6 target build (`fiiom6linux`, `m6-arm-active`): `rockbox.m6`
-  `6197ad4a88422d2f…`, `CC lib/rbcodec/metadata/vorbis.c` with no warning. Not
+  `708cd4a143533bdf…`, `CC lib/rbcodec/metadata/vorbis.c` with no warning. Not
   installed on the device.
+
+**Independent review (chatgpt-use), four rounds.** Round 1 caught a P1 the
+first attempt introduced: refusing covers larger than `id3->path`, when
+`sloppy_art.c` reads the picture from the file by offset and every ordinary
+embedded cover would have been lost. Round 2 found the size had been re-quoted
+in base64 letters while `stb_start()` reads physical bytes; round 3 found the
+length still measured against the comment *including* the tag name, and that
+the residue fixtures never varied the residue. All corrected. Final verdict:
+approve for device testing, no P0/P1 left in the hunk. The reviewer did not
+execute the tests.
 
 Not covered: the device. `id3->path` is 1024 bytes on the M6 and 512 on the R1,
 so the same code has a tighter cover limit there; nothing was run on either.
