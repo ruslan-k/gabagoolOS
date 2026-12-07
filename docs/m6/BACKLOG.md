@@ -205,3 +205,7 @@ that produced it are in `POWER_PROFILE.md` ("Suspend: offered by the kernel").
 The half-hour of work that would unblock it: stop the player, let Android sleep
 on its own, and read `suspend_stats` plus the kernel log afterwards. That is
 also the only way to learn whether the M6's Android side even suspends.
+
+- [ ] G2 core device test: 3 unplayable tracks in a row must stop playback and
+  log the stop; the same run with 3 good tracks must not. Blocked by the harness
+  loading a stale tagcache - clear `database_*.tcd` and `sloppy/library.bin`.

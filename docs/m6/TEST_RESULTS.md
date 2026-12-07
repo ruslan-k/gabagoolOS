@@ -1455,3 +1455,16 @@ The old "no sound" conclusion had a mundane cause as well: a player started by
 the test harness was still alive (PID 1888, `libc.so ./opt/gabagool/
 rockbox.m6.candidate`) and held `pcmC0D0p`. That is a harness artefact, not a
 launcher defect - the real launcher uses `flock` on its session lock.
+
+## 2026-12-08 - G2 core: built, not yet seen on the device
+
+`sl_bad_track_watch()` (apps/sloppy/sloppy.c, called from `periodic`) counts
+tracks that move on before 3 s of themselves played; three in a row stop
+playback and write `audio: N tracks failed at the start, stopping`.
+
+Status: SOURCE_VERIFIED + build (sha1 1a143b781b0d, 11 427 036 B) + host tests
+pass. Device test NOT done: the harness kept loading a library from another
+card - `database_*.tcd` in the candidate root survived the card swap, and the
+run scanned `/Music/t7-alac.m4a`, `tdor.mp3` while the loop held the synthetic
+card. Force a rescan (remove `$rb/database_*.tcd` and `$rb/sloppy/library.bin`)
+before claiming a card is the one being played.
