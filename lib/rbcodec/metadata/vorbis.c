@@ -482,28 +482,17 @@ long read_vorbis_tags(int fd, struct mp3entry *id3,
         if (!id3->has_embedded_albumart /* only use the first PICTURE */
             && !strcasecmp(name, "METADATA_BLOCK_PICTURE"))
         {
+            int after_block_pos = lseek(fd, 0, SEEK_CUR);
+
             char* buf = id3->path;
             size_t outlen = base64_decode(buf, MIN(read_len, (int32_t) sizeof(id3->path) - 1), buf);
 
             int picframe_pos;
             /* A block we cannot parse is not a cover: leave the flag alone
              * instead of advertising a position into garbage. */
-            /* The picture's own length must be in the buffer too: without
-             * it a huge one was announced with the rest of the comment as
-             * its size, and the decoder read the following tags as pixels. */
-            int32_t pic_size = -1;
             if(parse_flac_album_art(buf, outlen, &id3->albumart.type, &picframe_pos)
                && id3->albumart.type != AA_TYPE_UNKNOWN
                && (size_t)(picframe_pos + 4) <= outlen)
-                pic_size = (int32_t)get_long_be(buf + picframe_pos);
-            /* Only the first sizeof(id3->path) bytes of the comment reach us:
-             * a command longer than that was cut.  Announcing a cover from the
-             * cut text gives a size that names bytes nobody will read, so this
-             * is "no cover", never a guess.  The picture's own length must
-             * also name bytes in the block, or the decoder reads the tags
-             * after it as pixels. */
-            if (pic_size > 0 && pic_size <= (int32_t)read_len
-                && (size_t)pic_size <= outlen - (size_t)(picframe_pos + 4))
             {
                 //NOTE: This is not exact location due to padding in base64 (up to 3 chars)!!
                 // But it's OK with our jpeg decoder if we add or miss few bytes in jpeg header
@@ -512,9 +501,7 @@ long read_vorbis_tags(int fd, struct mp3entry *id3,
                 id3->has_embedded_albumart = true;
                 id3->albumart.type |= AA_FLAG_VORBIS_BASE64;
                 id3->albumart.pos = picframe_pos_b64 + before_block_pos;
-                /* the cover's own length in letters, not the rest of the
-                 * comment: the tags after it are not part of the picture */
-                id3->albumart.size = (int)base64_encoded_size((size_t)pic_size);
+                id3->albumart.size = after_block_pos - id3->albumart.pos;
             }
             continue;
         }
