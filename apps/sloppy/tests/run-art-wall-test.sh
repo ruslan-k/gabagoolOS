@@ -5,6 +5,14 @@ set -eu
 test_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 repo=$(CDPATH= cd -- "$test_dir/../../.." && pwd)
 support=${SLOPPY_SUPPORT:-$repo/../build-support}
+# The compile flags still come from a build-support/compile-sloppy.log made in
+# another checkout.  Without it the test cannot be built; say so as a skip
+# (77) instead of dying inside the flag scraper.  Removing that dependency is
+# on the backlog: it needs the simulator's flags from make, not a saved log.
+if [ ! -f "$support/compile-sloppy.log" ]; then
+    echo "art test: SKIP (no $support/compile-sloppy.log)"
+    exit 77
+fi
 work=$(mktemp -d "${TMPDIR:-/tmp}/sloppy-wall.XXXXXX")
 trap 'rm -rf "$work"' EXIT HUP INT TERM
 mkdir -p "$work/root/pics" "$work/root/.rockbox"
@@ -22,7 +30,14 @@ png('small.png', 120, 90, lambda x, y: (30, 30, 30) if x < 60 else (220, 220, 22
 png('white.png', 400, 300, lambda x, y: (255, 255, 255))
 open(f'{d}/notes.txt', 'w').write('not a picture\n')
 PY
-sips -s format jpeg "$test_dir/../wallpapers/pillars.png" --out "$work/root/pics/photo.jpg" >/dev/null
+if command -v sips >/dev/null 2>&1; then
+    sips -s format jpeg "$test_dir/../wallpapers/pillars.png" --out "$work/root/pics/photo.jpg" >/dev/null
+elif command -v ffmpeg >/dev/null 2>&1; then
+    ffmpeg -loglevel error -y -i "$test_dir/../wallpapers/pillars.png" "$work/root/pics/photo.jpg"
+else
+    echo "art test: SKIP (no sips or ffmpeg to make the JPEG)"
+    exit 77
+fi
 flags=$(python3 - "$support" "$repo" <<'PY'
 import re, shlex, sys
 from pathlib import Path
