@@ -1041,3 +1041,59 @@ simulator keeps the R1 updater.  Verified on the artifacts themselves:
 `tests/run-ota-guard-test.sh` now asserts both halves and is part of
 `run-all-host-tests.sh`; it fails if the M6 source routing ever picks the R1
 updater back up or if the ARM artifact grows any R1 OTA marker.
+
+### 2026-12-07 - soak monitor: atomic lock, real CLK_TCK, thermal/battery aborts
+
+`soak-monitor.sh` now claims its single-instance lock with `mkdir` (two
+monitors started together cannot both win), computes CPU from utime+stime
+over the measured elapsed time with the kernel's CLK_TCK (getconf is absent on
+the M6, so 100 is the verified fallback: a busy loop for 6 s moved 601 ticks),
+treats `hw_ptr` as the progress signal ahead of tstamp and frames, leaves
+missing frames telemetry empty instead of 0, and aborts on battery <= 10 %,
+battery >= 45 C or SoC >= 75 C.
+
+Two Android shell facts this depended on, both measured on the device:
+
+* `${12}` is `$1` followed by a literal `2` - positional parameters past nine
+  need `shift`;
+* `tail -1` and `head -1` are silently wrong in toybox (they print the whole
+  input and exit 0); only `tail -n 1` / `head -n 1` work.
+
+Tests: `run-soak-monitor-test.sh` gained thermal and battery abort cases and a
+second-monitor case; all pass. Device smoke with a fake player and a fake PCM
+node wrote header + 4 clean rows, frames and hw_ptr populated, CPU 0 % for a
+sleeping player.
+
+### 2026-12-07 - original release year (upstream 1.5)
+
+Ported the first G4 hunk: `original_year` in `struct mp3entry`, ID3 TDOR /
+TORY / TOR frames and the `originalyear` / `originaldate` user text, MP4
+`originaldate`/`year`, and the tagcache tag `tag_origyear`.  The tag database
+magic moved to `0x54434811`, which makes an existing database rebuild itself
+once; no migration is attempted, and nothing touches the user's card during
+tests.
+
+`apps/sloppy/tests/run-meta-origyear-test.sh` calls the real `parse_tag` and
+checks: a date gives its year, the first tag wins over a later one, the name is
+case-insensitive, junk gives 0.  It is in `run-all-host-tests.sh`.  ARM and
+simulator both build with the new field.
+
+### 2026-12-07 - original release year verified on the device
+
+New test-only verb `meta <path>` logs the tags of one file through the same
+reader the library scan uses.  With `t1-mp3.mp3` rewritten to carry a v2.4
+TDOR of 1991-05-02 and put on the synthetic card, the candidate on the M6
+logged:
+
+```
+meta: title=OrigYear Test year=0 origyear=1991 artist=M6
+```
+
+That is the first end-to-end confirmation of a G4 change on hardware
+(DEVICE_VERIFIED for the parser; the tagcache column itself is exercised by the
+same `get_metadata` result and the schema bump).
+
+Two operational notes from the same run: the launcher refuses to start unless
+a FAT32 card is mounted at `/data/mnt/sd_0`, and inside the sandbox the card
+root is `/`, so `meta` takes a card-relative path (`/Music/tdor.mp3`), not a
+host path.
