@@ -1126,3 +1126,20 @@ failure stops playback and returns to the stopped state - no hang, no crash,
 no runaway process. The upstream 1.5 "recovery after a repeatedly failing
 track" item therefore has nothing to fix in this observed case; it is marked
 NOT_A_DEFECT, not ported blind.
+
+## 2026-12-07 - a clean power-off is not a candidate failure
+
+The one-hour idle soak ended at 6.5 minutes because the player powered itself
+off after the default ten idle minutes: `sloppy.log` shows
+`system event a0000000` then `power: off, the card let go`, the child exited
+80, and the launcher recorded `exit=80 ... verdict=CANDIDATE_FAIL`. Exit 80 is
+`_exit(80)` in `system-fiio-m6.c` - the player asking the supervisor to power
+the unit off, by design.
+
+`candidate_verdict()` now returns a third outcome for exit 80, recorded as
+`CANDIDATE_POWEROFF` and treated as a finished run, not a failure. A power-off
+with no frame drawn is still nothing. Evidence: `--verdict-check` on the host
+and on the built ARM launcher (`sha256
+d8c79cdebea0dc7fd547983aafde150eb1192d6f0a6f62af522f9673c7ff1ca8`,
+`M6_VERDICT_CHECK_OK`), host suite pass, and the soak was restarted with
+`idle poweroff: 0` in the sandbox settings so it can reach a full hour.

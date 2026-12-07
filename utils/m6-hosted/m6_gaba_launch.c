@@ -309,6 +309,7 @@ static void log_scan(const char *path,int *ready,int *frames) {
 static int candidate_verdict(int rc,int deadline,const char *logpath,int *up,int *frames) {
     log_scan(logpath,up,frames);
     if(!*up||!*frames)return 0;      /* no panel or no frame: nothing to pass */
+    if(rc==80)return 3;              /* the player asked to power off (system-fiio-m6.c _exit(80)) */
     if(rc==0)return 2;               /* clean end: the player said it was done */
     return deadline?1:0;             /* our deadline: it started, nothing more */
 }
@@ -332,6 +333,12 @@ static int verdict_check(const char *dir) {
     VC(!candidate_verdict(1,0,log,&up,&frames),"a frame and a crash is not a pass");
     VC(candidate_verdict(137,1,log,&up,&frames)==1&&up==1,"a frame until the deadline is startup, not a pass");
     VC(candidate_verdict(0,1,log,&up,&frames)==2,"a clean exit after frames is a pass, deadline or not");
+    /* A clean power-off is what the player does when the user asks for it or
+     * idle shutdown fires; counting it as a failure hid a real soak end. */
+    f=fopen(log,"w");if(f){fprintf(f,"M6_DISPLAY_READY 480x800\nM6_PRESENT frames=12\n");fclose(f);}
+    VC(candidate_verdict(80,0,log,&up,&frames)==3,"power-off after frames is its own verdict");
+    f=fopen(log,"w");if(f){fprintf(f,"M6_DISPLAY_READY 480x800\n");fclose(f);}
+    VC(!candidate_verdict(80,0,log,&up,&frames),"power-off with no frame is still nothing");
 
     f=fopen(log,"w");if(f){fprintf(f,"M6_PRESENT frames=9\n");fclose(f);}
     VC(!candidate_verdict(0,0,log,&up,&frames),"frames without the panel coming up is not a pass");
@@ -549,15 +556,17 @@ int main(int argc,char **argv) {
             FILE *rec=fopen(record,"a");
             if(!rec||fprintf(rec,"%s player=%s exit=%d deadline=%d display_ready=%d frames=%d dir=%s verdict=%s\n",
                         candidate_sha256,player,rc,timed_out?1:0,up,frames,scratch,
-                        pass==2?"CANDIDATE_PASS":pass==1?"CANDIDATE_STARTUP":"CANDIDATE_FAIL")<0||fclose(rec)!=0) {
+                        pass==2?"CANDIDATE_PASS":pass==3?"CANDIDATE_POWEROFF":pass==1?"CANDIDATE_STARTUP":"CANDIDATE_FAIL")<0||fclose(rec)!=0) {
                 /* A pass that cannot be recorded is not a pass. */
                 fprintf(stderr,"M6_CANDIDATE cannot write %s\n",record);
                 pass=0;
             }
             fprintf(stderr,"M6_CANDIDATE %s exit=%d deadline=%d display_ready=%d frames=%d\n",
-                    pass==2?"PASS":pass==1?"STARTUP":"FAIL",rc,timed_out?1:0,up,frames);
+                    pass==2?"PASS":pass==3?"POWEROFF":pass==1?"STARTUP":"FAIL",rc,timed_out?1:0,up,frames);
             if(held)lock_release();
             if(pass==2)return 0;
+            /* The player asked to power off: the run ended by design. */
+            if(pass==3)return 0;
             /* 4 is "drew a frame and hung": startup evidence, not a pass. */
             if(pass==1)return 4;
             /* 3 is "started but drew nothing": distinct from a crash. */

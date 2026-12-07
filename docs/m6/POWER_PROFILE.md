@@ -87,3 +87,24 @@ arithmetic, and that missing nodes stay empty. It runs in
 
 Nothing is claimed for the upstream R1 sleep-mode figures; they were measured
 on different hardware.
+
+## Measured: player idle, screen on, 2026-12-07
+
+Artifact `f4c94e38de32dd9ace8934cd45327162f81200dd0c86786173f43bbacab57082`
+(candidate), synthetic FAT card, no playback, no library work, Wi-Fi and
+Bluetooth untouched, unit on USB at 100 % and 25 C.
+
+- sample: 30 s, monitor `utils/m6-hosted/soak-monitor.sh`
+- CPU: 10-11 % of one core, steady across 21 samples (utime+stime over the
+  measured interval, CLK_TCK 100)
+- RSS 10004-10640 kB, VmHWM 10640 kB, threads 4, fds 15, all flat
+- battery 4194-4195 mV; current is not usable here because the unit was
+  charging, so this is a CPU proxy, not a measured power figure.
+
+The loop already sleeps on `button_get_w_tmo()` with deep idle (touch polling
+stopped, `sl_idle_rest` bumping the wait) - the 10 % is not a spin, but what
+it is doing has not been attributed yet. That needs the probe log
+(`probe_log_on()`), which changes the artifact under test, so it waits for a
+free device.
+
+Not a power measurement: do not quote these figures as mW.
