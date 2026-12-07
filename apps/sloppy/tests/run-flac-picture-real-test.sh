@@ -16,7 +16,7 @@ t=apps/sloppy/tests
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 
-command -v ffmpeg >/dev/null || { echo "skip: no ffmpeg"; exit 0; }
+command -v ffmpeg >/dev/null || { echo "skip: no ffmpeg"; exit 77; }
 
 ffmpeg -loglevel error -f lavfi -i "sine=f=440:d=1" -c:a flac -y "$tmp/a.flac"
 ffmpeg -loglevel error -f lavfi -i "color=c=red:s=300x300:d=1" -frames:v 1 \

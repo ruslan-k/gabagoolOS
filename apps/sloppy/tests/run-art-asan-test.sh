@@ -9,7 +9,7 @@ cd "$(dirname "$0")/../../.."
 t=apps/sloppy/tests
 . "$t/sanflags.sh"
 san=$(san_link_dir)
-[ -n "$san" ] || { echo "skip: no sanitizer runtime for this host"; exit 0; }
+[ -n "$san" ] || { echo "skip: no sanitizer runtime for this host"; exit 77; }
 tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
 
 python3 - "$t/flac_picture.inc" <<'PY'
