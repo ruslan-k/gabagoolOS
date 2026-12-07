@@ -8429,7 +8429,20 @@ static void m6_cmd_poll(void)
         /* The same call the remote's /api/play makes: a real playback start,
          * not a UI poke at a list row. */
         int t = atoi(w + 5);
-        if (t >= 0 && t < sl_lib.n_tracks && play_list(&t, 1, 0, false)) np_show_auto();
+        /* "play 3" is one track; "play 3 5" is five, so a test can exercise
+         * next/prev without a queue built by taps. */
+        int n = 1;
+        const char *sp = strchr(w + 5, ' ');
+        if (sp) n = atoi(sp + 1);
+        if (n < 1) n = 1;
+        if (n > 64) n = 64;
+        if (t >= 0 && t < sl_lib.n_tracks && n > sl_lib.n_tracks - t)
+            n = sl_lib.n_tracks - t;          /* ask for five, get what exists */
+        int list[64];
+        bool ok = t >= 0 && t < sl_lib.n_tracks;
+        for (int i = 0; ok && i < n; i++) list[i] = t + i;
+        sl_log("cmd: play %d from %d of %d", ok ? n : 0, t, sl_lib.n_tracks);
+        if (ok && play_list(list, n, 0, false)) np_show_auto();
     }
     else if (!strcmp(w, "wifi")) sl_wifi_page();
     else if (!strcmp(w, "bluetooth")) sl_bt_page();
