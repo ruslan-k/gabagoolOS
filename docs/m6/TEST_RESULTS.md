@@ -1468,3 +1468,15 @@ card - `database_*.tcd` in the candidate root survived the card swap, and the
 run scanned `/Music/t7-alac.m4a`, `tdor.mp3` while the loop held the synthetic
 card. Force a rescan (remove `$rb/database_*.tcd` and `$rb/sloppy/library.bin`)
 before claiming a card is the one being played.
+
+## 2026-12-08 - the R1 updater is shut on M6, and the door is tested
+
+`apps/SOURCES` routes `FIIO_M6_LINUX` to `sloppy_ota_m6.c`, a stub: `boot`,
+`scan`, `install`, `swap`, `upload_write`, `upload_end`, `check_online` and
+`download` all refuse, and `sl_ota_status()` reports `SL_OTA_E_NOKEY`. The R1
+updater is not compiled into the M6 build at all.
+
+`tests/run-ota-guard-test.sh` proves both halves: the source routing (the M6
+block selects the stub and not `sloppy_ota.c`) and the artifact (no
+`.rockbox/rockbox.r1` string in the 11 427 036-byte binary). `rc=0` today.
+Status: HOST_VERIFIED + ARTIFACT_VERIFIED.
