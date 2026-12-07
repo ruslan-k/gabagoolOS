@@ -1387,3 +1387,15 @@ status: flags=1 track=/Music/t2-flac.flac pos=1718 len=5000
 So: `next` walks the queue; `prev` past 3 s returns to the start of the
 current track (the documented behaviour, and the code says so at the call
 site); `prev` again inside 3 s goes to the previous track.
+
+## 2026-12-08 - the digital path carries a real tone
+
+`status` now reports `pcm=<peak>` and `age=<ms>`, and `dump` writes the last
+4096 bytes handed to the ALSA ring. On the synthetic card, all three of
+MP3/FLAC/WAV at volume 66-69 showed `pcm` in the 290-400 range at a live
+`age`, so the writer is not feeding zeros.
+
+The dump, analysed on the host: 1024 frames, peak 205, RMS 144.6, DC -2.4,
+zero crossings giving 667 Hz for a 659 Hz file, identical channels. A real,
+correctly-decoded tone reaches ALSA. Whatever silences the analog output is
+downstream of that ring.

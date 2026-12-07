@@ -8446,6 +8446,12 @@ static void m6_cmd_poll(void)
     }
     else if (!strcmp(w, "wifi")) sl_wifi_page();
     else if (!strcmp(w, "bluetooth")) sl_bt_page();
+    else if (!strcmp(w, "dump"))
+    {
+        extern int m6_pcm_dump(const char *path);
+        int n = m6_pcm_dump(ROCKBOX_DIR "/sloppy/pcm.raw");
+        sl_log("cmd: dump %d bytes", n);
+    }
     else if (!strcmp(w, "stop")) audio_stop();
     else if (!strcmp(w, "pause")) audio_pause();
     else if (!strcmp(w, "resume")) audio_resume();
@@ -8487,11 +8493,18 @@ static void m6_cmd_poll(void)
         /* One line in the log instead of scraping the UI: the test needs the
          * track, the position and the decoder flags, not a picture. */
         struct mp3entry *id3 = audio_current_track();
-        sl_log("status: flags=%x track=%s pos=%lu len=%lu loops=%lu wait=%u dark=%d",
-               audio_status(), id3 ? id3->path : "-",
-               id3 ? id3->elapsed : 0UL, id3 ? id3->length : 0UL,
-               (unsigned long)bl_loops, (unsigned)m6_last_wait,
-               sl_power.mode == SL_POWER_DARK);
+        {
+            /* The samples we handed to ALSA, so "silent" can be told apart
+             * from "nothing was ever written". -1 when nothing has been
+             * written for two seconds. */
+            extern int m6_pcm_peak_get(int *age_ms);
+            int age = -1, peak = m6_pcm_peak_get(&age);
+            sl_log("status: flags=%x track=%s pos=%lu len=%lu loops=%lu wait=%u dark=%d pcm=%d age=%d vol=%d",
+                   audio_status(), id3 ? id3->path : "-",
+                   id3 ? id3->elapsed : 0UL, id3 ? id3->length : 0UL,
+                   (unsigned long)bl_loops, (unsigned)m6_last_wait,
+                   sl_power.mode == SL_POWER_DARK, peak, age, volume_pct());
+        }
     }
     else if (!strncmp(w, "tap ", 4))
     {

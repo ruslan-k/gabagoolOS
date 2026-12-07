@@ -166,6 +166,55 @@ static pthread_mutex_t pcm_mtx;
 static pthread_cond_t pcm_cond = PTHREAD_COND_INITIALIZER;
 static unsigned int xruns;
 static unsigned long frames_written;
+/* What actually leaves us, not what we asked ALSA to play: the peak of the
+ * samples copied into the ring, sampled every 16th frame so the cost stays
+ * invisible, with the time it was last updated so a stale value cannot be
+ * mistaken for current audio. */
+static volatile int pcm_peak;
+static volatile long long pcm_peak_ms;
+static long long mono_ms(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (long long)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+}
+int m6_pcm_peak_get(int *age_ms)
+{
+    int peak = pcm_peak;
+    long long t = pcm_peak_ms;
+    if (age_ms) *age_ms = t ? (int)(mono_ms() - t) : -1;
+    return peak;
+}
+/* The last chunk as it was handed to the ring, for a dump that can be read
+ * on the host: "is the tone in the bytes we write" has to be answerable
+ * without guessing from registers. */
+static uint8_t dump_buf[16384];
+static size_t dump_len;
+int m6_pcm_dump(const char *path)
+{
+    size_t n = dump_len;
+    if (!n) return -1;
+    FILE *f = fopen(path, "wb");
+    if (!f) return -2;
+    size_t w = fwrite(dump_buf, 1, n, f);
+    fclose(f);
+    return (int)w;
+}
+
+static void pcm_peak_scan(const uint8_t *p, unsigned int frames)
+{
+    const int16_t *s = (const int16_t *)p;
+    int peak = pcm_peak;
+    for (unsigned int i = 0; i < frames; i++)
+        for (int c = 0; c < 2; c++)
+        {
+            int v = s[i * 2 + c];
+            if (v < 0) v = -v;
+            if (v > peak) peak = v;
+        }
+    pcm_peak = peak;
+    pcm_peak_ms = mono_ms();
+}
 static const char *playback_dev = M6_PCM_DEVICE;
 
 static void sleep_ms(long ms)
@@ -396,6 +445,13 @@ static void *writer_thread(void *arg)
                     n = buffer_frames - pos;
                 memcpy((uint8_t *)ring + (size_t)pos * M6_FRAME_BYTES,
                        pending_addr, (size_t)n * M6_FRAME_BYTES);
+                pcm_peak_scan(pending_addr, n);
+                {
+                    size_t bytes = (size_t)n * M6_FRAME_BYTES;
+                    if (bytes > sizeof(dump_buf)) bytes = sizeof(dump_buf);
+                    memcpy(dump_buf, pending_addr, bytes);
+                    dump_len = bytes;
+                }
                 __atomic_thread_fence(__ATOMIC_RELEASE);
                 s.c.control.appl_ptr = ((uint64_t)s.c.control.appl_ptr + n) % boundary;
                 if (m6_sync(&s, M6_SYNC_READ_AVAIL) < 0)

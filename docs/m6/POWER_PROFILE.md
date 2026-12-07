@@ -243,3 +243,32 @@ the CPU/wakeup domain until a stock suspend baseline exists. The staged path, if
 it is ever taken, is: stock Android sleep with the player stopped (prove
 suspend/resume in the kernel log), RTC alarm while awake (prove the IRQ delta),
 Android-managed timed wake, `freeze`, and only then `mem`.
+
+## What leaves the player, measured (2026-12-08)
+
+Until now "PCM RUNNING and hw_ptr advancing" was the whole digital proof. It is
+not: it says the ring is being consumed, not that the ring holds a signal. So
+the writer now samples the peak of every chunk it copies into the ring, and can
+dump the last chunk verbatim (`dump` on the test channel).
+
+Measured on the bench unit, `t3-wav.wav` (a 659 Hz sine, full scale in the
+file), volume 69:
+
+```
+dump: 4096 bytes = 1024 frames, 16-bit stereo
+peak 205, rms 144.6, DC -2.4
+zero crossings -> 667 Hz   (the file's 659 Hz, within a bin)
+L and R identical           (the file is dual mono, as generated)
+```
+
+So the samples are a real tone at the right frequency, not zeros and not noise.
+The same measurement at maximum volume, on `t7-alac.flac` (also full scale in
+the file): peak 2896, rms 2048 - i.e. about -21 dBFS, not 0 dBFS. Volume
+changes move the peak dB-per-step as expected (290 -> 2896 over +28 points is
+x10, ~0.9 dB a point), so the scaling is real and monotonic, but the top of the
+range is 21 dB below full scale. That is a separate question from the analog
+silence and is recorded, not explained.
+
+The peak is sampled every 16th frame and carries the time it was last updated,
+so a stale number cannot be read as live audio: `status` prints `pcm=<peak>
+age=<ms>`.
