@@ -1,27 +1,23 @@
 # M6 progress / resume checkpoint
 
-### Ogg covers: a length that says bytes exist (`1bf0fd1`)
+### Ogg covers: what the size actually means (`fd29e55`)
 
-Found by building the fixture the goal asked for rather than by reading code:
-`read_vorbis_tags()` announced a `METADATA_BLOCK_PICTURE` whenever the FLAC
-block parsed, and its `albumart.size` was "the rest of the comment" —
-`after_block_pos` minus the group-aligned start. Two live consequences: a
-picture promising more bytes than it carries was announced, so the decoder read
-the tags after it as pixels; and the size covered those tags.
+`read_vorbis_tags()` set `albumart.size` to "everything from the picture to the
+end of the comment", so it covered the tags that followed the picture. It is now
+the picture's own length, quoted for the consumer.
 
-Fixed by checking, before announcing: the picture's length is positive, it does
-not exceed what the reader kept (the command is cut at `sizeof(id3->path)`), and
-it fits the decoded block past the header. `albumart.size` is the picture's own
-length in base64 letters.
+The first attempt at this went further — it refused any picture larger than
+`id3->path`. That was wrong. `id3->path` holds a prefix of the comment, not the
+picture; the consumer reads the picture's bytes from the file by
+`albumart.pos`. A 48 KiB cover was announced before that attempt and refused by
+it, so every ordinary embedded cover would have been lost. The independent
+review said so, and a direct run against the old and new code confirmed it; the
+attempt was reverted (`1ce776c`) and only the size fix kept.
 
-The claim in the backlog that the group-aligned start was a defect (`P1-3`)
-was **wrong** and is corrected there: the consumer decodes from before the
-offset and scans for the signature, and the new test proves it end to end by
-placing the JPEG two bytes into a group on purpose.
+Two of my own verification scripts were also reading the FLAC picture's size
+field at offset 34 instead of 38, which made a correct fixture look broken for a
+while. The test now covers the field the format actually defines.
 
-The limit this leaves, now stated rather than discovered: a cover has to fit
-`METADATA_BLOCK_PICTURE=` plus four thirds of its size inside `id3->path` —
-about 700 bytes of picture on the M6 (1024), about 350 on the R1 (512).
 
 ## Current checkpoint: 2026-12-06, P0 boot handoff
 

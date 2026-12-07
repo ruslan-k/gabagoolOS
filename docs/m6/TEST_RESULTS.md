@@ -1,6 +1,6 @@
 # M6 test results
 
-## 2026-12-07 — Ogg cover length and offset (`1bf0fd1`)
+## 2026-12-07 — Ogg cover length and offset (`fd29e55`)
 
 `HOST_VERIFIED`, Linux host, gcc, no device run.
 
@@ -18,13 +18,17 @@
   starts two bytes into a base64 group, which is the mid-group case that the
   earlier `SOURCE_VERIFIED` P1-3 claim called a defect. It is not one for the
   shipped consumer; the end-to-end check is what proved that.
+- A 48 KiB cover is announced (`albumart pos 279 size 64028`). An earlier
+  attempt at this fix refused it, which the independent review caught and a
+  direct run confirmed: the old code displayed it, the attempt did not. Not
+  shipped.
 - The same run with a file whose picture declares 32 bytes more than it has:
   no cover (`art 0`).
 - `run-base64-test.sh`, `run-flac-picture-test.sh`, `run-flac-meta-test.sh`,
   `run-library-tests.sh`, `run-art-retry-test.sh` — all pass after the change.
 - M6 target build (`fiiom6linux`, `m6-arm-active`): `rockbox.m6`
-  `2a54124c092830ca…`, 11,422,920 bytes, `CC lib/rbcodec/metadata/vorbis.c`
-  with no warning. Not installed on the device.
+  `6197ad4a88422d2f…`, `CC lib/rbcodec/metadata/vorbis.c` with no warning. Not
+  installed on the device.
 
 Not covered: the device. `id3->path` is 1024 bytes on the M6 and 512 on the R1,
 so the same code has a tighter cover limit there; nothing was run on either.
