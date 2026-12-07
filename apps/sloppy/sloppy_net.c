@@ -3963,16 +3963,19 @@ bool sl_net_remote_start(void)
     rm_nrefused = 0;                         /* a new session: earlier "Don't pair" answers are forgotten */
     int one = 1;
     rm_sock = socket(AF_INET, SOCK_STREAM, 0);
-    if (rm_sock < 0) return false;
+    if (rm_sock < 0) { sl_log("remote: socket errno %d", errno); return false; }
     setsockopt(rm_sock, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
     struct sockaddr_in a;
     memset(&a, 0, sizeof a);
     a.sin_family = AF_INET;
     a.sin_addr.s_addr = htonl(INADDR_ANY);
     a.sin_port = htons(SL_REMOTE_PORT);
-    if (bind(rm_sock, (struct sockaddr *)&a, sizeof a) || listen(rm_sock, 4)) goto fail;
+    /* Each of these used to fall through to the same silent return; a sandbox
+     * that cannot bind said nothing at all. */
+    if (bind(rm_sock, (struct sockaddr *)&a, sizeof a)) { sl_log("remote: bind %d errno %d", SL_REMOTE_PORT, errno); goto fail; }
+    if (listen(rm_sock, 4)) { sl_log("remote: listen errno %d", errno); goto fail; }
     rm_run = true;
-    if (pthread_create(&rm_thread, NULL, rm_loop, NULL)) goto fail;
+    if (pthread_create(&rm_thread, NULL, rm_loop, NULL)) { sl_log("remote: thread errno %d", errno); goto fail; }
     rm_up = true;
     return true;
 fail:

@@ -12,8 +12,17 @@ written into its scratch before launch, leaves no socket on 4400
 failure is inside `sl_net_remote_start()` (`sloppy_net.c:3960`): `socket()`,
 `bind()`, `listen()` or `pthread_create()`, each of which returns silently.
 
-Next: instrument the four failure points, or bind from inside the chroot with a
-one-line probe first. If it is Android's SELinux for this domain, an
+Instrumented, and the answer is not the four calls: `sl_net_remote_start()` is
+never reached. A probe line at the top of the loop that calls `rm_set(1)` never
+appeared in a sandbox session, and the log stops at 6 s exactly as it does in the
+simulator. The block at `sloppy.c:10077` is not the loop the sandbox runs - the
+same reason the `cmd` file is dead in the simulator and alive on the device
+(something else drives the UI there).
+
+So the next attempt is not "fix the bind": it is to start the remote from the
+timer that does run (an `lv_timer` calling `rm_set(1)` once), where both the
+sandbox and the simulator can reach it. The four `sl_log` lines added to
+`sl_net_remote_start()` stay - a silent failure there cost an hour. If it is Android's SELinux for this domain, an
 `adb shell` probe from the same context will show it.
 
 ```
