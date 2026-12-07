@@ -1,5 +1,21 @@
 # M6 test results
 
+## 2026-12-07 — late thumbnail dropped (`a1e422a`)
+
+`SOURCE_VERIFIED`; no test, no device run.
+
+The review's other open point: `sc_attach()` appends its image without checking
+what the box already holds, so a thumbnail finishing after the full-size picture
+painted over it. `sc_poll()` now drops a finished job whose box already has an
+image.
+
+The test for this would be `art_scaled_test.c` (both completion orders, sync
+fallback, failed decode, box deletion, slot exhaustion, under ASan and TSan,
+which the review asked for). It cannot run here: it needs
+`../build-support/compile-sloppy.log`, absent in this tree, and fails the same
+way on unmodified HEAD. Rebuilding that dependency is the next task on the art
+side.
+
 ## 2026-12-07 — continuation-flag check abandoned, with the reason
 
 Attempted after review, then reverted; the tree is back at `f1ca2e8`.
