@@ -146,3 +146,23 @@ The M6 requires a physical button press to leave Android / select the Linux
 boot. Work that needs Linux-mode SSH (SSH on `127.0.0.1:32222`) cannot start
 unattended. Work that needs only host builds and simulator runs is unaffected,
 and that is where the backlog below continues.
+## P1-12 art_scaled_test.c — the harness eats a build log from another machine
+
+`apps/sloppy/tests/run-art-scaled-test.sh` does not compile anything itself: it
+reads `$repo/../build-support/compile-sloppy.log`, finds a compile line, and
+reuses that line's flags. On this host `build-support/` has never existed, so the
+test dies on `FileNotFoundError: .../build-support/compile-sloppy.log`.
+
+The log cannot be regenerated here the way it was made: `make -n` and `make V=1`
+in the containerised sim tree print no compiler line for `apps/sloppy/sloppy.o`
+(the tree is quiet), so there is no source of that line.
+
+Fixed while looking: the line matcher was hard-coded to `'gcc-15 -I'`, a Fedora
+compiler name, so the test could not run on any other machine even with a log.
+It is now `re.search(r'gcc(-\d+)? .*-I', l)`.
+
+To clear it: either teach the script to build the target with the include list it
+already carries (it appends a complete `-I` set itself; only the `-D` flags come
+from the log), or make the sim's make emit its command line so the log can be
+generated on any host. The first is the smaller change and does not need a log at
+all.

@@ -13,7 +13,7 @@ flags=$(python3 - "$support" "$repo" <<'PY'
 import re, shlex, sys
 from pathlib import Path
 support, repo = Path(sys.argv[1]), sys.argv[2]
-line = next(l for l in (support / 'compile-sloppy.log').read_text().splitlines() if 'gcc-15 -I' in l)
+line = next(l for l in (support / 'compile-sloppy.log').read_text().splitlines() if re.search(r'gcc(-\d+)? .*-I', l))
 # the log was made in an older checkout: its folders, whatever they were, as the paths below expect
 line = re.sub(r'/[^\s]*/work/sloppyos', '/tmp/sloppyos-r1', line)
 line = re.sub(r'/[^\s]*/work/build-support', '/tmp/sloppy-build-r1', line)
