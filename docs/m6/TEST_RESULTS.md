@@ -118,6 +118,18 @@ and no difference in RSS that a loaded codec would explain. (Weak on its own:
 Rockbox reads a codec into a buffer rather than mapping it, so absence from
 `maps` would not prove much - but nothing else grew either.)
 
+The one thing that would have named the format is now in the port: `abs_tick()`
+logs `track: <path>` on every change, from the UI thread, because
+`audio_current_track()` takes `id3_mutex` and calling it from the PCM path would
+invert the locks. Built into `m6-arm-active` (11,422,920 bytes, sha256
+`ea41e37fcf78f501…`). In a session it logs **nothing**, and that is the finding:
+`path` never leaves empty, so no track is ever loaded.
+
+Taps do not help either. Eight real touch events down the left column of the
+480x800 panel (y = 120..540, x = 240) through the same path a finger takes, and
+no track appeared. The session is a browser with no selection, and nothing in the
+command interface can make one.
+
 Stop-condition, recorded so it is not re-litigated: **the sandbox is a UI
 session.** Verifying playback, per-format decode, the soak and input latency
 there is not a matter of more probing - it needs the simulator's host decoders,
