@@ -175,3 +175,14 @@ Next step, if this is picked up again: compare the compiled `audio_formats[]`
 table and `probe_file_format()` behaviour between the ARM and simulator
 objects (the extension list for `AFMT_OGG_VORBIS` is `"ogg\0oga\0"` and looks
 correct in the source), rather than instrumenting the parser again.
+
+Negative result: an explicit `.ogg`/`.oga`/`.opus` answer added at the end of
+`probe_file_format()` (after the extension table loop) changed nothing on the
+M6 — the library still reported `0 songs`, and `get_ogg_metadata()` was still
+never entered. So the player rejects the file **before** the format probe, not
+in it; the change was reverted rather than kept as dead code.
+
+Everything below is ruled out for this defect: the metadata parser (never
+entered), the extension table (bypassed on purpose, no change), the codec file
+(`codecs/vorbis.codec` is deployed), the card image (the same directory indexes
+an MP3), the database files (36-byte skeletons; the count comes from RAM).
