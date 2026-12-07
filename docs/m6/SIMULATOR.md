@@ -152,3 +152,15 @@ Reverted rather than kept as dead code.
 So: the API drives playback, screenshots show any screen the player happens to
 be on, and moving between screens needs a button map for this target or the
 device itself.
+
+## The command file still does not work here
+
+After moving `m6_cmd_poll()` into the LVGL loop (where it does work on the
+device: `tap 240 100` opens the Music page and the file is emptied), the
+simulator still leaves `cmd` untouched. Replacing the clock-based rate limit
+with a call counter did not change it either, and the guess that started this -
+that `sl_ms()` stands still in the simulator - is therefore unproven.
+
+Two `rockboxui` processes were alive at the same time during that test, which is
+its own trap, but a single instance was not tried afterwards. Whoever picks this
+up: `pgrep -x rockboxui` must be empty, then one instance, then `cmd`.

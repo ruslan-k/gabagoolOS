@@ -8363,11 +8363,10 @@ static void sl_cmd_tap_release(void)
 static void m6_cmd_poll(void)
 {
     /* Called from the UI loop, which passes tens of times a second; a file per
-     * pass is waste.  Four times a second is more than a person can type. */
-    static uint32_t last_ms;
-    uint32_t now_ms = sl_ms();
-    if (last_ms && now_ms - last_ms < 250) return;
-    last_ms = now_ms;
+     * pass is waste.  A call counter, not a clock: the simulator's clock does
+     * not advance, and a clock-based gate starved the file there. */
+    static unsigned gate;
+    if (gate++ & 7) return;
     int fd = open(LOG_DIR "cmd", O_RDWR | O_CLOEXEC);
     if (fd < 0) { static bool told; if (!told && probe_log_on()) { told = true; sl_log("cmd: open failed, errno %d", errno); } return; }
     char w[24];
