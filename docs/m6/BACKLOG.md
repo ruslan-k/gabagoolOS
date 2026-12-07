@@ -1,3 +1,28 @@
+## P0 — the phone remote does not come up inside the sandbox
+
+This is the one route to device playback that does not need a finger: the player
+serves `/api/play?t=<id>` on port 4400, the same API that plays every format in
+the simulator, and `adb forward tcp:4400 tcp:4400` would reach it.
+
+It does not start. A candidate session on the device, with the token file
+written into its scratch before launch, leaves no socket on 4400
+(`/proc/net/tcp` and `/proc/net/tcp6` both have no 1130) and no line in
+`sloppy.log`. `m6_remote_once` defaults to true and the loop that calls
+`rm_set(1)` demonstrably runs - the same loop reads the `cmd` file - so the
+failure is inside `sl_net_remote_start()` (`sloppy_net.c:3960`): `socket()`,
+`bind()`, `listen()` or `pthread_create()`, each of which returns silently.
+
+Next: instrument the four failure points, or bind from inside the chroot with a
+one-line probe first. If it is Android's SELinux for this domain, an
+`adb shell` probe from the same context will show it.
+
+```
+mkdir -p /data/m6-candidate-data/rb/sloppy
+printf '0123456789abcdef0123456789abcdef\n' > /data/m6-candidate-data/rb/sloppy/remote-phones
+adb forward tcp:4400 tcp:4400
+curl -b gbtok=0123456789abcdef0123456789abcdef http://127.0.0.1:4400/api/hello
+```
+
 # FiiO M6 backlog
 
 Statuses: `TODO`, `IN_PROGRESS`, `SOURCE_VERIFIED` (code read, defect argued from
