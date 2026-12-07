@@ -125,9 +125,9 @@ def picture_block(jpeg, lie):
     """
     mime = b"image/jpeg"
     desc = b""
-    # `lie` is the declared length itself when positive beyond the picture,
-    # else the length is honest
-    declared = lie if lie else len(jpeg)
+    # `lie` is added to the picture's real length, so the block still starts
+    # where it should and only its arithmetic is wrong
+    declared = max(len(jpeg) + lie, 0)
     return b"".join((
         struct.pack(">I", 3),               # front cover
         struct.pack(">I", len(mime)), mime,

@@ -288,7 +288,7 @@ int main(int argc, char **argv)
             {
                 CHECK(rb > 0);
                 CHECK(id3.has_embedded_albumart);
-                CHECK(id3.albumart.size > 40000);   /* the cover's own length */
+                CHECK(id3.albumart.size > 40000);   /* covers the picture */
                 printf("  big picture: albumart pos %ld size %ld\n",
                        (long)id3.albumart.pos, (long)id3.albumart.size);
             }

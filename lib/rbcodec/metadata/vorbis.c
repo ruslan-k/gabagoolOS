@@ -483,23 +483,24 @@ long read_vorbis_tags(int fd, struct mp3entry *id3,
         if (!id3->has_embedded_albumart /* only use the first PICTURE */
             && !strcasecmp(name, "METADATA_BLOCK_PICTURE"))
         {
+            int after_block_pos = lseek(fd, 0, SEEK_CUR);
+
             char* buf = id3->path;
             size_t outlen = base64_decode(buf, MIN(read_len, (int32_t) sizeof(id3->path) - 1), buf);
 
             int picframe_pos;
-            /* The header only is decoded when the command is long: id3->path
-             * holds sizeof()-1 of it, so a big cover's picture bytes are read
-             * by the consumer, not here.  The declared length comes from the
-             * block header, which is always decoded. */
             int32_t pic_size = -1;
             if(parse_flac_album_art(buf, outlen, &id3->albumart.type, &picframe_pos)
                && id3->albumart.type != AA_TYPE_UNKNOWN
                && (size_t)(picframe_pos + 4) <= outlen)
                 pic_size = (int32_t)get_long_be(buf + picframe_pos);
-            /* A block that declares nothing, or a length past the end of the
-             * comment packet, is not a cover.  Reading the following tags as
-             * pixels is what an unchecked length costs. */
-            if (pic_size > 0 && pic_size <= comment_len)
+            /* A block that declares nothing, or a length that would reach
+             * past the comment it sits in, is not a cover.  The comment is
+             * base64: its bytes are four thirds of the block's, plus the
+             * tag name. */
+            if (pic_size > 0
+                && (int64_t)base64_encoded_size((size_t)(picframe_pos + 4)
+                                                + (size_t)pic_size) <= comment_len)
             {
                 //NOTE: This is not exact location due to padding in base64 (up to 3 chars)!!
                 // But it's OK with our jpeg decoder if we add or miss few bytes in jpeg header
@@ -508,8 +509,10 @@ long read_vorbis_tags(int fd, struct mp3entry *id3,
                 id3->has_embedded_albumart = true;
                 id3->albumart.type |= AA_FLAG_VORBIS_BASE64;
                 id3->albumart.pos = picframe_pos_b64 + before_block_pos;
-                /* quoted for the consumer, which reads this many letters */
-                id3->albumart.size = base64_encoded_size(pic_size);
+                /* Bytes from the picture's start to the end of the comment:
+                 * the consumer reads this many from the file, page headers
+                 * included, then lifts the picture out. */
+                id3->albumart.size = after_block_pos - id3->albumart.pos;
             }
             continue;
         }

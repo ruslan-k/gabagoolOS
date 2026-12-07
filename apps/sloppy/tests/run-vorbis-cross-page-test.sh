@@ -128,10 +128,10 @@ build_and_run() {
 
 python3 apps/sloppy/tests/ogg_picture_fixture.py "$CROSS" /tmp/vorbis-picture.ogg \
     --jpeg "$PIC" --pages 2 >/dev/null
-# the lie needs room to be a lie: the big cover's packet is long enough that
-# "32 bytes more than it has" is still inside the comment
+# a small cover whose block claims 32 bytes it does not carry: the total still
+# fits the command, so only the arithmetic can catch it
 python3 apps/sloppy/tests/ogg_picture_fixture.py "$CROSS" /tmp/vorbis-picture-lie.ogg \
-    --jpeg "$BIG" --pages 6 --lie 999999999 >/dev/null
+    --jpeg "$PIC" --pages 4 --lie 32 >/dev/null
 python3 apps/sloppy/tests/ogg_picture_fixture.py "$CROSS" /tmp/vorbis-picture-big.ogg \
     --jpeg "$BIG" --pages 6 >/dev/null
 
@@ -180,7 +180,7 @@ echo "red 2 ok: old loop exit -> $(grep -m1 -o 'strcmp(artist, "After the page")
 python3 - lib/rbcodec/metadata/vorbis.c "$tmp/pic.c" <<'PY2'
 import pathlib, re, sys
 src = pathlib.Path(sys.argv[1]).read_text()
-m = re.search(r"if \(pic_size > 0 && pic_size <= comment_len\)", src)
+m = re.search(r"if \(pic_size > 0\n\s*&& \(int64_t\)base64_encoded_size\(\(size_t\)\(picframe_pos \+ 4\)\n\s*\+ \(size_t\)pic_size\) <= comment_len\)", src)
 assert m, "the picture size check is not in this source any more"
 pathlib.Path(sys.argv[2]).write_text(src[:m.start()] + "if (pic_size >= 0)" + src[m.end():])
 PY2
