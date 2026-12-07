@@ -262,12 +262,13 @@ L and R identical           (the file is dual mono, as generated)
 ```
 
 So the samples are a real tone at the right frequency, not zeros and not noise.
-The same measurement at maximum volume, on `t7-alac.flac` (also full scale in
-the file): peak 2896, rms 2048 - i.e. about -21 dBFS, not 0 dBFS. Volume
-changes move the peak dB-per-step as expected (290 -> 2896 over +28 points is
-x10, ~0.9 dB a point), so the scaling is real and monotonic, but the top of the
-range is 21 dB below full scale. That is a separate question from the analog
-silence and is recorded, not explained.
+The same measurement at maximum volume, on `t7-alac.flac`: peak 2896, rms 2048,
+about -21 dBFS. That first looked like an attenuation bug, and it is not one:
+generating the same tone with the same ffmpeg command and running
+`volumedetect` on the host gives `max_volume: -21.1 dB` - the lavfi `sine`
+source is not full scale. So at volume 100 the player passes the file's level
+through unchanged, and at lower volumes it applies a clean dB-per-step
+attenuation (290 -> 2896 over +28 points is x10, ~0.9 dB a point).
 
 The peak is sampled every 16th frame and carries the time it was last updated,
 so a stale number cannot be read as live audio: `status` prints `pcm=<peak>
