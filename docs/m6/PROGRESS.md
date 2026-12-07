@@ -46,3 +46,27 @@ by being rejected for some other reason. They now declare past the comment.
 its own: it extracts the consumer's own `stb_ogg_picture()` and decodes the
 bytes the tags point at, rather than re-deriving the arithmetic.
 
+
+## 2026-12-07 - checkpoint before upstream 1.5
+
+Baseline tag `m6-pre-upstream-1.5` = `71392aa`; the branch has since moved to
+`5a82ac1`.  Landed today: command-file tail read (no lost commands), device
+transport regression on the 60 s card, Ogg tail-page validation, R1 updater
+proved absent from the M6 build (source routing + artifact strings, with a
+host test), eight redirect hops, and a power profiler whose empty fields mean
+"no telemetry" rather than zero.
+
+Analog audio remains the only open P0.  The codec is unmuted (reg `0x07` =
+`0x80` during playback), volume registers at max, PCM `S16_LE/44100` running,
+I2S clocks at 256fs/64fs, jack detected (`h2w=1`), mixer routed
+`CH1 DOUT=AIF4IN`, and the vendor `mixer_paths.xml` from `/system/etc` was
+recovered - yet nothing is measurable at the headphone output, including with
+the cups against the camera microphone.  `out_sel` toggling does not change
+it.  Next method: diff the ES9018 register file against stock Android while it
+plays (needs a mode switch and the user present), and read the vendor HAL's
+`mixer_paths` route for the M6-specific `.so`.
+
+Integration branch `integration/upstream-1.5-m6` exists with
+`docs/m6/UPSTREAM_SYNC.md`: 205 M6 files vs 228 upstream files, 33
+overlapping, 14 feature groups ordered by priority.  TLS download
+verification cannot be ported yet - no TLS stack in the M6 buildroot.
