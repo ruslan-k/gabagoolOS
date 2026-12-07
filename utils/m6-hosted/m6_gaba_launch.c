@@ -579,13 +579,19 @@ int main(int argc,char **argv) {
      * It is the host's own directory: made root:1023 0775 here so the gid-1023 player
      * can search it, and the supplicant, which rebuilds /run/ws every boot, must
      * write it the same way (umask 002 in m6-wifi-service.sh). */
-    if(mkdir("/run/ws",0775)<0 && errno!=EEXIST)fail("host wifi ctrl dir");
-    if(chown("/run/ws",0,1023)<0)fail("wifi ctrl owner");
-    if(chmod("/run/ws",0775)<0)fail("wifi ctrl mode");
+    /* Under Android there is no /run at all, and failing there made a hosted
+     * session impossible: the bridge is optional, the player is not. */
+    int wifi=0;
+    if((mkdir("/run",0775)==0||errno==EEXIST) &&
+       (mkdir("/run/ws",0775)==0||errno==EEXIST) &&
+       chown("/run/ws",0,1023)==0 && chmod("/run/ws",0775)==0) wifi=1;
+    else fprintf(stderr,"host wifi ctrl dir unavailable: %s\n",strerror(errno));
     join(path,"run");directory(path);
     join(path,"run/ws");directory(path);
-    if(mount("/run/ws",path,NULL,MS_BIND,NULL)<0)fail("bind wifi ctrl");
-    if(mount(NULL,path,NULL,MS_BIND|MS_REMOUNT|MS_RDONLY|MS_NOSUID|MS_NODEV|MS_NOEXEC,NULL)<0)fail("readonly wifi ctrl");
+    if(wifi) {
+        if(mount("/run/ws",path,NULL,MS_BIND,NULL)<0)fail("bind wifi ctrl");
+        if(mount(NULL,path,NULL,MS_BIND|MS_REMOUNT|MS_RDONLY|MS_NOSUID|MS_NODEV|MS_NOEXEC,NULL)<0)fail("readonly wifi ctrl");
+    }
     /* Candidate sessions get their own writable /usr/data: settings, caches and
      * logs land in a scratch directory, so a test run cannot alter the user's
      * configuration or library.  The directory is created here, owned by the
@@ -631,7 +637,10 @@ int main(int argc,char **argv) {
          * bit set: ordinary permission, not a capability.  Without this a
          * candidate bug overwrites the production player.  The scratch, the
          * card, /sys and /proc are separate mounts and keep their own flags. */
-        if(mount(ROOT,ROOT,NULL,MS_BIND,NULL)<0)fail("root bind");
+        /* MS_REC matters: a plain bind of the root shadows every mount made
+         * beneath it - the scratch and the card vanish, and the player reports
+         * the card as not mounted. */
+        if(mount(ROOT,ROOT,NULL,MS_BIND|MS_REC,NULL)<0)fail("root bind");
         if(mount(NULL,ROOT,NULL,MS_BIND|MS_REMOUNT|MS_RDONLY|MS_NOSUID|MS_NODEV,0)<0)
             fail("root read-only");
     }
