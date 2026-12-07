@@ -8369,7 +8369,7 @@ static void m6_cmd_poll(void)
     if (gate++ & 7) return;
     int fd = open(LOG_DIR "cmd", O_RDWR | O_CLOEXEC);
     if (fd < 0) { static bool told; if (!told && probe_log_on()) { told = true; sl_log("cmd: open failed, errno %d", errno); } return; }
-    char w[24];
+    static char w[128];   /* a path, not just a verb; static: the playlist may keep the name */
     ssize_t n = pread(fd, w, sizeof w - 1, 0);
     if (n <= 0) { close(fd); return; }
     w[n] = 0;

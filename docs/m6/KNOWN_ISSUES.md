@@ -137,3 +137,22 @@ so the scan path is not running there. Instrumentation was reverted; the
 candidate binary is again `00476c84…`. Not yet localized: the next attempt
 should verify the device's init path (does `init_tagcache()` run at all, and
 does the tagcache thread start) rather than the parser.
+
+### Tried: a test-only `playfile <path>` command verb (reverted)
+
+Goal was to start one file by path through `playlist_create()`/`playlist_start()`
+so a format could be checked without a database. Three variants were built and
+run on the M6; every one ended with a corrupt track name:
+
+```
+cmd: playfile /Music
+track: /\xff\xfeZ\x01
+state: SETUP
+```
+
+The PCM never left SETUP, so the file was not played in any variant. Variants
+tried: splitting the path into dir + name, passing the whole path relative to
+`/`, and making the command buffer `static`. The verb was removed again; the
+command buffer stayed at 128 bytes because 24 silently truncated any argument
+longer than a verb. A track can still only be started through the database
+(`play <index>`), which stays the verified path (FLAC, 2026-12-07).
