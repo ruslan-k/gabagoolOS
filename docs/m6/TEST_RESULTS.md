@@ -766,3 +766,35 @@ Two traps it now encodes, each of which cost a failed run first:
 
 Raw measurements are kept beside it: `tests/data/soak-15min-20261207.csv` is the
 fifteen-minute soak, one sample every five seconds, 183 lines.
+## Three verdicts, and a session that cannot borrow another's frames
+
+Found while checking the launcher on the M6 itself, after the deadline change.
+
+**A missing artefact was silently succeeding.** `su -c "...; echo rc=$?"` expanded
+`$?` in the device shell before `su` ran, so the first measurement read 0 for a
+launcher that had actually refused. With the quoting fixed, a missing candidate is
+`expected Gabagool binary: No such file or directory`, rc=1, and **no record line
+at all** - which is right: nothing ran, so nothing is recorded.
+
+**But on the way there, a real defect showed.** When the child died before it
+created its session log, the supervisor scanned the previous session's log and
+credited 300 frames and a ready panel to a run that never happened. The log is now
+unlinked in the supervisor before the fork. Device evidence, both cases:
+
+```
+candidate absent:   rc=1, record lines: 0
+candidate present:  M6_CANDIDATE STARTUP exit=137 deadline=1 display_ready=1 frames=100
+                    rc=4
+                    record: <hash> player=...candidate exit=137 deadline=1
+                            display_ready=1 frames=100 verdict=CANDIDATE_STARTUP
+```
+
+The hash in the record is the deployed artifact's own, checked first by
+`deploy-candidate.sh` (`c4978ff1...`, DEVICE_VERIFIED).
+
+DEVICE_VERIFIED for: a deadline run is startup evidence (exit 4, `STARTUP`), a
+clean exit after drawing is `CANDIDATE_PASS` (exit 0), a missing artifact neither
+passes nor writes a verdict, and a new session cannot inherit frames.
+
+Not claimed: that a `STARTUP` session played anything. Frames are the panel, not
+the PCM. Playback proof needs the soak path, which reads audio progress.
