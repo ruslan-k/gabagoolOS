@@ -1361,3 +1361,29 @@ Same candidate build that carries the dark gate: synthetic card on loop5,
 
 Position advances, the track ends on its own, and the screen-on path (where the
 coin warm-up still runs) is unaffected.
+
+## 2026-12-08 - next and previous, on a queue that has somewhere to go
+
+`play <index>` built a one-track queue, so `next` and `prev` had nothing to
+move to and the first attempt proved only that a one-track list stays put. The
+test channel now takes `play <index> <count>`, clamped to what the library has
+and logged - `cmd: play 5 from 0 of 8` - so the queue is a fact, not an
+assumption.
+
+Transcript on the synthetic card (8 tracks), one command every 2 s:
+
+```
+cmd: play 5 from 0 of 8
+status: flags=1 track=/Music/t1-mp3.mp3   pos=1699 len=5041
+cmd: next
+status: flags=1 track=/Music/t2-flac.flac pos=1625 len=5000
+cmd: next
+status: flags=1 track=/Music/t3-wav.wav   pos=1820 len=5000
+cmd: prev            (elapsed ~3.8 s)
+cmd: prev            (1 s later)
+status: flags=1 track=/Music/t2-flac.flac pos=1718 len=5000
+```
+
+So: `next` walks the queue; `prev` past 3 s returns to the start of the
+current track (the documented behaviour, and the code says so at the call
+site); `prev` again inside 3 s goes to the previous track.
