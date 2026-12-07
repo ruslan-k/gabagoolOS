@@ -1567,11 +1567,24 @@ static void sc_poll(lv_timer_t *t)
             lv_obj_remove_event_cb_with_user_data(j->box, sc_box_deleted, j);
             if (st == SC_MADE)
             {
+                /* A full-size picture may have landed first; this one would
+                 * sit on top of it at a smaller size. */
+                uint32_t k;
+                for (k = 0; k < lv_obj_get_child_count(j->box); k++)
+                    if (lv_obj_check_type(lv_obj_get_child(j->box, k), &lv_image_class))
+                        break;
+                if (k < lv_obj_get_child_count(j->box))
+                {
+                    free(j->dsc); j->dsc = NULL;
+                    __atomic_store_n(&j->state, SC_FREE, __ATOMIC_RELEASE);
+                    j->box = NULL;
+                    continue;
+                }
                 /* The box's note was left in place until a picture really
                  * exists; clear it now that one does. */
-                for (uint32_t k = 0; k < lv_obj_get_child_count(j->box); k++)
-                    if (!lv_obj_check_type(lv_obj_get_child(j->box, k), &lv_image_class))
-                    { lv_obj_delete(lv_obj_get_child(j->box, k)); k--; }
+                for (uint32_t n = 0; n < lv_obj_get_child_count(j->box); n++)
+                    if (!lv_obj_check_type(lv_obj_get_child(j->box, n), &lv_image_class))
+                    { lv_obj_delete(lv_obj_get_child(j->box, n)); n--; }
                 sc_attach(j->box, j->dsc); j->dsc = NULL;
 #if defined(SIMULATOR) || defined(SLOPPY_NET_TEST)
                 sl_art_scaled_jobs_made++;
