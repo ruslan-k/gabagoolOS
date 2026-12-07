@@ -103,6 +103,27 @@ nothing more.
 So playback, decoding, per-format verification, the soak and the UI harness are
 all behind one thing: the player will not start a stream without a real UI
 action, and the sandbox cannot observe the UI it would have to act on.
+
+One more probe, and it closes the line of enquiry rather than opening it. The
+player child during a session (`M6_SANDBOX_CHILD`; a cmdline match finds the
+launcher instead, which has the player path in its arguments):
+
+```
+t2-flac child=8199  maps=25 threads=4 VmRSS 10592 kB  codecs mapped: none
+t1-mp3  child=8255  maps=25 threads=4 VmRSS 10432 kB  codecs mapped: none
+```
+
+A UI-only session, identical for two different formats, with no codec in memory
+and no difference in RSS that a loaded codec would explain. (Weak on its own:
+Rockbox reads a codec into a buffer rather than mapping it, so absence from
+`maps` would not prove much - but nothing else grew either.)
+
+Stop-condition, recorded so it is not re-litigated: **the sandbox is a UI
+session.** Verifying playback, per-format decode, the soak and input latency
+there is not a matter of more probing - it needs the simulator's host decoders,
+or a tap-driven session that can see what it taps. Until one of those exists,
+those statuses are `NOT_TESTED` and no amount of additional device work will
+change that.
  What the device does prove is
 the sandbox: panel, frames, codecs installed, card read-only, scratch-backed
 database, no residue.

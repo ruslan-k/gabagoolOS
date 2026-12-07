@@ -9,22 +9,22 @@ Rule: a source change may be committed with `HOST_VERIFIED`. It is called
 frame or a successful ALSA write is not that evidence.
 
 
-## P0 — the port does not start a stream in the sandbox
+## P0 — the sandbox is a UI session, so stop probing it
 
-Established by elimination: `START queued` is 1024 bytes (about 6 ms of audio),
-so no track is decoded; `source ended` is that token buffer draining, at a
-constant 3.6 s whatever the file. A pre-built database changes nothing (scans 0,
-same 3.6 s). `shot` writes nothing - its destination is the card, read-only here
-- so the UI cannot be observed either.
+Established and closed: `START queued` is 1024 bytes, the child holds no codec
+and 10.4 MB RSS for flac and mp3 alike, a pre-built database changes nothing,
+`shot` cannot write, and the UI cannot be observed. Five probes, all negative.
 
-One image change unblocks all of it, and only one is worth making:
-1. put the screenshot directory under HOME, so `shot` works in a session;
-2. log the track path and codec at `dma_start` (`pcm-m6.c:492`), which the soak
-   monitor needs anyway.
+Playback, per-format decode, soak and input latency therefore need a different
+instrument, not another device run:
+- the simulator's host decoders, which is the task's own next priority; or
+- a tap-driven session, which first needs screenshots to land somewhere
+  writable (`SL_SHOT_DIR "/Screenshots"` is on the card, read-only in a
+  session) plus a track line at `dma_start` (`pcm-m6.c:492`) so the result is
+  attributable.
 
-With those two, a `tap`-driven session can be judged by what it draws and what
-it plays. Without them, formats, soak, UI and performance stay `NOT_TESTED`
-however much else gets fixed - so this is the only task worth doing next.
+Do not re-run the device probes; the five results are in TEST_RESULTS with
+numbers.
 
 ## P0 — track identity in the log
 
