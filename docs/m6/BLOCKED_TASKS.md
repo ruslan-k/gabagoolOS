@@ -70,7 +70,7 @@ The deploy, guard and boot-gate changes are committed and host-tested, but not
 installed. Installing them means the production path, which is exactly what
 P0-1 exists to avoid until it has been proven.
 
-## P0-0 the device is not measurable: leaked adb watchdogs — BLOCKED_EXTERNAL
+## P0-0 the device is not measurable: leaked adb watchdogs — RESOLVED 2026-12-07
 
 Found 2026-12-07, before any test run. The M6 sat at load average 210-248 on a
 4-core part with 7.5 h uptime, and `/proc/stat` showed ~100 % in *system* time
@@ -110,13 +110,35 @@ truncated), so counting them in `ps` output finds none. Reading
 shows 0 — that is the trap that hid this, and the same shape as the guard's own
 bug.
 
-Clears when: the device is rebooted and the fixed keep-alive is installed in
-`/data/adb/service.d/`, then load average is verified single-digit at idle.
-Both are writes to the Magisk hook plus a reboot, so they need the operator.
+Cleared 2026-12-07 without a reboot, over ADB as root.
 
-Also worth checking while there: whether anything else on this host polls via
-`com.android.commands.content` — the log showed a steady stream of those VM
-starts, which is not normal for an idle player.
+The respawner was not the script but a live process: PID 2126 carrying
+`/system/bin/sh /data/adb/service.d/adb_watchdog.sh`, alive since boot. Renaming
+the file does not touch it. Killing 2126 and then the 332 children it owned
+(`cut -d' ' -f1 /data/local/tmp/wdpid.txt | xargs kill -9`) took the device from
+
+    load 278, procs_running 39, 1246 threads, /proc/stat idle frozen
+  to
+    load 5.8, procs_running 1, 181 threads
+
+in about three minutes, measured at idle. `adb_watchdog.sh` was then restored in
+`/data/adb/service.d/` (copy kept at `adb_watchdog.sh.bak-respawn`) so ADB over
+network survives a reboot, and `init.svc.adbd` is running with 5555 listening.
+
+Two things this established, which the earlier note got wrong:
+
+- The spawner refills from its own PID, not from the file, so a file-only fix
+  (rename or edit) does nothing to an already-running loop. Check the PPID of
+  the flock before and after any kill; if it stays constant, the parent is alive.
+- `ps | grep adb_watchdog` returning 0 is not evidence of absence — it is the
+  same truncation trap as the guard bug. The per-PID `cmdline` scan is the only
+  valid count, and it also counts *your own* shell when the pattern is part of
+  your command line, so a "wd=N" that will not go below a small number is
+  usually self-matching.
+
+The measurability blocker is closed. P0-2, P0-3, P0-5 and the whole of P2-1 are
+now unblocked as far as the device is concerned; what remains is that they need
+Linux mode, which needs a physical button press.
 
 ## Device access status
 
