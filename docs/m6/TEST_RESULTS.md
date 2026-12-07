@@ -1,5 +1,29 @@
 # M6 test results
 
+## 2026-12-07 — the device is measurable again (`76ac9ac`)
+
+`DEVICE_VERIFIED` for device state; the lock itself is `HOST_VERIFIED` plus
+checked live on the device.
+
+| | before | after |
+|---|---|---|
+| load average (1 min) | 278 | 0.63 |
+| procs_running | 39 | 2 |
+| threads | 1246 | 184 |
+| watchdog copies | 437 | 1 (PID 1178) |
+
+The respawner was PID 2126, the `service.d` loop running since boot — not the
+file. Renaming the file left it alive and respawning. Killing 2126 and its 332
+children cleared the device in about three minutes without a reboot.
+
+The repo now holds the watchdog itself with a lock taken before the poll loop.
+On the device: holder PID 1178 owns the lock, a second copy exits 0 without
+reaching the loop. `tests/run-adb-watchdog-lock-test.sh` drives the real file —
+live holder refused, dead holder taken over — 8 checks.
+
+`adb_watchdog.sh` is restored in `/data/adb/service.d/`; `init.svc.adbd` running
+and 5555 listening, so ADB over network survives a reboot.
+
 ## 2026-12-07 — one runner, and skip is not a pass (`d0fcb3a`)
 
 `HOST_VERIFIED`, Linux host.
