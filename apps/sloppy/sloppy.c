@@ -4905,7 +4905,11 @@ static void album_big_wait_tick(lv_timer_t *t)
 }
 static void album_big_cover(lv_obj_t *box, int a)
 {
-    if (!sl_art_apply_scaled(box, a, lv_obj_get_style_width(box, 0)))
+    /* Beside the UI loop: this reads a 219x219 thumbnail (96 KB) off the card
+     * and scales it up to the box width, which is the largest cover read in the
+     * program.  The async form falls back to the synchronous one only when all
+     * its slots are busy, so the worst case is what used to be the only case. */
+    if (!sl_art_apply_scaled_async(box, a, lv_obj_get_style_width(box, 0)))
     {
         if (sl_art_no_cover(a) || sl_art_src(a, SL_ART_GRID)) return;   /* no cover: the placeholder, nothing to sharpen */
         struct album_big_wait *w = calloc(1, sizeof *w);
