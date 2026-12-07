@@ -30,7 +30,7 @@
 # Overridable so the progress rules can be driven on a host; the device values
 # are the defaults.
 GAB=${SOAK_BASE:-/data/local/gabagool}
-SELF=$GAB/soak-monitor.self
+LOCK=$GAB/soak.lock
 PID_FILE=$GAB/soak.pid
 OUT=$GAB/logs/soak.csv
 LOG=$GAB/logs/soak.log
@@ -40,28 +40,36 @@ INTERVAL=${SOAK_INTERVAL:-30}
 MAX_SAMPLES=${1:-2880}
 WANT_EXE=${2:-}
 NO_PROGRESS_SAMPLES=${SOAK_NO_PROGRESS:-4}   # default: 2 min of a frozen stream
+BAT=${SOAK_BATTERY:-/sys/class/power_supply/battery}
+THERMAL=${SOAK_THERMAL:-/sys/class/thermal/thermal_zone1/temp}
+HZ=${SOAK_CLK_TCK:-$(getconf CLK_TCK 2>/dev/null || echo 100)}
 
 mkdir -p "$GAB/logs" 2>/dev/null
 BOOT=$(cat /proc/sys/kernel/random/boot_id 2>/dev/null)
 BOOT=${BOOT:-unknown}
 
-# One instance.  The old file held a bare pid, and flock is unusable here
-# (Android's sh gets EBADF on `exec 9>file`), so the record carries the boot_id
-# too and a leftover from an earlier boot does not block this one.
-if [ -s "$SELF" ]; then
-    set -- $(cat "$SELF" 2>/dev/null)
-    if [ -n "${1:-}" ] && [ "$1" != "$$" ] && [ -d "/proc/$1" ] && [ "${2:-}" = "$BOOT" ]; then
+# One instance, claimed atomically with mkdir: two monitors started at the
+# same moment cannot both win the way they could with "read, then write".
+# flock is unusable on Android's sh (EBADF on `exec 9>file`).  The owner record
+# carries the boot_id, so a leftover from an earlier boot does not block this.
+if ! mkdir "$LOCK" 2>/dev/null; then
+    set -- $(cat "$LOCK/owner" 2>/dev/null)
+    if [ -n "${1:-}" ] && [ -d "/proc/$1" ] && [ "${2:-}" = "$BOOT" ]; then
         echo "already running as $1"; exit 0
     fi
+    rm -rf "$LOCK" 2>/dev/null
+    mkdir "$LOCK" 2>/dev/null || { echo "cannot take $LOCK"; exit 1; }
 fi
-echo "$$ $BOOT" > "$SELF"
-trap 'rm -f "$SELF"' EXIT HUP INT TERM
+echo "$$ $BOOT" > "$LOCK/owner"
+trap 'rm -rf "$LOCK"' EXIT HUP INT TERM
 
 RUN_ID="$(date +%s)-$$"
-[ -f "$OUT" ] || echo "ts_s,run_id,pid,starttime,rss_kb,hwm_kb,threads,fds,cpu_pct,pcm_state,pcm_tstamp,delay,frames,battery_pct,volt_mv,temp_dc" > "$OUT"
+[ -f "$OUT" ] || echo "ts_s,run_id,pid,starttime,rss_kb,hwm_kb,threads,fds,cpu_pct,pcm_state,pcm_tstamp,delay,frames,battery_pct,volt_mv,temp_dc,hw_ptr" > "$OUT"
 
-starttime_of() {
-    cut -d' ' -f22 "/proc/$1/stat" 2>/dev/null
+starttime_of() {   # field 22, counted after "pid (comm)": comm may hold spaces
+    st=$(cat "/proc/$1/stat" 2>/dev/null) || return 0
+    set -- ${st##*) }; shift 18
+    echo "${2-}"       # ${20} is "$2" + "0" in Android's sh
 }
 now_s() { date +%s; }
 
@@ -72,6 +80,8 @@ stuck=0
 prev_cpu=""
 prev_ts=""
 prev_frames=""
+prev_ptr=""
+prev_time=$(now_s)
 log_off=0
 [ -f "$LOG" ] && log_off=$(wc -c < "$LOG" 2>/dev/null | tr -d ' ')
 
@@ -104,19 +114,26 @@ while [ "$sample" -lt "$MAX_SAMPLES" ]; do
     thr=$(sed -n 's/^Threads:[[:space:]]*//p' "/proc/$pid/status" 2>/dev/null)
     fds=$(ls "/proc/$pid/fd" 2>/dev/null | wc -l | tr -d ' ')
 
-    # CPU: utime+stime in ticks, as a percentage of one core over the interval.
-    cpu_ticks=$(cut -d' ' -f14,15 "/proc/$pid/stat" 2>/dev/null | awk '{print $1+$2}')
+    # CPU: utime+stime in ticks over the time that actually passed, with the
+    # kernel's own CLK_TCK.  No awk: the M6 shell has none.
+    cpu_ticks=""
+    pst=$(cat "/proc/$pid/stat" 2>/dev/null)
+    if [ -n "$pst" ]; then set -- ${pst##*) }; shift 9; cpu_ticks=$(( ${3} + ${4} )); fi
+    ts_now=$(now_s)
+    dt=$(( ts_now - prev_time ))
     cpu_pct=""
-    if [ -n "$prev_cpu" ] && [ -n "$cpu_ticks" ] && [ "$cpu_ticks" -ge "$prev_cpu" ]; then
-        cpu_pct=$(( (cpu_ticks - prev_cpu) * 100 / INTERVAL ))
+    if [ -n "$prev_cpu" ] && [ -n "$cpu_ticks" ] && [ "$cpu_ticks" -ge "$prev_cpu" ] && [ "$dt" -gt 0 ]; then
+        cpu_pct=$(( (cpu_ticks - prev_cpu) * 100 / (HZ * dt) ))
     fi
     prev_cpu=${cpu_ticks:-$prev_cpu}
+    prev_time=$ts_now
 
-    pcm_state="closed"; pcm_ts=""; pcm_delay=""
+    pcm_state="closed"; pcm_ts=""; pcm_delay=""; pcm_ptr=""
     if [ -r "$PCM" ]; then
         pcm_state=$(sed -n 's/^state:[[:space:]]*//p' "$PCM" 2>/dev/null)
         pcm_ts=$(sed -n 's/^tstamp[[:space:]]*:[[:space:]]*//p' "$PCM" 2>/dev/null)
         pcm_delay=$(sed -n 's/^delay[[:space:]]*:[[:space:]]*//p' "$PCM" 2>/dev/null)
+        pcm_ptr=$(sed -n 's/^hw_ptr[[:space:]]*:[[:space:]]*//p' "$PCM" 2>/dev/null)
         [ -n "$pcm_state" ] || pcm_state="closed"
     fi
 
@@ -126,33 +143,37 @@ while [ "$sample" -lt "$MAX_SAMPLES" ]; do
         size=$(wc -c < "$LOG" 2>/dev/null | tr -d ' ')
         if [ -n "$size" ] && [ "$size" -ge "$log_off" ]; then
             new=$(tail -c +$((log_off + 1)) "$LOG" 2>/dev/null)
-            frames=$(printf '%s\n' "$new" | sed -n 's/.*M6_PRESENT frames=\([0-9]*\).*/\1/p' | tail -1)
+            frames=$(printf '%s\n' "$new" | sed -n 's/.*M6_PRESENT frames=\([0-9]*\).*/\1/p' | tail -n 1)
             fault=$(printf '%s\n' "$new" | grep -m1 "XRUN\|underrun\|M6 retire failed" 2>/dev/null)
             log_off=$size
         fi
     fi
-    [ -n "$frames" ] || frames=${prev_frames:-0}
+    [ -n "$frames" ] || frames=${prev_frames:-}   # missing telemetry stays missing
 
-    batt=$(cat /sys/class/power_supply/battery/capacity 2>/dev/null)
-    volt=$(cat /sys/class/power_supply/battery/voltage_now 2>/dev/null)
-    temp=$(cat /sys/class/power_supply/battery/temp 2>/dev/null)
+    batt=$(cat "$BAT/capacity" 2>/dev/null)
+    volt=$(cat "$BAT/voltage_now" 2>/dev/null)
+    temp=$(cat "$BAT/temp" 2>/dev/null)
+    tz=$(cat "$THERMAL" 2>/dev/null)
     [ -n "$volt" ] && volt=$((volt / 1000))
     [ -n "$temp" ] && temp=$((temp / 10))
 
-    echo "$(now_s),$RUN_ID,$pid,$start,$rss,$hwm,$thr,$fds,$cpu_pct,$pcm_state,$pcm_ts,$pcm_delay,$frames,$batt,$volt,$temp" >> "$OUT"
+    echo "$(now_s),$RUN_ID,$pid,$start,$rss,$hwm,$thr,$fds,$cpu_pct,$pcm_state,$pcm_ts,$pcm_delay,$frames,$batt,$volt,$temp,$pcm_ptr" >> "$OUT"
 
     [ -n "$rss" ] && [ "$rss" -gt 40960 ] && { abort_reason="RSS ${rss} kB > 40 MB"; break; }
     [ -n "$thr" ] && [ "$thr" -gt 12 ] && { abort_reason="threads ${thr} > 12"; break; }
     [ -n "$fds" ] && [ "$fds" -gt 64 ] && { abort_reason="fds ${fds} > 64"; break; }
     [ -n "$fault" ] && { abort_reason="audio/display fault: $fault"; break; }
+    [ -n "$batt" ] && [ "$batt" -le 10 ] 2>/dev/null && { abort_reason="battery ${batt}% <= 10%"; break; }
+    [ -n "$temp" ] && [ "$temp" -ge 450 ] 2>/dev/null && { abort_reason="battery ${temp} deci-C >= 45 C"; break; }
+    [ -n "$tz" ]   && [ "$tz" -ge 75000 ] 2>/dev/null && { abort_reason="soc ${tz} mC >= 75 C"; break; }
 
     # Progress: either the hw pointer moved or a frame went out.
     if [ "$pcm_state" = "RUNNING" ] || [ "$pcm_state" = "XOFF" ]; then
-        if [ "$pcm_ts" = "$prev_ts" ] && [ "$frames" = "$prev_frames" ]; then
-            stuck=$((stuck + 1))
-        else
-            stuck=0
-        fi
+        moved=0
+        [ -n "$pcm_ptr" ] && [ "$pcm_ptr" != "$prev_ptr" ] && moved=1
+        [ -n "$pcm_ts" ] && [ "$pcm_ts" != "$prev_ts" ] && moved=1
+        [ -n "$frames" ] && [ "$frames" != "$prev_frames" ] && moved=1
+        if [ "$moved" = 1 ]; then stuck=0; else stuck=$((stuck + 1)); fi
         if [ "$stuck" -ge "$NO_PROGRESS_SAMPLES" ]; then
             abort_reason="no playback progress: tstamp '$pcm_ts', frames '$frames' unchanged for $((stuck * INTERVAL)) s"
             break
@@ -167,6 +188,7 @@ while [ "$sample" -lt "$MAX_SAMPLES" ]; do
         fi
     fi
     prev_ts=$pcm_ts
+    prev_ptr=$pcm_ptr
     prev_frames=$frames
 
     # Keep the log bounded without breaking the writer: truncating through the
@@ -190,4 +212,4 @@ if [ -n "$abort_reason" ]; then
     [ "$owned" = 1 ] && kill "$pid" 2>/dev/null
     exit 1
 fi
-echo "DONE $sample samples run $RUN_ID frames ${frames:-0} ($(date))" | tee "$STATUS"
+echo "DONE $sample samples run $RUN_ID frames ${frames:-?} ($(date))" | tee "$STATUS"

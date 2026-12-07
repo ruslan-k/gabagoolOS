@@ -83,7 +83,7 @@ while :; do
     wifi=$(v "$R/sys/class/net/wlan0/operstate")
     bt=$(v "$R/sys/class/rfkill/rfkill0/state")
 
-    pid=$(pgrep -f "[r]ockbox\.m6" 2>/dev/null | head -1)
+    pid=$(pgrep -f "[r]ockbox\.m6" 2>/dev/null | head -n 1)
     rss= fds= thr=
     if [ -n "$pid" ] && [ -r "$R/proc/$pid/status" ]; then
         rss=$(grep -m1 '^VmRSS' "$R/proc/$pid/status" 2>/dev/null | tr -s ' \t' ' ' | cut -d' ' -f2)
