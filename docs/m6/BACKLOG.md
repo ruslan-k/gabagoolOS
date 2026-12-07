@@ -160,3 +160,15 @@ Real fix: ask the simulator build for its flags (make variable, not a log),
 then link the lvgl objects out of `sim-build/lib/lvgl`.  A first attempt at
 that compiled but failed to link (`sl_lv_assert` and lvgl objects), so it is
 parked rather than half-done.
+
+## Settings persistence has never been shown to work
+
+`config.cfg` in a candidate session is not read: `backlight timeout: 5` still
+dimmed at the default 45.7 s, and no `config.cfg.lastgood` appears, so
+`settings_save()` does not write either. The directory `/.gabagoolos-m6` is
+bound over by the scratch and the card is read-only, which is right for the
+sandbox but means the port's own settings path has no working case yet.
+
+Until this is answered: a long soak needs a tap every five minutes to defeat
+the default ten-minute idle poweroff, and no claim about "settings survive a
+restart" can be made.
