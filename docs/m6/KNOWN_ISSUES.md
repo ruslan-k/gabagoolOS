@@ -2,6 +2,30 @@
 
 Statuses are `VERIFIED` (meaning `DEVICE_VERIFIED` — observed on the M6), `FAILED`, `BLOCKED`, `NOT_TESTED`, `UNSUPPORTED`; host-only results live in [TEST_RESULTS.md](TEST_RESULTS.md). Absence of a test is not an unsupported hardware feature.
 
+## Current state (2026-12-07)
+
+- The player runs on the M6 from the internal root; playback, the library scan,
+  the seven indexed formats, the transport verbs and the sandbox lifecycle are
+  `DEVICE_VERIFIED`. Latest candidate: `99f2ec8` (sha1).
+- **Analog output is silent** (`BLOCKED_EXTERNAL`): PCM runs, `hw_ptr` advances,
+  the codec's mute register is off, the volume registers are at maximum, and no
+  tone reaches the jack. Settling it needs a codec register dump while stock
+  Android plays, which needs the unit switched to stock - not done without the
+  owner's consent. Everything already excluded is in [PROGRESS.md](PROGRESS.md).
+- No on-device updater: the R1 update path is compiled out and answers
+  "unsupported" (`DEVICE_VERIFIED` by source routing and artifact strings).
+- The tag database magic moved to `0x54434811` with the original-release-year
+  change; an existing database rebuilds once on the next scan.
+- 24 h soak, installer-on-stock verification and a battery-rundown baseline are
+  still open.
+
+## History
+
+Everything below describes earlier revisions. It is kept because each entry
+records a defect that was found the hard way and several fixes still shape the
+code. [PROGRESS.md](PROGRESS.md) and [TEST_RESULTS.md](TEST_RESULTS.md) say what
+is true now.
+
 ## P0
 
 - `VERIFIED` One-shot selector handoff works with root-owned **0600** `boot-once`; 0644 caused an early Android fallback at the second `private_file()` check. Read-only p28 dump confirms selector `/init`, so no p28 changes are required. See the latest [progress](PROGRESS.md).

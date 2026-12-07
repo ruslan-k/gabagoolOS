@@ -1116,3 +1116,13 @@ Device, candidate `99f2ec8` (sha1), FLAC 44.1/16 on the synthetic long card:
 
 Deferred from the same upstream hunk: the album-shuffle crossfade exception,
 which needs `sloppy_shuffle_albums` (G8) before it can exist.
+
+### 2026-12-07 - a corrupt track stops cleanly
+
+Candidate `99f2ec8` on the bad card (`junk.ogg`, `trailing.ogg`): `play 0`
+started `trailing.ogg`; `play 1` started `junk.ogg`, which logged
+`track: -` about 3.5 s later while the process stayed alive. So a decode
+failure stops playback and returns to the stopped state - no hang, no crash,
+no runaway process. The upstream 1.5 "recovery after a repeatedly failing
+track" item therefore has nothing to fix in this observed case; it is marked
+NOT_A_DEFECT, not ported blind.

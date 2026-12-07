@@ -99,6 +99,9 @@ transport tests that do not need a device.
 - `docs/m6/` - M6 status: `PROGRESS.md`, `BACKLOG.md`, `BLOCKED_TASKS.md`,
   `FUNCTIONAL_MATRIX.md`, `TEST_RESULTS.md`, `KNOWN_ISSUES.md`,
   `SIMULATOR.md`, `POWER_PROFILE.md`, `UPSTREAM_SYNC.md`
+- `docs/m6/BUILD.md`, `COMPATIBILITY.md`, `TROUBLESHOOTING.md` - building,
+  what is verified on the M6, and the questions that come up first
+- `CHANGELOG.md` - what changed in this fork
 - `docs/m6/UPDATE.md` - updating the player and data compatibility
 - `docs/m6/RECOVERY.md` - getting back to Android, physical rollback
 - `docs/m6/SECURITY.md`, `docs/m6/CONTRIBUTING.md` - reporting and the rules
