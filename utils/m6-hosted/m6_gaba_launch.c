@@ -1,6 +1,7 @@
 /* GabagoolOS hosted M6 launcher: private PID/mount/UTS namespaces, no capabilities.
  * Derived from CompasOS m6_chroot.c (GPL-3.0-only); never touches boot slots. */
 #define _GNU_SOURCE
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <grp.h>
@@ -59,6 +60,10 @@ static void prepare_signals(sigset_t *blocked,sigset_t *previous) {
     if(sigprocmask(SIG_BLOCK,blocked,previous)<0)fail("block signals");
 }
 static void directory(const char *s) {if(mkdir(s,0755)<0 && errno!=EEXIST)fail(s);}
+/* A truncated path would silently point somewhere else; refuse instead. */
+static void path_join(char *out,size_t n,const char *a,const char *b) {
+    if(snprintf(out,n,"%s/%s",a,b)>=(int)n){errno=ENAMETOOLONG;fail("path length");}
+}
 static void join(char out[512],const char *s) {if(snprintf(out,512,ROOT"/%s",s)>=512)fail("path length");}
 static void keep_backlight_fd(const char *path, int target) {
     char resolved[PATH_MAX];
@@ -122,26 +127,252 @@ static int sha256_file(const char *file, char out[65]) {
     return 0;
 }
 
+
+/* ------------------------------------------------ the session, and its lock
+ * One player at a time on the device, candidate or production: two would fight
+ * over fb0 and ALSA, and a candidate must never run beside the installed one.
+ * A bare mkdir cannot tell a live owner from one that died with its parent or
+ * with the device, so the owner records its boot_id and its own starttime, and
+ * a lock held by another boot, a dead pid or a recycled pid is reclaimed.
+ * flock is not an option: Android's sh gets EBADF on it, and this has to work
+ * whatever the caller is. */
+static int read_boot_id(char out[37]) {
+    FILE *f=fopen("/proc/sys/kernel/random/boot_id","r");
+    if(!f) return -1;
+    if(!fgets(out,37,f)){fclose(f);return -1;}
+    fclose(f);
+    out[strcspn(out,"\n")]=0;
+    return out[0]?0:-1;
+}
+/* Field 22 of /proc/<pid>/stat: start time in clock ticks since boot.  Two
+ * processes with the same pid on the same boot cannot share it, so a recycled
+ * pid is not mistaken for the one that took the lock. */
+static unsigned long long proc_starttime(pid_t pid) {
+    char p[64],buf[1024];
+    snprintf(p,sizeof p,"/proc/%ld/stat",(long)pid);
+    FILE *f=fopen(p,"r");if(!f)return 0;
+    size_t n=fread(buf,1,sizeof buf-1,f);fclose(f);buf[n]=0;
+    char *rp=strrchr(buf,')');if(!rp)return 0;
+    char *tok=strtok(rp+2," ");int field=3;
+    while(tok){ if(field==22) return strtoull(tok,NULL,10); tok=strtok(NULL," ");field++; }
+    return 0;
+}
+static void rm_rf(const char *path) {
+    struct stat st;
+    if(lstat(path,&st)<0)return;
+    if(!S_ISDIR(st.st_mode)){unlink(path);return;}
+    DIR *d=opendir(path);
+    if(d){
+        struct dirent *e;char child[512];
+        while((e=readdir(d))){
+            if(!strcmp(e->d_name,".")||!strcmp(e->d_name,".."))continue;
+            if(snprintf(child,sizeof child,"%s/%s",path,e->d_name)<(int)sizeof child)rm_rf(child);
+        }
+        closedir(d);
+    }
+    rmdir(path);
+}
+/* 0 = taken, 1 = another session is alive (why filled), -1 = error. */
+static int lock_take(const char *dir,const char *kind,char *why,size_t whylen) {
+    char boot[37]="?";read_boot_id(boot);
+    char text[256];
+    snprintf(text,sizeof text,"%s %ld %s %llu",kind,(long)getpid(),boot,proc_starttime(getpid()));
+
+    for(int attempt=0;attempt<2;attempt++) {
+        char tmp[512],owner[600];
+        snprintf(tmp,sizeof tmp,"%s.tmp.%ld",dir,(long)getpid());
+        if(mkdir(tmp,0700)<0 && errno!=EEXIST)return -1;
+        snprintf(owner,sizeof owner,"%s/owner",tmp);
+        FILE *f=fopen(owner,"w");
+        if(!f){unlink(owner);rmdir(tmp);return -1;}
+        fprintf(f,"%s\n",text);
+        fclose(f);
+        /* rename onto a non-empty directory fails: that is the arbitration,
+         * and it is the one atomic step available here. */
+        if(rename(tmp,dir)==0)return 0;
+        int e=errno;
+        unlink(owner);rmdir(tmp);
+        if(e!=ENOTEMPTY&&e!=EEXIST&&e!=ENOTDIR)return -1;
+
+        char line[256]="";
+        snprintf(owner,sizeof owner,"%s/owner",dir);
+        FILE *g=fopen(owner,"r");
+        if(g){if(!fgets(line,sizeof line,g))line[0]=0;fclose(g);}
+        line[strcspn(line,"\n")]=0;
+
+        char o_kind[32]="?",o_boot[40]="?";
+        long o_pid=0,o_st=0;
+        int have=sscanf(line,"%31s %ld %39s %ld",o_kind,&o_pid,o_boot,&o_st)==4;
+
+        int alive=0;
+        if(have&&o_pid>0&&!strcmp(o_boot,boot)) {
+            /* ESRCH is the only answer that means gone; EPERM means it exists. */
+            int k=kill((pid_t)o_pid,0);
+            if(k==0||(k<0&&errno==EPERM))
+                alive=((long)proc_starttime((pid_t)o_pid)==o_st)||o_st==0;
+        }
+        if(alive) {
+            snprintf(why,whylen,"%s session (pid %ld) is already running",have?o_kind:"another",o_pid);
+            return 1;
+        }
+        /* Stale: another boot, a dead pid, or a recycled one. */
+        char gone[600];
+        snprintf(gone,sizeof gone,"%s.stale.%ld",dir,(long)getpid());
+        rm_rf(gone);
+        if(rename(dir,gone)<0)return -1;
+        rm_rf(gone);
+    }
+    snprintf(why,whylen,"session lock is contended");
+    return 1;
+}
+static void lock_release(const char *dir) { rm_rf(dir); }
+/* What the player itself reported on stderr: the panel came up, and how many
+ * frames actually went out.  Exit 0 alone only says it did not crash. */
+static void log_scan(const char *path,int *ready,int *frames) {
+    *ready=0;*frames=0;
+    FILE *f=fopen(path,"r");
+    if(!f)return;
+    char line[256];
+    while(fgets(line,sizeof line,f)) {
+        if(strstr(line,"M6_DISPLAY_READY"))*ready=1;
+        char *q=strstr(line,"M6_PRESENT frames=");
+        if(q){int n=atoi(q+18);if(n>*frames)*frames=n;}
+    }
+    fclose(f);
+}
+/* A pass needs the player's own word: the panel came up and frames went out.
+ * Exit 0 alone only says it did not crash. */
+static int candidate_verdict(int rc,const char *logpath,int *up,int *frames) {
+    log_scan(logpath,up,frames);
+    return rc==0 && *up && *frames>0;
+}
+/* The verdict, the sha and the record, driven without a device. */
+static int verdict_check(const char *dir) {
+    int fails=0,up=0,frames=0;
+    char log[600],rec[600];
+    #define VC(x,msg) do{ if(!(x)){printf("FAIL %s\n",msg);fails++;} }while(0)
+    rm_rf(dir);
+    if(mkdir(dir,0700)<0){printf("FAIL cannot create %s\n",dir);return 1;}
+
+    snprintf(log,sizeof log,"%s/a.log",dir);
+    FILE *f=fopen(log,"w");
+    if(f){fprintf(f,"M6_DISPLAY_READY 480x800\nM6_PRESENT frames=7\n");fclose(f);}
+    VC(candidate_verdict(0,log,&up,&frames)&&up==1&&frames==7,"ready + frames + exit 0 passes");
+
+    f=fopen(log,"w");if(f){fprintf(f,"M6_DISPLAY_READY 480x800\n");fclose(f);}
+    VC(!candidate_verdict(0,log,&up,&frames)&&frames==0,"exit 0 with no frame is not a pass");
+
+    f=fopen(log,"w");if(f){fprintf(f,"M6_DISPLAY_READY\nM6_PRESENT frames=3\n");fclose(f);}
+    VC(!candidate_verdict(1,log,&up,&frames),"a frame and a crash is not a pass");
+
+    f=fopen(log,"w");if(f){fprintf(f,"M6_PRESENT frames=9\n");fclose(f);}
+    VC(!candidate_verdict(0,log,&up,&frames),"frames without the panel coming up is not a pass");
+
+    VC(!candidate_verdict(0,"/nonexistent/log",&up,&frames),"a missing log is not a pass");
+
+    /* The sha is the artifact's identity and a failure must not be silent. */
+    char dig[65];
+    if(sha256_file("/proc/self/exe",dig)==0&&strlen(dig)==64&&strcmp(dig,"-")!=0)
+        printf("  sha256 %s\n",dig);
+    else { printf("FAIL sha256 of a readable file\n"); fails++; }
+    VC(sha256_file("/nonexistent/x",dig)<0,"sha256 of a missing file fails");
+
+    snprintf(rec,sizeof rec,"%s/session.log",dir);
+    f=fopen(rec,"a");
+    if(f){fprintf(f,"%s player=%s exit=%d display_ready=%d frames=%d dir=%s verdict=%s\n",
+                  dig,"opt/gabagool/x",0,1,7,dir,"CANDIDATE_PASS");fclose(f);}
+    char line[512]="";
+    f=fopen(rec,"r");if(f){if(!fgets(line,sizeof line,f))line[0]=0;fclose(f);}
+    VC(strstr(line,"verdict=CANDIDATE_PASS")!=NULL,"record carries the verdict");
+    VC(strstr(line,dig)!=NULL,"record carries the artifact sha");
+
+    rm_rf(dir);
+    if(fails)printf("%d failure(s)\n",fails); else printf("M6_VERDICT_CHECK_OK\n");
+    return fails?1:0;
+    #undef VC
+}
+/* The lock's outcomes, driven without a device. */
+static int lock_check(const char *dir) {
+    char why[256]="";int fails=0;
+    #define LC(x,msg) do{ if(!(x)){printf("FAIL %s\n",msg);fails++;} }while(0)
+    rm_rf(dir);
+    LC(lock_take(dir,"candidate",why,sizeof why)==0,"first take");
+    LC(lock_take(dir,"production",why,sizeof why)==1,"second take must be busy");
+    LC(strstr(why,"already running")!=NULL,"busy reason names the owner");
+    lock_release(dir);
+    LC(access(dir,F_OK)!=0,"release removes it");
+    LC(lock_take(dir,"candidate",why,sizeof why)==0,"take again after release");
+    char owner[600];snprintf(owner,sizeof owner,"%s/owner",dir);
+    FILE *f=fopen(owner,"w");if(f){fprintf(f,"candidate 999999 ? 0\n");fclose(f);}
+    LC(lock_take(dir,"candidate",why,sizeof why)==0,"dead pid reclaimed");
+    f=fopen(owner,"w");
+    if(f){fprintf(f,"candidate 1 00000000-0000-0000-0000-000000000000 0\n");fclose(f);}
+    LC(lock_take(dir,"candidate",why,sizeof why)==0,"another boot reclaimed");
+    lock_release(dir);
+    if(fails)printf("%d failure(s)\n",fails); else printf("M6_LOCK_CHECK_OK\n");
+    return fails?1:0;
+    #undef LC
+}
+
 int main(int argc,char **argv) {
     /* --player=REL runs a candidate inside the same sandbox, REL being a path
      * under ROOT.  Nothing else changes, so a candidate is checked exactly as
      * the installed player would be. */
     const char *player="opt/gabagool/rockbox.m6";
-    int candidate_lock=0;
-    int test=0,inject=0;
+    const char *lockcheck=NULL,*verdictcheck=NULL;
+    int test=0,inject=0,keep=0;
     for(int i=1;i<argc;i++) {
         if(!strcmp(argv[i],"--self-test"))test=1;
         else if(!strcmp(argv[i],"--keep-card"))inject=1;
+        else if(!strcmp(argv[i],"--keep"))keep=1;
+        else if(!strncmp(argv[i],"--lock-check=",13) && argv[i][13])lockcheck=argv[i]+13;
+        else if(!strncmp(argv[i],"--verdict-check=",16) && argv[i][16])verdictcheck=argv[i]+16;
         else if(!strncmp(argv[i],"--player=",9) && argv[i][9] && !strstr(argv[i]+9,".."))player=argv[i]+9;
         else return 2;
     }
     if(test && argc!=2)return 2;
     setvbuf(stdout,NULL,_IONBF,0);setvbuf(stderr,NULL,_IONBF,0);
+    if(lockcheck)return lock_check(lockcheck);
+    if(verdictcheck)return verdict_check(verdictcheck);
+    /* A candidate must be able to play, so it binds the card without being
+     * asked, read-only.  A candidate that cannot see music proves nothing. */
+    const int candidate=!test && strcmp(player,"opt/gabagool/rockbox.m6");
+    if(candidate)inject=1;
+    const char *base=getenv("M6_SESSION_BASE");if(!base||!*base)base="/data";
+    char lockdir[512],scratch[512],logpath[512],record[512];
+    path_join(lockdir,sizeof lockdir,base,"m6-session");
+    path_join(scratch,sizeof scratch,base,"m6-candidate-data");
+    path_join(logpath,sizeof logpath,scratch,"run.log");
+    path_join(record,sizeof record,base,"m6-candidate-session.log");
+
     struct stat expected;
     char player_path[PATH_MAX];
     snprintf(player_path,sizeof player_path,ROOT"/%s",player);
     if(!test && (lstat(player_path,&expected) || !S_ISREG(expected.st_mode) ||
                  expected.st_uid != 0 || (expected.st_mode & 022))) fail("expected Gabagool binary");
+
+    /* The lock is taken here, in the supervisor, before any namespace work:
+     * however the child dies, this process is still alive to write the record
+     * and release what it holds.  Taking it in the child was the bug that left
+     * the first session's lock behind forever. */
+    int held=0;
+    if(!test) {
+        char why[256]="";
+        int lk=lock_take(lockdir,candidate?"candidate":"production",why,sizeof why);
+        if(lk<0)fail("session lock");
+        if(lk>0){fprintf(stderr,"M6_SESSION_BUSY %s\n",why);return 3;}
+        held=1;
+    }
+    if(candidate) {
+        /* The previous run's data is wiped only while the lock is ours, so a
+         * live session's files are never touched. */
+        if(!keep)rm_rf(scratch);
+        if(mkdir(scratch,0775)<0 && errno!=EEXIST)fail("candidate scratch");
+        if(chown(scratch,0,1023)<0)fail("candidate scratch owner");
+        /* The artifact's identity, not a path someone may overwrite later. */
+        if(sha256_file(player_path,candidate_sha256)<0)fail("candidate sha256");
+    }
+
     if(unshare(CLONE_NEWNS|CLONE_NEWPID|CLONE_NEWUTS)<0)fail("unshare");
     if(mount(NULL,"/",NULL,MS_REC|MS_PRIVATE,NULL)<0)fail("mount private");
     sigset_t blocked,previous;
@@ -155,27 +386,40 @@ int main(int argc,char **argv) {
         char marker;ssize_t n;
         do n=read(ready[0],&marker,1);while(n<0 && errno==EINTR);
         close(ready[0]);
-        if(n<0){kill(p,SIGKILL);fail("child ready");}
+        /* A handshake that did not arrive leaves a child that may still be
+         * running; kill it and still reap it, so the status is never 0. */
+        if(n<0)kill(p,SIGKILL);
         int rc=wait_child(p);
-        /* Released by the parent, which outlives any signal death of the child. */
-        if(candidate_lock) {
-            rmdir("/data/m6-candidate-run");
-            /* CANDIDATE_PASS or CANDIDATE_FAIL, never ACCEPTED: promoting a
-             * candidate to the installed player is a separate operation. */
-            FILE *rec=fopen("/data/m6-candidate-session.log","a");
+        if(candidate) {
+            int up=0,frames=0;
+            int pass = candidate_verdict(rc,logpath,&up,&frames);
+            FILE *rec=fopen(record,"a");
             if(rec) {
-                fprintf(rec,"%s player=%s exit=%d verdict=%s\n",
-                        candidate_sha256, player, rc,
-                        rc==0?"CANDIDATE_PASS":"CANDIDATE_FAIL");
+                fprintf(rec,"%s player=%s exit=%d display_ready=%d frames=%d dir=%s verdict=%s\n",
+                        candidate_sha256,player,rc,up,frames,scratch,
+                        pass?"CANDIDATE_PASS":"CANDIDATE_FAIL");
                 fclose(rec);
             }
+            fprintf(stderr,"M6_CANDIDATE %s exit=%d display_ready=%d frames=%d\n",
+                    pass?"PASS":"FAIL",rc,up,frames);
+            if(held)lock_release(lockdir);
+            if(pass)return 0;
+            /* 3 is "started but drew nothing": distinct from a crash. */
+            return rc?rc:3;
         }
+        if(held)lock_release(lockdir);
         return rc;
     }
     close(ready[0]);
     if(sigprocmask(SIG_SETMASK,&previous,NULL)<0)fail("child signals");
     if(prctl(PR_SET_PDEATHSIG,SIGKILL)<0)fail("PDEATHSIG");
     char path[512];
+    if(candidate) {
+        /* Everything the player says about the panel lands here, including a
+         * failure before exec, so frames=0 is backed by a reason. */
+        int lf=open(logpath,O_WRONLY|O_CREAT|O_APPEND|O_CLOEXEC,0644);
+        if(lf>=0){dup2(lf,STDERR_FILENO);close(lf);}
+    }
     join(path,"dev");if(mount("tmpfs",path,"tmpfs",MS_NOSUID,"size=1m,mode=755")<0)fail("private dev");
     const char *dirs[]={"dev/graphics","dev/input","dev/snd"};
     for(unsigned i=0;i<sizeof dirs/sizeof *dirs;i++){join(path,dirs[i]);directory(path);}
@@ -207,24 +451,15 @@ int main(int argc,char **argv) {
      * logs land in a scratch directory, so a test run cannot alter the user's
      * configuration or library.  The directory is created here, owned by the
      * player's gid, and is wiped only by whoever created it. */
-    if(!test && strcmp(player, "opt/gabagool/rockbox.m6")) {
-        const char *scratch = "/data/m6-candidate-data";
-        /* One candidate at a time.  flock is unusable here (Android's sh gets
-         * EBADF on it), and mkdir with EEXIST ignores the loser, so plain
-         * mkdir is the test: EEXIST means another session holds it. */
-        sha256_file(player_path, candidate_sha256);
-        if(mkdir("/data/m6-candidate-run", 0700) < 0) {
-            if(errno == EEXIST) fail("another candidate session is running");
-            fail("candidate lock");
-        }
-        candidate_lock=1;
-        if(mkdir(scratch, 0775) < 0 && errno != EEXIST) fail("candidate scratch dir");
-        if(chown(scratch, 0, 1023) < 0) fail("candidate scratch owner");
+    if(candidate) {
+        /* HOME is /usr/data, so that is what has to be replaced - mounting the
+         * scratch over its tmp left every setting, cache and library database
+         * writing into the user's own directory. */
         snprintf(path, sizeof path, ROOT "/usr/data");
         directory(path);
+        if(mount(scratch, path, NULL, MS_BIND, NULL) < 0) fail("bind candidate data");
         snprintf(path, sizeof path, ROOT "/usr/data/tmp");
         directory(path);
-        if(mount(scratch, path, NULL, MS_BIND, NULL) < 0) fail("bind candidate data");
     }
     /* Test hook: the RAM image mounts the card under the old root, where the
      * chroot hides it; bind it to the path the player expects first. The card
@@ -247,7 +482,7 @@ int main(int argc,char **argv) {
         if(!bound) fail("bind card");
         /* A candidate may read the card but never write it: no settings, no
          * library database, no log can reach the user's data. */
-        if(candidate_lock &&
+        if(candidate &&
            mount(NULL,p,NULL,MS_BIND|MS_REMOUNT|MS_RDONLY|MS_NOSUID|MS_NODEV,0) < 0)
             fail("card read-only");
     }

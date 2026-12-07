@@ -1,5 +1,5 @@
 #!/bin/bash
-# The launcher's argument parsing, through the real main().
+# The launcher's argument parsing and session lock, through the real code.
 set -eu
 cd "$(dirname "$0")/../../.."
 src=utils/m6-hosted/m6_gaba_launch.c
@@ -15,4 +15,13 @@ grep -q "launcher_main" "$tmp/launch.inc" || { echo "FAIL: main not renamed"; ex
 gcc -std=gnu99 -g -Wall -Wno-unused-function -I"$tmp" \
     -o "$tmp/t" utils/m6-hosted/tests/launcher_args_test.c -x c "$tmp/launch.inc" 2>&1 | head -8
 [ -x "$tmp/t" ] || { echo "FAIL: did not build"; exit 1; }
-"$tmp/t"
+mkdir -p "$tmp/base"
+M6_SESSION_BASE="$tmp/base" "$tmp/t" "$tmp/base" || exit 1
+
+# The session lock, driven through the real lock_take(): one owner, refused
+# while that owner is alive, reclaimed when it is gone or from another boot.
+gcc -std=gnu99 -g -Wall -Wno-unused-function -o "$tmp/lchk" "$src" 2>&1 | head -8
+[ -x "$tmp/lchk" ] || { echo "FAIL: launcher did not build"; exit 1; }
+"$tmp/lchk" --lock-check="$tmp/lock" || exit 1
+"$tmp/lchk" --verdict-check="$tmp/verdict" || exit 1
+echo "ok"

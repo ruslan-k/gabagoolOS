@@ -42,8 +42,12 @@ static int rc_of(const char *a1, const char *a2)
     return WIFEXITED(st) ? WEXITSTATUS(st) : 128 + WTERMSIG(st);
 }
 
-int main(void)
+int main(int argc, char **argv)
 {
+    /* runner passes the session base it created */
+    static char base_lock[512];
+    const char *base = argc > 1 ? argv[1] : "/nonexistent";
+    snprintf(base_lock, sizeof base_lock, "%s/m6-session", base);
     /* Refused before anything else: exit 2. */
     CHECK(rc_of("--bogus", NULL) == 2);
     CHECK(rc_of("--player=", NULL) == 2);                  /* empty path */
@@ -54,8 +58,11 @@ int main(void)
      * other than 2 proves it was not rejected as an argument. */
     int rc = rc_of("--player=opt/gabagool/rockbox.m6.candidate", NULL);
     CHECK(rc != 2);
-    /* It stopped before the sandbox, so it never took the candidate lock. */
-    CHECK(access("/data/m6-candidate-run", F_OK) != 0);
+    /* It stopped at the missing device root, before the session lock: a run
+     * that never reaches the sandbox must not leave a lock behind.  The base
+     * is set by the runner to a directory that does exist, so this is a real
+     * assertion and not a path that could never have been created anyway. */
+    CHECK(access(base_lock, F_OK) != 0);
 
     if (fails) { printf("%d failure(s)\n", fails); return 1; }
     printf("ok\n");
