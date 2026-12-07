@@ -35,6 +35,9 @@ done
 # 32 MB is plenty for ~2 MB of files and keeps the image quick to build.
 rm -f "$out/synth.img"
 mkfs.vfat -C -F 16 "$out/synth.img" 32768 >/dev/null
+# The player keeps settings and its database in .gabagoolos-m6 on the card; the
+# launcher binds the scratch over it in candidate mode, but only if it exists.
+mmd -i "$out/synth.img" ::/.gabagoolos-m6
 mcopy -i "$out/synth.img" -s "$work/Music" ::/ 2>/dev/null || \
     for f in "$work"/Music/*; do mcopy -i "$out/synth.img" "$f" "::/Music/"; done
 

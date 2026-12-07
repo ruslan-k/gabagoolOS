@@ -639,6 +639,24 @@ int main(int argc,char **argv) {
                 bound = 1;
         }
         if(!bound) fail("bind card");
+        /* The player keeps settings and the library database in
+         * /.gabagoolos-m6, which is a symlink to the card.  On a read-only card
+         * it silently has no database at all (tc: NO_DB) and saves nothing, so
+         * the scratch is bound over that one directory - after the card bind,
+         * before the read-only remount, and only if the directory is already
+         * there, so nothing is ever created on the user's card. */
+        if(candidate) {
+            char store[600], rb[600];
+            snprintf(store,sizeof store,"%s/data/mnt/sd_0/.gabagoolos-m6",ROOT);
+            struct stat st;
+            if(stat(store,&st)==0 && S_ISDIR(st.st_mode)) {
+                snprintf(rb,sizeof rb,"%s/rb",scratch);
+                if(mkdir(rb,0775)<0 && errno!=EEXIST) fail("candidate store");
+                if(mount(rb,store,NULL,MS_BIND,NULL)<0) fail("bind candidate store");
+            } else {
+                fprintf(stderr,"no .gabagoolos-m6 on the card: the session runs without a database\n");
+            }
+        }
         /* A candidate may read the card but never write it: no settings, no
          * library database, no log can reach the user's data. */
         if(candidate &&
