@@ -1,0 +1,18 @@
+#!/bin/bash
+# The launcher's argument parsing, through the real main().
+set -eu
+cd "$(dirname "$0")/../../.."
+src=utils/m6-hosted/m6_gaba_launch.c
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+
+# main() becomes launcher_main() so the test can call it without the process
+# ending at the first _exit.
+sed 's/^int main(int argc,char \*\*argv) {/int launcher_main(int argc,char **argv) {/' \
+    "$src" > "$tmp/launch.inc"
+grep -q "launcher_main" "$tmp/launch.inc" || { echo "FAIL: main not renamed"; exit 1; }
+
+gcc -std=gnu99 -g -Wall -Wno-unused-function -I"$tmp" \
+    -o "$tmp/t" utils/m6-hosted/tests/launcher_args_test.c -x c "$tmp/launch.inc" 2>&1 | head -8
+[ -x "$tmp/t" ] || { echo "FAIL: did not build"; exit 1; }
+"$tmp/t"

@@ -22,7 +22,6 @@
 #include <unistd.h>
 
 #define ROOT "/data/local/br"
-#define PLAYER ROOT "/opt/gabagool/rockbox.m6"
 /* Keep only the two root-opened backlight nodes writable after cap drop. */
 #define M6_BRIGHTNESS_FD 70
 #define M6_POWER_FD 71
@@ -69,12 +68,23 @@ static void keep_backlight_fd(const char *path, int target) {
 }
 
 int main(int argc,char **argv) {
-    int test=argc==2 && !strcmp(argv[1],"--self-test");
-    int inject=argc==2 && !strcmp(argv[1],"--keep-card");
-    if(argc>1 && !test && !inject)return 2;
+    /* --player=REL runs a candidate inside the same sandbox, REL being a path
+     * under ROOT.  Nothing else changes, so a candidate is checked exactly as
+     * the installed player would be. */
+    const char *player="opt/gabagool/rockbox.m6";
+    int test=0,inject=0;
+    for(int i=1;i<argc;i++) {
+        if(!strcmp(argv[i],"--self-test"))test=1;
+        else if(!strcmp(argv[i],"--keep-card"))inject=1;
+        else if(!strncmp(argv[i],"--player=",9) && argv[i][9] && !strstr(argv[i]+9,".."))player=argv[i]+9;
+        else return 2;
+    }
+    if(test && argc!=2)return 2;
     setvbuf(stdout,NULL,_IONBF,0);setvbuf(stderr,NULL,_IONBF,0);
     struct stat expected;
-    if(!test && (lstat(PLAYER,&expected) || !S_ISREG(expected.st_mode) ||
+    char player_path[PATH_MAX];
+    snprintf(player_path,sizeof player_path,ROOT"/%s",player);
+    if(!test && (lstat(player_path,&expected) || !S_ISREG(expected.st_mode) ||
                  expected.st_uid != 0 || (expected.st_mode & 022))) fail("expected Gabagool binary");
     if(unshare(CLONE_NEWNS|CLONE_NEWPID|CLONE_NEWUTS)<0)fail("unshare");
     if(mount(NULL,"/",NULL,MS_REC|MS_PRIVATE,NULL)<0)fail("mount private");
@@ -192,7 +202,9 @@ int main(int argc,char **argv) {
         /* The kernel-side musl via the ld-musl-armhf.so.1 symlink dies inside
          * _start (SEGV_ACCERR) on this firmware; loading the same libc
          * explicitly with a relative program path works. */
-        execl("/lib/libc.so","libc.so","./opt/gabagool/rockbox.m6",(char *)NULL);
+        char relative[PATH_MAX];
+        snprintf(relative,sizeof relative,"./%s",player);
+        execl("/lib/libc.so","libc.so",relative,(char *)NULL);
     }
     fail("exec");return 1;
 }
