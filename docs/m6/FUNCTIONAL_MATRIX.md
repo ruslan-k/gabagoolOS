@@ -24,7 +24,7 @@ This file predates the split and means by **VERIFIED** what [TEST_RESULTS.md](TE
 - **NOT_TESTED** — microSD and internal paths.
 - **NOT_TESTED** — File manager read/write/rename/delete.
 - **NOT_TESTED** — Database scan and recovery.
-- **NOT_TESTED** — Tags, album art, lazy art cache.
+- **NOT_TESTED** (device) — Tags, album art, lazy art cache. The art *parsers* are host-tested: FLAC PICTURE on a real ffmpeg-produced file, Ogg version byte, base64 offsets, and stb_image on 1774 damaged inputs under ASan (`d93b898`). What is unverified is the on-device path: cache, scrolling, eviction.
 - **NOT_TESTED** — Artist/album/song sorting and search.
 - **NOT_TESTED** — Playlists, queue, favorites, history.
 - **NOT_TESTED** — Audiobooks, podcasts, music servers.

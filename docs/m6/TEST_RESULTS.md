@@ -1,5 +1,23 @@
 # M6 test results
 
+## 2026-12-07 — stb_image on damaged headers (`d93b898`)
+
+`HOST_VERIFIED`, Linux host, needs ffmpeg.
+
+`sloppy_art.c` probes with `stbi_info_from_memory()` before allocating at three
+sites (258, 294, 363). `run-stb-corrupt-test.sh` feeds it every truncation
+length of a real JPEG and PNG plus all eight single-bit flips in each of the
+first 64 bytes: 1774 probes under ASan and UBSan, no report.
+
+Finding: twelve damaged JPEG headers report an absurd width — 524468x120 from
+381 bytes. The `w*h <= 4000000` guard in `sloppy_art.c` rejects them, so no
+allocation follows. `need_kb` is computed before the guard, so I checked the
+arithmetic: the worst 16-bit case, 65535x65535, is 37 MB, inside int32.
+
+Not covered: the guard itself is asserted by inspection here, not by running
+`sloppy_art.c` (needs LVGL), and PNG truncation reached the parser but produced
+no header stb accepted.
+
 ## 2026-12-07 — real FLAC with a real JPEG (`327fa58`)
 
 `HOST_VERIFIED`, Linux host, needs ffmpeg.
