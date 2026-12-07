@@ -174,3 +174,12 @@ pre-seeded files never survive and `settings_save()` writes are wiped by the
 next session. That is the sandbox doing its job, not a player defect. What is
 still unproven is persistence in a *production* session, where the store is
 the card and nothing wipes it.
+
+## The art tests need three things, not one
+
+`run-art-*-test.sh` skip with "no compile-sloppy.log", which reads as if the
+log were the only missing piece. It also wants `clang` on PATH (hardcoded,
+not `${CC:-cc}`) and a configured simulator tree for `build-sim` headers.
+Both scripts now say so in the skip line. Removing the dependency properly
+means building the simulator in CI and taking the flags from `make -n`, not
+from a saved log; until then the skip is honest but the coverage is absent.
