@@ -40,6 +40,9 @@ INTERVAL=${SOAK_INTERVAL:-30}
 MAX_SAMPLES=${1:-2880}
 WANT_EXE=${2:-}
 NO_PROGRESS_SAMPLES=${SOAK_NO_PROGRESS:-4}   # default: 2 min of a frozen stream
+# idle: the player is up and not playing on purpose.  A soak of that records
+# resources; expecting PCM progress there aborts a run that is going fine.
+MODE=${SOAK_MODE:-playback}
 BAT=${SOAK_BATTERY:-/sys/class/power_supply/battery}
 THERMAL=${SOAK_THERMAL:-/sys/class/thermal/thermal_zone1/temp}
 HZ=${SOAK_CLK_TCK:-$(getconf CLK_TCK 2>/dev/null || echo 100)}
@@ -168,7 +171,9 @@ while [ "$sample" -lt "$MAX_SAMPLES" ]; do
     [ -n "$tz" ]   && [ "$tz" -ge 75000 ] 2>/dev/null && { abort_reason="soc ${tz} mC >= 75 C"; break; }
 
     # Progress: either the hw pointer moved or a frame went out.
-    if [ "$pcm_state" = "RUNNING" ] || [ "$pcm_state" = "XOFF" ]; then
+    if [ "$MODE" = "idle" ]; then
+        stuck=0
+    elif [ "$pcm_state" = "RUNNING" ] || [ "$pcm_state" = "XOFF" ]; then
         moved=0
         [ -n "$pcm_ptr" ] && [ "$pcm_ptr" != "$prev_ptr" ] && moved=1
         [ -n "$pcm_ts" ] && [ "$pcm_ts" != "$prev_ts" ] && moved=1

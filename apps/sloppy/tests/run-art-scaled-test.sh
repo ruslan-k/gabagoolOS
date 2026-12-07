@@ -14,7 +14,7 @@ mkdir -p "$work/root/.rockbox"
 # (77) instead of dying inside the flag scraper.  Removing that dependency is
 # on the backlog: it needs the simulator's flags from make, not a saved log.
 if [ ! -f "$support/compile-sloppy.log" ]; then
-    echo "art test: SKIP (no $support/compile-sloppy.log)"
+    echo "art test: SKIP (needs clang, a completed simulator build and a saved compile-sloppy.log)"
     exit 77
 fi
 flags=$(python3 - "$support" "$repo" <<'PY'
