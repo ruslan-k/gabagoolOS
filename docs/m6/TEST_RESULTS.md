@@ -1198,3 +1198,23 @@ things the local suite could not:
 
 After the fixes: `success`, 1m35s, run 47863720381 on `58646eb`, with
 `host tests pass, 3 suite(s) skipped`.
+
+## 2026-12-07 - a config file in the sandbox changes nothing
+
+Two idle runs ended at 600 s with `system event a0000000` (BUTTON_POWER) and
+`power: off, the card let go`, whatever `config.cfg` said. Trying to make the
+soak longer found the reason:
+
+- settings live in `/.gabagoolos-m6`, which in a candidate session is a bind
+  of `<scratch>/rb` over the card's directory, and the card itself is
+  remounted read-only;
+- a `config.cfg` placed there is either hidden by that bind or ignored: with
+  `backlight timeout: 5` the panel still dimmed at 45.7 s, the default;
+- a save would have left `config.cfg.lastgood` behind; there is none, so no
+  save happens either.
+
+So the ten-minute idle poweroff cannot be turned off from a file in the
+sandbox, and the soak now sends `tap 240,400` down the command channel every
+five minutes - the exact thing the idle timer watches - and says so in its
+notes. Whether settings persist for a real user in a production session is
+now an explicit open question, not an assumption.
