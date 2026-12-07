@@ -101,3 +101,39 @@ actually hands over. Validating there would drop album art for large pictures.
 The function's contract is "where the length field starts", not "the data is
 here". Reverted; the suite is 14/14.
 
+
+## Physical audio check (camera microphone) — 2026-12-07
+
+Method: the M6's jack feeds headphones lying next to a USB camera
+(Logitech Brio 101, ALSA `hw:2,0`). `arecord` records while the player runs a
+synthetic tone; a Goertzel scan of the recording must show the tone's
+frequency well above the noise floor.
+
+Result: **no tone reached the microphone in any capture**, and the user
+confirmed the same by ear. Two causes were found and one of them is ours:
+
+* **`Master Playback Volume` is inverted on this DAC.** `audiohw-m6.c`
+  documents it: `0 = loud, 255 = mute`, and its stock route leaves it at 15.
+  Setting it to 255 (done while probing the mixer) mutes the player completely —
+  PCM keeps running, `hw_ptr` keeps advancing, silence comes out. Never write
+  255 there; the volume a listener hears comes from Rockbox's software volume.
+* **The M6 has no loudspeaker.** With the jack empty the codec still streams
+  into an unloaded output: every "PCM RUNNING, no sound" reading in that
+  session was an unplugged-jack measurement, not a decoder defect.
+
+So the physical layer is still unproven, not broken: the test needs the
+headphones plugged into the M6 and a cup held at the microphone, or a phone
+recording of the cup. Expected tones: MP3 440 Hz, FLAC 554 Hz, ALAC 1760 Hz.
+
+## Library on a fresh card: 0 songs on the M6, same bytes parsed in the simulator
+
+A card holding a single Ogg Vorbis file gives `library read finished: 0 songs`
+on the device, while the simulator prints `Read metadata for
+/Music/t5-vorbis.ogg` for the identical bytes. The metadata parser is therefore
+never reached on the device: temporary counters placed in `apps/tagcache.c`
+(the readdir loop, `tagcache_init`, `tagcache_is_usable`) produced no output at
+all on the device, either on stderr or in a file under the session's `$HOME`,
+so the scan path is not running there. Instrumentation was reverted; the
+candidate binary is again `00476c84…`. Not yet localized: the next attempt
+should verify the device's init path (does `init_tagcache()` run at all, and
+does the tagcache thread start) rather than the parser.
