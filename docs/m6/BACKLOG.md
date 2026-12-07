@@ -209,3 +209,15 @@ also the only way to learn whether the M6's Android side even suspends.
 - [ ] G2 core device test: 3 unplayable tracks in a row must stop playback and
   log the stop; the same run with 3 good tracks must not. Blocked by the harness
   loading a stale tagcache - clear `database_*.tcd` and `sloppy/library.bin`.
+
+- The art suites are SKIPped again, and for a better reason than before: the
+  simulator now builds from this tree (`sim-host`, configured in the container
+  with host paths) and the test does compile against it. What is missing is the
+  test itself - `art_scaled_test.c` fails at its first
+  `sl_art_apply_scaled_async(BOX(0), 1, SL_ART_ROW)` with a real build behind it,
+  so the apply fell back to the synchronous path and answered false. Debug that
+  before merging the make-derived flags: the scripts under
+  `apps/sloppy/tests/run-art-*.sh` were reverted to the saved-log version so the
+  host suite stays green, and the stub for `sl_lv_assert` plus the
+  `--allow-multiple-definition` link were verified to be what it takes to get a
+  binary at all.
