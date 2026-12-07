@@ -12,11 +12,18 @@
 #
 # Match the watchdog's own path, not a substring that this file also contains,
 # and count so a stray extra instance is visible.
-(
+( 
   while true; do
-    n=$(/system/bin/ps | /system/bin/grep -c "[/]data/local/tmp/adb_watchdog[.]sh")
-    # grep -c reports 0 when nothing matches; this guard's cmdline names
-    # service.d, not the tmp path, so it is not counted.
+    # Count by cmdline, not by `ps` output: Android's ps truncates NAME to
+    # /system/bin/sh, so grepping it finds zero watchers however many run.
+    n=0
+    for p in /proc/[0-9]*; do
+      [ "$p" = "/proc/$$" ] && continue
+      c=$(tr '\0' ' ' < "$p/cmdline" 2>/dev/null) || continue
+      case "$c" in
+        *"/data/local/tmp/adb_watchdog.sh"*) n=$((n + 1));;
+      esac
+    done
     if [ "$n" -eq 0 ] && [ -x /data/local/tmp/adb_watchdog.sh ]; then
       /system/bin/setsid /system/bin/sh /data/local/tmp/adb_watchdog.sh >/dev/null 2>&1 &
     fi
