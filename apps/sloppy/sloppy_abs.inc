@@ -1046,6 +1046,9 @@ static void abs_tick(void)
     const char *path = id3 && id3->path[0] ? id3->path : "";
     if (strcmp(path, abs_at.path))
     {
+        /* Which track, once, on every change: nothing else in the log names a
+         * file, so a playback could not be attributed to a format without it. */
+        sl_log("track: %s", path[0] ? path : "-");
         /* another track: the old book's place goes first */
         if (abs_at.linked && abs_at.playing) abs_tell();
         strlcpy(abs_at.path, path, sizeof abs_at.path);
