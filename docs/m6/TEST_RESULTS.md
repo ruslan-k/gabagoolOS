@@ -1142,7 +1142,10 @@ with no frame drawn is still nothing. Evidence: `--verdict-check` on the host
 and on the built ARM launcher (`sha256
 d8c79cdebea0dc7fd547983aafde150eb1192d6f0a6f62af522f9673c7ff1ca8`,
 `M6_VERDICT_CHECK_OK`), host suite pass, and the soak was restarted with
-`idle poweroff: 0` in the sandbox settings so it can reach a full hour.
+`idle poweroff: 0`. That setting lives on the card - `/.gabagoolos-m6` is a
+symlink to it (`ROCKBOX_DIR` is `/.gabagoolos-m6`) - not in the player's data
+directory, and the first attempt put it in the wrong place and powered off
+again at 600 s exactly as before.
 
 ## 2026-12-07 - the metadata dispatcher is instrumented at last
 
