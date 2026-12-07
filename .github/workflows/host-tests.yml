@@ -1,0 +1,14 @@
+name: host-tests
+
+on: [push, pull_request]
+
+jobs:
+  host:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Regression suite
+        run: bash tests/run-all-host-tests.sh
+      # Skips are expected here: the simulator build (autoconf.h, rockboxui)
+      # and the saved compile-sloppy.log are not produced in CI.  The suite
+      # prints them as skips, never as passes.
