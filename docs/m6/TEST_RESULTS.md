@@ -1302,3 +1302,30 @@ verified, backups `rockbox.m6.candidate.bak-1796668378` (alpha.2 bytes) and
 `.bak-1796668398` (alpha.1 bytes) left in place. The production path was not
 touched - the tool takes `--root`, and pretending to be production is not a
 test.
+
+## 2026-12-08 - the update tool after review: state it cannot prove is not a state it guesses
+
+chatgpt-use's review of the first version found real holes, and each is closed
+with a test rather than a sentence:
+
+- unreadable `df` or battery was a warning (`say "warning: ..."`) and the write
+  went ahead; now both are fail-closed.
+- a root or target carrying a quote, a space, a glob or `..` went into a root
+  shell; now `--root` must be under `/data` and both paths are character-checked
+  before anything runs.
+- the pushed file was verified, but the *staged* copy in the tree was not; now
+  the staged copy's sha1 is checked before the rename, and the staging name is
+  unique per run.
+- the read-back could be unreadable and the old code would "restore" blind;
+  now an unreadable read-back is `RECOVERY_REQUIRED` (nothing is touched), and
+  the restore path itself is atomic: stage, verify the staged sha1, `sync`,
+  rename, `sync`, verify.
+- `mv` over a running binary is safe because the inode is what runs; `cp -p`
+  keeps the mode, checked by a test that a 755 binary stays 755.
+- one snapshot file is hashed (sha256) and pushed, and its sha1 is what the
+  device verifies, so the identity checked is the identity installed.
+
+Host: 29 checks in `tests/run-m6-update-test.sh`, including a poisoned read-back
+that must restore the old binary and leave no staging or temp behind.
+Device: `alpha.2 -> alpha.1 -> alpha.2`, each step `INSTALLED` with a verified
+read-back; `alpha.2` again reports `ALREADY_INSTALLED` and writes nothing.
