@@ -9,20 +9,22 @@ Rule: a source change may be committed with `HOST_VERIFIED`. It is called
 frame or a successful ALSA write is not that evidence.
 
 
-## P0 — why does playback stop after ~70 ms
+## P0 — the port does not start a stream in the sandbox
 
-Every sandbox session queues 12288 bytes (about 70 ms) and reports the source
-ended; `toggle` starts a second stream that then ends at ~36 s for files of 12
-and 32 seconds alike. The tagcache scans `/Music` twice per session and the
-second scan lands in that window, so the prime suspect is the database rebuild
-interrupting audio, not the decoder.
+Established by elimination: `START queued` is 1024 bytes (about 6 ms of audio),
+so no track is decoded; `source ended` is that token buffer draining, at a
+constant 3.6 s whatever the file. A pre-built database changes nothing (scans 0,
+same 3.6 s). `shot` writes nothing - its destination is the card, read-only here
+- so the UI cannot be observed either.
 
-Cheapest test that does not weaken the sandbox: let one session reuse the
-scratch of the previous one (the database is then already built and the scan is
-a no-op), and see whether playback survives past 36 s and tracks the file's
-length. If it does, the fixture durations already name the format; if it does
-not, the next suspect is that playback needs an input event to start at all and
-the command file only drives the menu.
+One image change unblocks all of it, and only one is worth making:
+1. put the screenshot directory under HOME, so `shot` works in a session;
+2. log the track path and codec at `dma_start` (`pcm-m6.c:492`), which the soak
+   monitor needs anyway.
+
+With those two, a `tap`-driven session can be judged by what it draws and what
+it plays. Without them, formats, soak, UI and performance stay `NOT_TESTED`
+however much else gets fixed - so this is the only task worth doing next.
 
 ## P0 — track identity in the log
 

@@ -83,7 +83,27 @@ one format from another: every run resamples to 44100 and the rate field says
 44100 for all of them.
 
 Status: `NOT_TESTED` for playback and decoding, and the reason is recorded here
-so the same three measurements are not repeated. What the device does prove is
+so the same three measurements are not repeated.
+
+Two more hypotheses, both tested and both wrong:
+
+- *The tagcache rebuild interrupts audio.* A second session reusing the first
+  one's scratch (`--keep`, database already built, `tagcache: scanning` count 0
+  against 2) still reports `source ended` at 3.6 s. Nothing to do with the scan.
+- *`shot` gives a screen to drive the UI by.* No `screenshot saved` line appears
+  at all, and no png lands in the scratch: the destination is the card, which
+  is read-only here.
+
+And the size tells the real story: `START queued` is 1024 bytes, about 6 ms of
+44.1 kHz stereo, not the 12288 seen earlier. The audio engine is not running -
+no track is decoded at all in this session - and `source ended` is simply the
+token buffer draining. Every `M6 pcm:` line proves the PCM path was opened, and
+nothing more.
+
+So playback, decoding, per-format verification, the soak and the UI harness are
+all behind one thing: the player will not start a stream without a real UI
+action, and the sandbox cannot observe the UI it would have to act on.
+ What the device does prove is
 the sandbox: panel, frames, codecs installed, card read-only, scratch-backed
 database, no residue.
 
