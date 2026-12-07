@@ -183,3 +183,13 @@ not `${CC:-cc}`) and a configured simulator tree for `build-sim` headers.
 Both scripts now say so in the skip line. Removing the dependency properly
 means building the simulator in CI and taking the flags from `make -n`, not
 from a saved log; until then the skip is honest but the coverage is absent.
+
+## Idle CPU: 86 passes a second in the dark, timer not identified
+
+`deep 1, anims 0` and yet `wait` 1-5 ms every pass. The loop honours it, so
+the player runs ~86 passes/s with the panel dark and costs 16 % of a core.
+A `ticks < 1 -> 1` clamp changed the CPU by nothing (16.4 % before and after)
+because it does not change how often the deadline comes due. Need the LVGL
+timer list; `lv_timer_t` is opaque here, so it takes a private-API build once
+the board is free. Until then, no claim that the screen-off cost is "just the
+timer" - the attribution is still open.
