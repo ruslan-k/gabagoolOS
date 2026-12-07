@@ -8,11 +8,8 @@ This file predates the split and means by **VERIFIED** what [TEST_RESULTS.md](TE
 ### Audio
 
 - **VERIFIED** — MP3 headphone, 44.1 kHz (owner heard MP3 on 2026-12-05; one track and route only, not a fresh test).
-- **BLOCKED (was: only MP3 installed)** — FLAC / lossless. Found 2026-12-06: `/opt/gabagool/codecs/` on the device held **one** file, `mpa.codec`, so every format but MP3 had no decoder to load — `lc_open()` (`firmware/target/hosted/lc-unix.c`) resolves each codec under `/opt/gabagool/codecs/`, and the folder is not shipped by any script. All 42 codecs from the ARM build were copied in (`codecs.bak-one` keeps the single-file folder); every one of the 42 loads under the player's own musl loader (`libc.so --list <codec>` => `libc.so => …`), so the ABI is right. Playback itself is still unverified: needs a file and a screen.
-- **NOT_TESTED** — WAV / PCM.
-- **NOT_TESTED** — AAC / M4A.
-- **NOT_TESTED** — OGG / Opus.
-- **NOT_TESTED** — Other enabled formats per codec manifest.
+- **HOST_VERIFIED (device: NOT_TESTED)** — FLAC, WAV, MP3, AAC/M4A, Ogg Vorbis, Opus, ALAC. Each played to the end in the simulator: seven synthetic 3 s files, positions 2.66-2.99 s of 3.00 s (`tests/sim-playback-check.sh`, `ef74ca9`). Earlier the device had only `mpa.codec` in `/opt/gabagool/codecs/`, which `lc_open()` (`firmware/target/hosted/lc-unix.c`) resolves; all 42 codecs are in place and load under the player's own musl loader. On the device playback is still unverified for a different reason: the sandbox never loads a track, so nothing can ask a decoder to run there.
+- **HOST_VERIFIED** — a 15-minute monitored run in the simulator: 7 tracks in a queue, position sampled every 5 s, RSS/threads/CPU from `/proc` (`tests/sim-soak.sh`).
 - **NOT_TESTED** — 48 kHz / rate change.
 - **NOT_TESTED** — Headphone route, line out, DAC gain, mute, volume.
 - **NOT_TESTED** — Play, pause, stop, skip, seek.

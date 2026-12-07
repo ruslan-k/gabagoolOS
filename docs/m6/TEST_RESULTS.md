@@ -646,3 +646,19 @@ the next step and needs an output capture, not a position.
 
 The device is unchanged: the same files there still cannot be started from the
 sandbox, which never loads a track at all.
+
+## 15-minute monitored run in the simulator
+
+`tests/sim-soak.sh 15` - headless, detached player, the card queued, a sample
+every 5 s of position, length, RSS, threads and CPU:
+
+```
+verdict=PASS reason=OK elapsed=900s playing=750s rss_peak=26332kB
+181 samples; threads 5 throughout; no stall, no restart, no growth
+```
+
+HOST_VERIFIED. The 150 s that were not playing are the gaps between queue
+rounds, not dropouts: a sample taken just after a track ends sees
+`playing:false` before the next begins. What this does not prove is that the
+audio was continuous or correct - only that the player never stalled while it
+said it was playing, and that nothing grew.

@@ -104,3 +104,29 @@ screen. With a real window on this host, two players can end up alive at once
 (each `pkill` missed the other), the second cannot bind 4400, and the API then
 describes the wrong process: `playing:false, pos:0` while the other one plays.
 Kill and verify zero before starting; that mistake cost an hour.
+
+## A monitored run
+
+`tests/sim-soak.sh [minutes] [out.csv]` does what a soak is for: it starts the
+player headless and detached, queues the card, and every 5 s records the
+position and length the player reports beside RSS, threads and CPU from
+`/proc/<pid>`. It stops early on a stall (position frozen while playing), a dead
+process, or RSS above 200 MB; it re-fills the queue when it runs out; it always
+kills the player on exit.
+
+A 15-minute run, 7 synthetic 3 s files:
+
+```
+verdict=PASS reason=OK elapsed=900s playing=750s rss_peak=26332kB
+181 samples, threads 5 throughout
+```
+
+750 of 900 s is the honest number: the other 150 s are the gaps between queue
+rounds, where the sample lands after a track ended and before the next one
+starts. It is not a measurement of audio continuity - `playing` is what the
+player says about itself.
+
+Two things cost an hour each and are worth knowing before writing another
+harness against this API: a play issued before the audio path is up is dropped
+with no error (wait ~12 s after `/api/hello`), and a single `/api/play` plays one
+track and stops - the queue (`&m=queue`, then play the first) is what advances.
