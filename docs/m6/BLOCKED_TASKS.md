@@ -20,6 +20,21 @@ script: it needs a process wrapper that reports the player's status (a small C
 helper like the existing `m6-gaba-launch`, which already waits and forwards the
 exit code), not another shell function.
 
+Progress (`aaeda46`): the launcher takes `--player=REL` and runs a candidate
+inside the same sandbox — same credentials, namespaces, capability drop,
+readonly mounts. Argument parsing has one test (`run-launcher-args-test.sh`:
+unknown flags, empty path, a path climbing out, `--self-test` with extras all
+exit 2; a valid candidate path gets past parsing). Process supervision was not
+rewritten: `m6_gaba_launch` already does it and `launcher_lifecycle_test` already
+proves it (80/81 propagate, SIGTERM to a stuck child yields 137 with ESRCH).
+
+Still needed before a first candidate run, per review: a `flock()` shared with
+production so two sessions cannot race; `HOME`/`TMPDIR` pointing at a scratch
+directory instead of `/usr/data` (the line is `setenv("HOME","/usr/data",1)`);
+the card bound read-only; and a session record with candidate SHA-256, session
+id and exit status that emits `CANDIDATE_PASS`, never an ACCEPTED/RESTORED
+production state.
+
 Clears when: either
 1. the session uses `m6-gaba-launch`'s own supervision (it already forks,
    waits and forwards signals) and the gate only needs to start it under a
