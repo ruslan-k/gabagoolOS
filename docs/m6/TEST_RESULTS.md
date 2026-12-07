@@ -1,5 +1,21 @@
 # M6 test results
 
+## 2026-12-07 — host checkpoint at `4f8ae1b`
+
+All green, Linux host, gcc/shell only, no device run:
+
+- `utils/m6-native/tests` — 75 tests OK.
+- `apps/sloppy/tests`: base64, flac-picture, flac-meta, vorbis-cross-page,
+  library, ogg-picture-consumer — all pass.
+- `tests/run-adb-watchdog-guard-test.sh` — the keep-alive guard counts 0/1/32
+  watchdogs correctly by cmdline, ignores its own line, and a `ps` line naming
+  only `/system/bin/sh` does not match (the trap that hid the leak).
+- `tests/run-m6-gate-test.sh` — nine branches: admits a clean device; refuses
+  changed boot_id, autostart not disabled, PCM busy, load 250, load 8.99,
+  broken ps, unreadable fds, player already running.
+
+M6 build unchanged since `708cd4a1…` (`vorbis.c` untouched by today's later work).
+
 ## 2026-12-07 — device unusable, so no device measurements
 
 `BLOCKED_EXTERNAL`. The M6 is on ADB (`init.svc.bootanim=stopped`, boot_id
