@@ -1077,3 +1077,23 @@ tests.
 checks: a date gives its year, the first tag wins over a later one, the name is
 case-insensitive, junk gives 0.  It is in `run-all-host-tests.sh`.  ARM and
 simulator both build with the new field.
+
+### 2026-12-07 - original release year verified on the device
+
+New test-only verb `meta <path>` logs the tags of one file through the same
+reader the library scan uses.  With `t1-mp3.mp3` rewritten to carry a v2.4
+TDOR of 1991-05-02 and put on the synthetic card, the candidate on the M6
+logged:
+
+```
+meta: title=OrigYear Test year=0 origyear=1991 artist=M6
+```
+
+That is the first end-to-end confirmation of a G4 change on hardware
+(DEVICE_VERIFIED for the parser; the tagcache column itself is exercised by the
+same `get_metadata` result and the schema bump).
+
+Two operational notes from the same run: the launcher refuses to start unless
+a FAT32 card is mounted at `/data/mnt/sd_0`, and inside the sandbox the card
+root is `/`, so `meta` takes a card-relative path (`/Music/tdor.mp3`), not a
+host path.
