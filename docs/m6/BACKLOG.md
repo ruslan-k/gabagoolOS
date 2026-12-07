@@ -27,11 +27,24 @@ start was moved into `periodic()`, the `lv_timer` callback that demonstrably run
 by `grep` on the binary, and a session still left no socket on 4400 and no
 `remote:` line. The call site is not the problem.
 
-What is left to check, in order: whether `sl_log` is open at that moment (it
-opens lazily; the tick that starts the remote may run before the log exists, so
-a failure could be invisible), then instrument `rm_set()` itself - it returns
-before `sl_net_remote_start()` if `sl_net_remote_on()` is already true, and the
-toast it shows on failure is not logged.
+Both remaining checks are done, and they moved the question:
+
+- The log was the weaker instrument: the launcher already sends the child's
+  stderr to `m6-session-log`, which does receive the player's own output
+  (`M6_PRESENT frames=300`). `sl_net_remote_start()` now writes there too. In a
+  sandbox session that line never appears, so the function is never called.
+- `periodic()` does not run either. A stderr marker verified present in the
+  binary (`grep` on the deployed file) stayed silent while the same session
+  presented 300 frames and wrote `battery.csv`.
+
+So in the sandbox neither the old main loop nor the `periodic` timer callback
+fires, though the UI keeps presenting frames and the battery/log files keep
+being written - those come from other threads. What actually drives the UI in
+this session is the open question, and until it is answered the remote cannot be
+started from the player's side here.
+
+The temporary move and the marker were reverted; the stderr lines in
+`sl_net_remote_start()` stay.
 
 The move to `periodic()` was reverted: it did not help and it changes when a
 socket is opened on a real device. Only the errno logging in
