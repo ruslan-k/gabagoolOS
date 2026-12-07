@@ -82,3 +82,12 @@ No analytics, no tracking, no accounts with us.
 - No game cartridges. Bring your own and put them in `Games/`.
 - The DOOM shareware episode (`doom1.wad`, id Software) ships unmodified in
   the player zip under its shareware terms; it is not part of this source.
+
+## FiiO M6 port
+
+The FiiO M6 target in this repository (native Linux hosted on the stock
+Android kernel, M6 candidate launcher, M6 documentation) is a community port
+maintained at https://github.com/ruslan-k/gabagoolOS. It is not an official
+FiiO firmware and is not affiliated with FiiO. The stock kernel, vendor
+libraries and firmware images it runs on remain the property of their owners
+and are not redistributed here.
