@@ -1283,7 +1283,7 @@ static bool dl_fetch(const char *url, const char *base, char *file, size_t filen
     char cur[1024];
     strncpy(cur, url, sizeof cur - 1);
     cur[sizeof cur - 1] = '\0';
-    for (int hop = 0; hop < 4; hop++)
+    for (int hop = 0; hop < 8; hop++)   /* GitHub alone takes three since the account was renamed: four left none to spare (upstream v1.5) */
     {
         if (strncasecmp(cur, "http://", 7)) return false;   /* https needs TLS; phones on a LAN use http */
         for (const char *q = cur; *q; q++) if ((unsigned char)*q <= 0x20 || *q == 0x7f) return false;   /* no second line in our request */
@@ -4766,7 +4766,7 @@ static int nr_http_req(struct sl_net_req *r, char *hd, size_t hd_cap)
     char at[2048];
     if (snprintf(at, sizeof at, "%s", r->url) >= (int)sizeof at) return -1;
     char first_host[200] = "";
-    for (int hop = 0; hop < 4; hop++)
+    for (int hop = 0; hop < 8; hop++)   /* GitHub alone takes three since the account was renamed: four left none to spare (upstream v1.5) */
     {
         if (r->stop && *r->stop) return -1;
         bool secure = !strncasecmp(at, "https://", 8);
