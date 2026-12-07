@@ -215,3 +215,20 @@ database to end up non-empty (`usable=1 empty=0`), then kills only its own
 player. It skips with exit 77 when no simulator build is present and is part
 of `run-all-host-tests.sh`. RED was observed with the pre-fix simulator binary
 (database stayed empty for the same fixture), GREEN with the fix.
+
+### 2026-12-07 — physical audio: camera sweep inconclusive
+
+With the headphones plugged in and a 554 Hz / 60 s FLAC playing (`PCM RUNNING`,
+`hw_ptr` rising), neither DAC volume 15, 0 nor 255 produced a 554 Hz line in a
+Brio 101 recording (2.1-2.8x noise, room peaks at 190-385 Hz). The ES9018
+driver log shows `es9018_mute mute=0` and `SNDRV_PCM_TRIGGER_START`, and the
+player sets `Master Playback Volume 15`, `CH1 Mixer En On`, both `Playback
+* mute Off`, `DAC_AMP_POWER_TEST On`.
+
+So the digital path is up and the analog result is unmeasured: the headphones
+were not close enough to the camera for leakage, or the output is silent for a
+reason this test cannot see. The comment "ES9018: 0 = loud, 255 = mute" in
+audiohw-m6.c is therefore UNVERIFIED, not proven - a person with the unit in
+their ears is needed for one A/B (15 vs 200 vs 0).
+
+PHYSICAL_AUDIO_VERIFIED stays open; DEVICE_PLAYBACK_VERIFIED is unchanged.

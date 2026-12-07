@@ -8367,13 +8367,30 @@ static void m6_cmd_poll(void)
      * not advance, and a clock-based gate starved the file there. */
     static unsigned gate;
     if (gate++ & 7) return;
+    /* Read through an offset instead of truncating blind: a host that writes
+     * while the player is inside pread/ftruncate lost its command (seen on the
+     * M6, 2026-12-07).  The file is only emptied once every byte was acted on,
+     * so a write that lands in between simply waits for the next pass. */
+    static off_t cmd_pos;
     int fd = open(LOG_DIR "cmd", O_RDWR | O_CLOEXEC);
     if (fd < 0) { static bool told; if (!told && probe_log_on()) { told = true; sl_log("cmd: open failed, errno %d", errno); } return; }
     static char w[128];   /* a path, not just a verb; static: the playlist may keep the name */
-    ssize_t n = pread(fd, w, sizeof w - 1, 0);
+    struct stat st;
+    if (fstat(fd, &st) < 0) { close(fd); return; }
+    if (st.st_size < cmd_pos) cmd_pos = 0;      /* the host recreated the file */
+    if (st.st_size == cmd_pos)
+    {
+        if (cmd_pos && ftruncate(fd, 0) == 0) cmd_pos = 0;
+        close(fd);
+        return;
+    }
+    ssize_t n = pread(fd, w, sizeof w - 1, cmd_pos);
     if (n <= 0) { close(fd); return; }
     w[n] = 0;
-    if (ftruncate(fd, 0) < 0) { /* acted once anyway */ }
+    char *nl = strchr(w, '\n');
+    if (nl) { *nl = 0; cmd_pos += (nl - w) + 1; }
+    else cmd_pos += n;    /* a host writing without a newline still works */
+    if (cmd_pos >= (off_t)st.st_size && ftruncate(fd, 0) == 0) cmd_pos = 0;
     close(fd);
     w[strcspn(w, "\r\n")] = 0;
     if (!*w) return;

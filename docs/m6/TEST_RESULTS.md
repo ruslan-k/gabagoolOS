@@ -1011,3 +1011,19 @@ Measured on the M6, seven-track card:
 * `stop` -> `flags=0`, no track;
 * `next`/`prev` keep their upstream behaviour: `play <index>` builds a
   one-track queue, so a skip ends that queue rather than switching tracks.
+
+### 2026-12-07 — command file loses nothing; device transport regression
+
+`m6_cmd_poll` truncated the command file after every read, so a command the
+host wrote while the player was between `pread` and `ftruncate` was destroyed
+(observed as a status line that never appeared). It now reads through a
+persistent offset, executes one complete line per pass, and empties the file
+only after every byte was acted on.
+
+`tests/run-device-transport-test.sh` starts the candidate, waits out the
+library scan, then drives `play`, `pause`, `resume`, `seek 1000`, `stop` and a
+five-command burst, asserting the last status line after each step. A pipe
+inside `su -c` is eaten by the outer shell, so log parsing stays on the host.
+
+Passed on the M6 with a 60 s FLAC card: `burst: 4 -> 9, 5 sent`,
+`transport-test: ok`. Host suite and simulator rebuild: rc=0.
