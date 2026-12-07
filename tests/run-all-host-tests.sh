@@ -11,6 +11,7 @@ for t in \
     tests/run-ogg-library-test.sh \
     tests/run-ota-guard-test.sh \
     tests/run-install-preflight-test.sh \
+    tests/run-m6-update-test.sh \
     apps/sloppy/tests/run-meta-origyear-test.sh \
     tests/run-power-profile-test.sh \
     utils/m6-hosted/tests/run-launcher-args-test.sh \
