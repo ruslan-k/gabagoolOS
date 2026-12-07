@@ -1,5 +1,31 @@
 # M6 test results
 
+## 2026-12-07 — Ogg cover length and offset (`1bf0fd1`)
+
+`HOST_VERIFIED`, Linux host, gcc, no device run.
+
+- `apps/sloppy/tests/run-vorbis-cross-page-test.sh` — **passes**, with three RED
+  checks that each fail the test when the corresponding part of the old code is
+  put back:
+  - RED 1 `len > file.packet_remaining`: zero tags (the pre-`9fb871a` guard).
+  - RED 2 the page-local loop exit: `TITLE` read, `ARTIST` dropped.
+  - RED 3 no picture-size check: a block claiming 32 bytes it does not carry is
+    announced as a cover (`has_embedded_albumart == true`).
+- The green run reads a real encoder's stream whose comment packet is spread
+  over pages, with a real JPEG in a FLAC picture block. Cover announced at
+  `albumart.pos 239`, `size 740`; decoding from that offset yields the JPEG
+  signature (`ff d8 ff`) at +0. The fixture's cover is trimmed so its block
+  starts two bytes into a base64 group, which is the mid-group case that the
+  earlier `SOURCE_VERIFIED` P1-3 claim called a defect. It is not one for the
+  shipped consumer; the end-to-end check is what proved that.
+- The same run with a file whose picture declares 32 bytes more than it has:
+  no cover (`art 0`).
+- `run-base64-test.sh`, `run-flac-picture-test.sh`, `run-flac-meta-test.sh`,
+  `run-library-tests.sh`, `run-art-retry-test.sh` — all pass after the change.
+
+Not covered: the device. `id3->path` is 1024 bytes on the M6 and 512 on the R1,
+so the same code has a tighter cover limit there; nothing was run on either.
+
 ## 2026-12-06 current p28 readback and one-shot handoff (`d7ddd9d`)
 
 - `VERIFIED` Read-only dump of mmcblk0p28: 5,242,880 bytes, SHA-256 `9d99f92273bd02e5a09c1748398dbc05889469a02e71860daa3d9d9e0f63123a`. Parsed uImage/gzip/newc has selector `/init` (28,112 bytes, SHA-256 `69b1991e99f150f91f68f4e9396585b5083af2059cb71ccb72f32438dd267ce0`), byte-identical to `/m6-init-selector` in Android. No partition writes.

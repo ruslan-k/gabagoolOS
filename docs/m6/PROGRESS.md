@@ -1,5 +1,28 @@
 # M6 progress / resume checkpoint
 
+### Ogg covers: a length that says bytes exist (`1bf0fd1`)
+
+Found by building the fixture the goal asked for rather than by reading code:
+`read_vorbis_tags()` announced a `METADATA_BLOCK_PICTURE` whenever the FLAC
+block parsed, and its `albumart.size` was "the rest of the comment" —
+`after_block_pos` minus the group-aligned start. Two live consequences: a
+picture promising more bytes than it carries was announced, so the decoder read
+the tags after it as pixels; and the size covered those tags.
+
+Fixed by checking, before announcing: the picture's length is positive, it does
+not exceed what the reader kept (the command is cut at `sizeof(id3->path)`), and
+it fits the decoded block past the header. `albumart.size` is the picture's own
+length in base64 letters.
+
+The claim in the backlog that the group-aligned start was a defect (`P1-3`)
+was **wrong** and is corrected there: the consumer decodes from before the
+offset and scans for the signature, and the new test proves it end to end by
+placing the JPEG two bytes into a group on purpose.
+
+The limit this leaves, now stated rather than discovered: a cover has to fit
+`METADATA_BLOCK_PICTURE=` plus four thirds of its size inside `id3->path` —
+about 700 bytes of picture on the M6 (1024), about 350 on the R1 (512).
+
 ## Current checkpoint: 2026-12-06, P0 boot handoff
 
 - **VERIFIED** Android rescue now, boot ID `ad295bf3-116c-4b92-abed-8d6e41d63a60`, `sys.boot_completed=1`; USB ADB + `su`. Raw p28 **read-only** dump: 5,242,880 bytes, SHA-256 `9d99f92273bd02e5a09c1748398dbc05889469a02e71860daa3d9d9e0f63123a`. Its `/init` is the 28,112-byte selector, SHA-256 `69b1991e99f150f91f68f4e9396585b5083af2059cb71ccb72f32438dd267ce0`, byte-identical to Android's `/m6-init-selector`. Prior claim that p28 lacked the selector was **wrong**. Android `/init --second-stage` and absent `/m6-cache` are the selector's expected fallback/cleanup, not proof it never ran.
