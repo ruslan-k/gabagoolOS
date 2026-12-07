@@ -245,6 +245,11 @@ int main(int argc,char **argv) {
                 bound = 1;
         }
         if(!bound) fail("bind card");
+        /* A candidate may read the card but never write it: no settings, no
+         * library database, no log can reach the user's data. */
+        if(candidate_lock &&
+           mount(NULL,p,NULL,MS_BIND|MS_REMOUNT|MS_RDONLY|MS_NOSUID|MS_NODEV,0) < 0)
+            fail("card read-only");
     }
     if(chroot(ROOT)<0 || chdir("/")<0)fail("chroot");
     /* Android mounts the SD as 0770 media_rw: keep only that group before capset. */
