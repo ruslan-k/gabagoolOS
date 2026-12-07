@@ -112,3 +112,13 @@ The ten-minute poweroff that ended every idle run was not the player ignoring
 `--keep` is given, so the seeded `config.cfg` never reached the player. With
 `--keep` and the setting seeded, the session is past 600 s at 10124 kB RSS,
 4 threads, 15 fds, 11 % CPU, 25 C - flat. Monitor: 120 x 30 s.
+
+## 2026-12-08 - alpha.2 is public, and it says what is broken
+
+GitHub pre-release `v1.2.9-m6-alpha.2` on tag `v1.2.9-m6-alpha.2` (commit
+`a959f93`), artifact sha256 `c2be6033...` = 11 427 036 bytes. The same binary
+is what runs on the M6 as the candidate right now, so the release and the
+device are the same build. Read back after upload: `SHA256SUMS` byte-identical,
+`rockbox.m6` re-downloaded and hashed to `c2be6033...`.
+The notes lead with what is unverified (no analog audio, no installer, settings
+persistence untested, no 24 h soak) rather than burying it.
