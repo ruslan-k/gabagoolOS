@@ -8362,6 +8362,12 @@ static void sl_cmd_tap_release(void)
  * namespace, files can. One word a line; the file is truncated once acted on. */
 static void m6_cmd_poll(void)
 {
+    /* Called from the UI loop, which passes tens of times a second; a file per
+     * pass is waste.  Four times a second is more than a person can type. */
+    static uint32_t last_ms;
+    uint32_t now_ms = sl_ms();
+    if (last_ms && now_ms - last_ms < 250) return;
+    last_ms = now_ms;
     int fd = open(LOG_DIR "cmd", O_RDWR | O_CLOEXEC);
     if (fd < 0) { static bool told; if (!told && probe_log_on()) { told = true; sl_log("cmd: open failed, errno %d", errno); } return; }
     char w[24];
@@ -10259,6 +10265,9 @@ static void sloppy_run(void)
          * keep its frames on time rather than rounded up to whole ticks. */
         if (deep && wait != LV_NO_TIMER_READY && wait < 34) busy = true;
         long cap = deep ? HZ / 10 : HZ / 20;
+        m6_cmd_poll();                 /* the touched cmd file, from this loop: the
+                                        * classic one below is not the one running */
+        if (m6_remote_once) { m6_remote_once = false; rm_set(1); }
         if (probe_log_on() && !(++m6_cmd_ticks % 20))
             sl_log("probe: pass %u, g_state %d, wait %u, deep %d, anims %d, %s",
                    (unsigned)bl_loops, (int)g_state, (unsigned)wait, (int)deep,

@@ -1,78 +1,54 @@
-## P0 — the phone remote does not come up inside the sandbox
+## P0 - the phone remote cannot start inside the sandbox: socket() is denied
 
-This is the one route to device playback that does not need a finger: the player
-serves `/api/play?t=<id>` on port 4400, the same API that plays every format in
-the simulator, and `adb forward tcp:4400 tcp:4400` would reach it.
-
-It does not start. A candidate session on the device, with the token file
-written into its scratch before launch, leaves no socket on 4400
-(`/proc/net/tcp` and `/proc/net/tcp6` both have no 1130) and no line in
-`sloppy.log`. `m6_remote_once` defaults to true and the loop that calls
-`rm_set(1)` demonstrably runs - the same loop reads the `cmd` file - so the
-failure is inside `sl_net_remote_start()` (`sloppy_net.c:3960`): `socket()`,
-`bind()`, `listen()` or `pthread_create()`, each of which returns silently.
-
-Instrumented: each of the four calls now logs its errno, and in a sandbox
-session none of those lines appeared - so the failure is before them, in
-`rm_set(1)` itself or in whether it is called at all. A probe line at the top of
-the loop that calls `rm_set(1)` also stayed silent, but that result is not
-trustworthy yet: the build was not checked to contain the probe string before it
-was deployed, and the same loop writes `battery.csv` (its counter is "counted by
-the main loop"), which says the loop does run. Verify the binary first, then
-believe the log.
-
-Rejected, with evidence: "the block is not the loop the sandbox runs" - no. The
-start was moved into `periodic()`, the `lv_timer` callback that demonstrably runs
-(it writes `battery.csv` and the log every tick), rebuilt with the move verified
-by `grep` on the binary, and a session still left no socket on 4400 and no
-`remote:` line. The call site is not the problem.
-
-Both remaining checks are done, and they moved the question:
-
-- The log was the weaker instrument: the launcher already sends the child's
-  stderr to `m6-session-log`, which does receive the player's own output
-  (`M6_PRESENT frames=300`). `sl_net_remote_start()` now writes there too. In a
-  sandbox session that line never appears, so the function is never called.
-- `periodic()` does not run either. A stderr marker verified present in the
-  binary (`grep` on the deployed file) stayed silent while the same session
-  presented 300 frames and wrote `battery.csv`.
-
-So in the sandbox neither the old main loop nor the `periodic` timer callback
-fires, though the UI keeps presenting frames and the battery/log files keep
-being written - those come from other threads. What actually drives the UI in
-this session is the open question, and until it is answered the remote cannot be
-started from the player's side here.
-
-The temporary move and the marker were reverted; the stderr lines in
-`sl_net_remote_start()` stay.
-
-The move to `periodic()` was reverted: it did not help and it changes when a
-socket is opened on a real device. Only the errno logging in
-`sl_net_remote_start()` was kept.
-
-So the next attempt is not "fix the bind": it is to start the remote from the
-timer that does run (an `lv_timer` calling `rm_set(1)` once), where both the
-sandbox and the simulator can reach it. The four `sl_log` lines added to
-`sl_net_remote_start()` stay - a silent failure there cost an hour. If it is Android's SELinux for this domain, an
-`adb shell` probe from the same context will show it.
+The player serves `/api/play?t=<id>` on port 4400 - the API that plays every
+format in the simulator - and `adb forward` would reach it without a finger on
+the panel. Inside a candidate session it cannot start, and now there is a reason
+instead of a silence:
 
 ```
-mkdir -p /data/m6-candidate-data/rb/sloppy
-printf '0123456789abcdef0123456789abcdef\n' > /data/m6-candidate-data/rb/sloppy/remote-phones
-adb forward tcp:4400 tcp:4400
-curl -b gbtok=0123456789abcdef0123456789abcdef http://127.0.0.1:4400/api/hello
+REMOTE start asked, rm_up=0
+REMOTE socket errno 13
 ```
 
-# FiiO M6 backlog
+`errno 13` is EACCES: `socket(AF_INET, SOCK_STREAM, 0)` is refused in the
+sandbox. Nothing to fix in the player - the sandbox is not allowed to open
+sockets. This is a policy finding, not a defect, and it closes the idea of
+driving the device through the phone remote.
 
-Statuses: `TODO`, `IN_PROGRESS`, `SOURCE_VERIFIED` (code read, defect argued from
-the source), `HOST_VERIFIED` (build + host test green), `DEVICE_VERIFIED`
-(observed on the M6, not inferred from logs), `BLOCKED_EXTERNAL`, `UNSUPPORTED`.
+The afternoon spent on it was spent on the wrong binary, which is the useful
+lesson:
 
-Rule: a source change may be committed with `HOST_VERIFIED`. It is called
-`DEVICE_VERIFIED` only with evidence from the device — and a build, a first
-frame or a successful ALSA write is not that evidence.
+- `adb push rockbox.m6 /data/local/br/...` reported "1 file pushed ... 11422920
+  bytes" every time, and the file was not there afterwards. `/data/local/br` is
+  root-owned and adbd is not root; the push of a *new* name fails, while a push
+  that lands at all reports bytes. Every session in between ran the production
+  binary, and every probe line was missing for that reason alone - not because a
+  loop does not run.
+- What settled it: `cp` through `su` from `/data/local/tmp`, then `ls -l` on the
+  deployed file before starting anything. The moment the sizes matched, both
+  loops reported their first pass and the remote reported EACCES.
 
+Rule from here: never start a device session without checking the deployed
+file's size and mtime first.
+
+### What did come out of it
+
+`m6_cmd_poll()` was called only from the classic-UI loop, so the port's own
+command file was dead in the LVGL UI. It is now called from the LVGL loop too
+(rate-limited to 250 ms), and the remote start moved there with it. With a
+candidate built from that change, on the device:
+
+```
+tap 240 120  ->  [28.27] lag: ... doing a page: Music
+cmd: []
+```
+
+The file is consumed and the tap opens a page. UI automation on the device
+works through `cmd`, which is what the simulator could not do.
+
+Still open: screenshots. `shot` logs "screenshot taken" then "screenshot not
+saved: write failed" - the path is `/Screenshots` at the chroot root, which does
+not exist and which the port does not create.
 
 ## P0 — the sandbox is a UI session, so stop probing it
 
