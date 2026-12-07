@@ -23,7 +23,7 @@ PY
 CROSS=/tmp/vorbis-cross.ogg
 PIC=/tmp/vorbis-consumer.jpg
 BASE=/tmp/vorbis-consumer-big.jpg
-[ -f "$CROSS" ] || { echo "FAIL: $CROSS is missing (run-vorbis-cross-page-test.sh makes it)"; exit 1; }
+[ -f "$CROSS" ] || sh apps/sloppy/tests/make-vorbis-fixtures.sh >/dev/null || exit $?
 [ -f "$PIC" ] || ffmpeg -hide_banner -loglevel error -f lavfi -i \
     "testsrc=size=32x32:rate=1:duration=1" -frames:v 1 -q:v 30 -y "$PIC"
 [ -f "$BASE" ] || ffmpeg -hide_banner -loglevel error -f lavfi -i \
