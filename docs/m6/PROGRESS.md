@@ -85,3 +85,40 @@ Upstream G4 started: original release year from TDOR/TORY/TOR, MP4
 `originaldate`, tagcache `tag_origyear`, magic `0x54434811` (an existing
 database rebuilds itself once). `run-meta-origyear-test.sh` drives the real
 `parse_tag`; ARM and simulator build.
+
+## 2026-12-07 (evening) - pre-release packaging, one-hour soak started
+
+- `utils/m6-native/make-release.sh` packages a pre-release: player binary,
+  `SHA256SUMS`, and a manifest with the artifact hash, the repository commit at
+  packaging time, upstream base and target, and the pre-release status. It
+  refuses a dirty tree and any non-pre-release name. First package:
+  `v1.2.9-m6-alpha.1`, sha256 `f4c94e38de32dd9ace8934cd45327162f81200dd0c86786173f43bbacab57082`,
+  which matches the hash the device session log recorded for the same
+  candidate.
+- Audio history check: `firmware/target/hosted/fiio/fiio_m6/audiohw-m6.c` has
+  not changed since 2026-12-05 14:12, the day the owner reported hearing MP3.
+  So the present silence is either not a code regression in that file, or the
+  earlier report came from a different route. The 255/0 volume scale was
+  already excluded by the microphone test, so neither is re-run.
+- A one-hour idle soak is running on the device: session
+  `/data/local/tmp/soak1h`, monitor with 120 x 30 s samples, CSV at
+  `/data/local/tmp/soak1h/logs/soak.csv`. Watch RSS, threads, fds and CPU; the
+  monitor aborts on battery <= 10 % or SoC >= 75 C by itself.
+
+## 2026-12-08 00:47 - a soak that can actually last
+
+The ten-minute poweroff that ended every idle run was not the player ignoring
+`idle poweroff: 0`: the launcher deletes the candidate scratch at start unless
+`--keep` is given, so the seeded `config.cfg` never reached the player. With
+`--keep` and the setting seeded, the session is past 600 s at 10124 kB RSS,
+4 threads, 15 fds, 11 % CPU, 25 C - flat. Monitor: 120 x 30 s.
+
+## 2026-12-08 - alpha.2 is public, and it says what is broken
+
+GitHub pre-release `v1.2.9-m6-alpha.2` on tag `v1.2.9-m6-alpha.2` (commit
+`a959f93`), artifact sha256 `c2be6033...` = 11 427 036 bytes. The same binary
+is what runs on the M6 as the candidate right now, so the release and the
+device are the same build. Read back after upload: `SHA256SUMS` byte-identical,
+`rockbox.m6` re-downloaded and hashed to `c2be6033...`.
+The notes lead with what is unverified (no analog audio, no installer, settings
+persistence untested, no 24 h soak) rather than burying it.

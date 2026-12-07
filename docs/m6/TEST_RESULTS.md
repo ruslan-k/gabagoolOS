@@ -1198,3 +1198,285 @@ things the local suite could not:
 
 After the fixes: `success`, 1m35s, run 47863720381 on `58646eb`, with
 `host tests pass, 3 suite(s) skipped`.
+
+## 2026-12-07 - a config file in the sandbox changes nothing
+
+Two idle runs ended at 600 s with `system event a0000000` (BUTTON_POWER) and
+`power: off, the card let go`, whatever `config.cfg` said. Trying to make the
+soak longer found the reason:
+
+- settings live in `/.gabagoolos-m6`, which in a candidate session is a bind
+  of `<scratch>/rb` over the card's directory, and the card itself is
+  remounted read-only;
+- a `config.cfg` placed there is either hidden by that bind or ignored: with
+  `backlight timeout: 5` the panel still dimmed at 45.7 s, the default;
+- a save would have left `config.cfg.lastgood` behind; there is none, so no
+  save happens either.
+
+The `tap 240,400` idea did not work either: the tap landed at 600 s, and the
+player powered off at 600.29 s anyway, so an injected tap is not what the idle
+timer counts.
+
+The real cause is in the launcher, not in `settings.c`: a candidate session
+starts with `rm_rf(scratch)` unless `--keep` is passed (`m6_launch.c:508`), so
+a `config.cfg` placed there beforehand is deleted before the player ever reads
+it. `--keep` exists for exactly this. A soak that needs a setting seeds the
+scratch and passes `--keep`; the earlier "settings do not load" reading was
+wrong and is corrected here.
+
+## 2026-12-07 - the command file is a test channel, not an interface
+
+`m6_cmd_poll()` read `<data>/sloppy/cmd` in every build, production included.
+The verbs are harmless (`play`, `seek`, `tap`, `shot`, `meta`), but a file on
+a card the user can put in a card reader should not be able to drive the
+player at all - it is a test channel and the goal says so.
+
+Now the launcher sets `M6_CANDIDATE=1` for a candidate session, `M6_CMD=1`
+marks a debug run, and anything else ignores the file. Same artifact, one
+`getenv` at the top of the poll.
+
+## 2026-12-08 - the first gate was not a gate (chatgpt-use review)
+
+The first cut of the command-channel gate checked `getenv(...) != NULL`, and
+chatgpt-use rejected it: the launcher never cleared the variables it did not
+set, so a production launch that inherited `M6_CANDIDATE` or `M6_CMD` - or an
+empty one, or `0` - would have enabled the channel; and a failed `setenv` in a
+candidate session would have left the tests silently without a channel.
+
+Applied as asked: the launcher `unsetenv`s both marks and, in a candidate
+session, fails the launch if it cannot set `M6_CANDIDATE=1`; the player
+accepts only the exact value `1`. Positive device check is in the soak
+section; the production-path negative check stays open until a production
+install gate exists, and it is written down as such rather than assumed.
+
+## 2026-12-08 - one hour of idle, and the monitor that called it a failure
+
+Run: candidate `f4c94e38...`, `--keep` with `idle poweroff: 0` seeded, synthetic
+FAT card, no playback, unit on USB at 100 %. Started 1796661291, last sample
+1796664909: 119 samples at 30 s = 59.5 minutes, ended by the monitor, not by
+the player - `power: off` never appeared in the log.
+
+- RSS 10 124 kB and VmHWM 10 760 kB, flat from the first sample to the last
+- threads 4, fds 15, unchanged
+- CPU 11 % of one core, unchanged while the panel was dark
+- SoC 25 C, battery 4193-4194 mV (charging, so the current reading is useless)
+- no XRUN lines, PCM closed throughout
+
+The monitor ended with `ABORT PCM never running (state 'closed') for 3600 s`.
+That is the monitor being wrong, not the run: an idle soak has no PCM to
+advance. `SOAK_MODE=idle` now skips the progress rule and keeps every fault and
+thermal/battery abort; `SOAK_MODE=playback` (the default) still aborts on a
+closed or frozen PCM. Both are covered in `run-soak-monitor-test.sh`, including
+the same closed-PCM file under both modes.
+
+## 2026-12-08 - the channel gate, on the device
+
+Launcher `l6` sha1 `9186527b...`, player `b7db37f0...` (11 427 036 bytes).
+
+- Started with `M6_CMD=1` exported in the launching shell. The player's own
+  `/proc/<pid>/environ` afterwards holds `M6_CANDIDATE=1` and no `M6_CMD` - the
+  launcher clears what it did not set, as the review asked.
+- `status` written to the command file ran: `status: flags=0 track= pos=0
+  len=0`, then `cmd: status`, and the file went back to 0 bytes.
+- The negative case - the production path - is not tested here: a production
+  launch is `--player=opt/gabagool/rockbox.m6`, and pretending to be production
+  would mean touching the installed binary. It stays open until a production
+  install gate exists, instead of being argued from the candidate run.
+
+## 2026-12-08 - the binary replacement has a tool, and a fake device to prove it
+
+`utils/m6-native/m6-update.sh`: one binary, one tree, dry run by default; it
+refuses a wrong model/board, a wrong sha256, a missing target, too little free
+space, and a flat battery that is not charging. Install order is push -> verify
+sha1 -> back up -> verify the backup's sha1 -> rename -> read the sha1 back;
+a read-back that matches neither the old nor the new binary restores the backup
+and fails.
+
+Host: `tests/run-m6-update-test.sh` drives it against a fake `adb` with a fake
+device tree (15 checks: dry run, bad sha, wrong model, missing target, flat
+battery, charging override, happy path, backup bytes and backup sha1). It is in
+`run-all-host-tests.sh`, so CI runs it.
+
+Device: candidate tree, `alpha.2 -> alpha.1 -> alpha.2`, each step read-back
+verified, backups `rockbox.m6.candidate.bak-1796668378` (alpha.2 bytes) and
+`.bak-1796668398` (alpha.1 bytes) left in place. The production path was not
+touched - the tool takes `--root`, and pretending to be production is not a
+test.
+
+## 2026-12-08 - the update tool after review: state it cannot prove is not a state it guesses
+
+chatgpt-use's review of the first version found real holes, and each is closed
+with a test rather than a sentence:
+
+- unreadable `df` or battery was a warning (`say "warning: ..."`) and the write
+  went ahead; now both are fail-closed.
+- a root or target carrying a quote, a space, a glob or `..` went into a root
+  shell; now `--root` must be under `/data` and both paths are character-checked
+  before anything runs.
+- the pushed file was verified, but the *staged* copy in the tree was not; now
+  the staged copy's sha1 is checked before the rename, and the staging name is
+  unique per run.
+- the read-back could be unreadable and the old code would "restore" blind;
+  now an unreadable read-back is `RECOVERY_REQUIRED` (nothing is touched), and
+  the restore path itself is atomic: stage, verify the staged sha1, `sync`,
+  rename, `sync`, verify.
+- `mv` over a running binary is safe because the inode is what runs; `cp -p`
+  keeps the mode, checked by a test that a 755 binary stays 755.
+- one snapshot file is hashed (sha256) and pushed, and its sha1 is what the
+  device verifies, so the identity checked is the identity installed.
+
+Host: 29 checks in `tests/run-m6-update-test.sh`, including a poisoned read-back
+that must restore the old binary and leave no staging or temp behind.
+Device: `alpha.2 -> alpha.1 -> alpha.2`, each step `INSTALLED` with a verified
+read-back; `alpha.2` again reports `ALREADY_INSTALLED` and writes nothing.
+
+## 2026-12-08 - the launcher's ownership rule, found by using the tool on the device
+
+After `m6-update.sh` replaced the candidate, the launcher refused to start it:
+`expected Gabagool binary`. The check is not about the bytes - it is
+`lstat` on the player, requiring `st_uid == 0` and no group or world write
+bits. A file pushed by adb belongs to the `shell` user, `cp -p` kept that
+owner, and the install looked fine by sha1 while being unusable by the very
+program that runs it.
+
+Fix: the tool now does `chown 0:0` and `chmod 755` on the staged file, checks
+`stat -c %u:%a` equals `0:755` before the rename, removes the staging on any
+failure, and warns after the rename if the installed file is not `0:755`.
+Host tests cover the failing-`chown` branch (33 checks).
+
+Lesson recorded where it belongs: a sha1 read-back proves the bytes, not that
+the file can be executed by the loader that owns the rules.
+
+## 2026-12-08 - playback still works with the coin gate
+
+Same candidate build that carries the dark gate: synthetic card on loop5,
+`play 0` over the test channel, three status reads two seconds apart -
+
+```
+[24.82] cmd: play 0
+[26.78] status: flags=1 track=/Music/t1-mp3.mp3 pos=1699 len=5041 loops=2928 wait=3 dark=0
+[28.80] status: flags=1 track=/Music/t1-mp3.mp3 pos=3762 len=5041 loops=3088 wait=3 dark=0
+[30.82] status: flags=0 track= pos=0 len=0
+```
+
+Position advances, the track ends on its own, and the screen-on path (where the
+coin warm-up still runs) is unaffected.
+
+## 2026-12-08 - next and previous, on a queue that has somewhere to go
+
+`play <index>` built a one-track queue, so `next` and `prev` had nothing to
+move to and the first attempt proved only that a one-track list stays put. The
+test channel now takes `play <index> <count>`, clamped to what the library has
+and logged - `cmd: play 5 from 0 of 8` - so the queue is a fact, not an
+assumption.
+
+Transcript on the synthetic card (8 tracks), one command every 2 s:
+
+```
+cmd: play 5 from 0 of 8
+status: flags=1 track=/Music/t1-mp3.mp3   pos=1699 len=5041
+cmd: next
+status: flags=1 track=/Music/t2-flac.flac pos=1625 len=5000
+cmd: next
+status: flags=1 track=/Music/t3-wav.wav   pos=1820 len=5000
+cmd: prev            (elapsed ~3.8 s)
+cmd: prev            (1 s later)
+status: flags=1 track=/Music/t2-flac.flac pos=1718 len=5000
+```
+
+So: `next` walks the queue; `prev` past 3 s returns to the start of the
+current track (the documented behaviour, and the code says so at the call
+site); `prev` again inside 3 s goes to the previous track.
+
+## 2026-12-08 - the digital path carries a real tone
+
+`status` now reports `pcm=<peak>` and `age=<ms>`, and `dump` writes the last
+4096 bytes handed to the ALSA ring. On the synthetic card, all three of
+MP3/FLAC/WAV at volume 66-69 showed `pcm` in the 290-400 range at a live
+`age`, so the writer is not feeding zeros.
+
+The dump, analysed on the host: 1024 frames, peak 205, RMS 144.6, DC -2.4,
+zero crossings giving 667 Hz for a 659 Hz file, identical channels. A real,
+correctly-decoded tone reaches ALSA. Whatever silences the analog output is
+downstream of that ring.
+
+## 2026-12-08 - the camera microphone is not an instrument here
+
+Attempted the obvious objective check: record the player's output with the USB
+camera's microphone (Brio 101, the only capture source on the bench machine)
+while a 659 Hz tone plays for 20 s.
+
+Result: no tone. One-second windows across a 55 s recording, tone from 23 s to
+43 s:
+
+```
+t=22s rms=1056.9  659Hz energy 603729
+t=24s rms=1003.4  659Hz energy 1063509
+t=30s rms= 973.2  659Hz energy   64264
+t=40s rms= 983.0  659Hz energy   50128
+t=44s rms= 963.3  659Hz energy  171797
+```
+
+RMS is flat (+-3 %) across the whole file; the 659 Hz energy wanders by 20x with
+no relation to the tone window. The microphone is recording room noise and
+nothing else.
+
+A control test says the same thing from the other side: playing the same tone on
+the bench machine itself produced no spike either (peak 1322, flat RMS), because
+that machine's only audio sink is HDMI with no speakers - so the control proved
+nothing about the microphone, and the microphone has never been shown to hear
+anything at all in this arrangement.
+
+Consequence: earlier "no tone in the recording" results are **not evidence** of
+analog silence. They are evidence that this capture path hears nothing. The
+question of whether the M6's analog output works stays open until a listener
+or a working recorder is available.
+
+## 2026-12-08 - the digital chain is a faithful copy, and the DAC volume convention is measured
+
+Three things that were assumptions are now measurements.
+
+1. **The ring carries the source, not a quiet version of it.** The synthetic
+   track is 60 s of 1760 Hz; decoding it on the host gives peak 2896, RMS
+   2047.5. Dumping the ring on the device at 3 s and at 20 s of the same
+   playback gives peak 2896, RMS 2041 and 2052. Same bytes, twenty seconds
+   apart, so the writer is neither starving nor drifting.
+
+2. **The DMA really consumes.** `hw_ptr` sampled once a second for 20 s:
+   28672, 77824, 126976, ... 966656 - about 49 000 frames a second, with
+   `appl_ptr` staying one period ahead. State `RUNNING` throughout.
+
+3. **DAC volume: 0 is loud, 255 is mute** - the driver's comment, measured. With
+   the camera microphone at fixed gain and the same tone: hw volume 0 gave a
+   1760 Hz component 30x its neighbours, hw volume 255 gave x0.6, hw 128 gave
+   x4.7. So the register is attenuation, not gain.
+
+The old "no sound" conclusion had a mundane cause as well: a player started by
+the test harness was still alive (PID 1888, `libc.so ./opt/gabagool/
+rockbox.m6.candidate`) and held `pcmC0D0p`. That is a harness artefact, not a
+launcher defect - the real launcher uses `flock` on its session lock.
+
+## 2026-12-08 - G2 core: built, not yet seen on the device
+
+`sl_bad_track_watch()` (apps/sloppy/sloppy.c, called from `periodic`) counts
+tracks that move on before 3 s of themselves played; three in a row stop
+playback and write `audio: N tracks failed at the start, stopping`.
+
+Status: SOURCE_VERIFIED + build (sha1 1a143b781b0d, 11 427 036 B) + host tests
+pass. Device test NOT done: the harness kept loading a library from another
+card - `database_*.tcd` in the candidate root survived the card swap, and the
+run scanned `/Music/t7-alac.m4a`, `tdor.mp3` while the loop held the synthetic
+card. Force a rescan (remove `$rb/database_*.tcd` and `$rb/sloppy/library.bin`)
+before claiming a card is the one being played.
+
+## 2026-12-08 - the R1 updater is shut on M6, and the door is tested
+
+`apps/SOURCES` routes `FIIO_M6_LINUX` to `sloppy_ota_m6.c`, a stub: `boot`,
+`scan`, `install`, `swap`, `upload_write`, `upload_end`, `check_online` and
+`download` all refuse, and `sl_ota_status()` reports `SL_OTA_E_NOKEY`. The R1
+updater is not compiled into the M6 build at all.
+
+`tests/run-ota-guard-test.sh` proves both halves: the source routing (the M6
+block selects the stub and not `sloppy_ota.c`) and the artifact (no
+`.rockbox/rockbox.r1` string in the 11 427 036-byte binary). `rc=0` today.
+Status: HOST_VERIFIED + ARTIFACT_VERIFIED.

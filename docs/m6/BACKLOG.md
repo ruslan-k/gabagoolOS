@@ -160,3 +160,52 @@ Real fix: ask the simulator build for its flags (make variable, not a log),
 then link the lvgl objects out of `sim-build/lib/lvgl`.  A first attempt at
 that compiled but failed to link (`sl_lv_assert` and lvgl objects), so it is
 parked rather than half-done.
+
+## Settings persistence: the sandbox wipes the scratch, so test with --keep
+
+`config.cfg` in a candidate session is not read: `backlight timeout: 5` still
+dimmed at the default 45.7 s, and no `config.cfg.lastgood` appears, so
+`settings_save()` does not write either. The directory `/.gabagoolos-m6` is
+bound over by the scratch and the card is read-only, which is right for the
+sandbox but means the port's own settings path has no working case yet.
+
+A candidate session deletes its scratch on start unless `--keep` is given, so
+pre-seeded files never survive and `settings_save()` writes are wiped by the
+next session. That is the sandbox doing its job, not a player defect. What is
+still unproven is persistence in a *production* session, where the store is
+the card and nothing wipes it.
+
+## The art tests need three things, not one
+
+`run-art-*-test.sh` skip with "no compile-sloppy.log", which reads as if the
+log were the only missing piece. It also wants `clang` on PATH (hardcoded,
+not `${CC:-cc}`) and a configured simulator tree for `build-sim` headers.
+Both scripts now say so in the skip line. Removing the dependency properly
+means building the simulator in CI and taking the flags from `make -n`, not
+from a saved log; until then the skip is honest but the coverage is absent.
+
+## Idle CPU: 86 passes a second in the dark, timer not identified
+
+`deep 1, anims 0` and yet `wait` 1-5 ms every pass. The loop honours it, so
+the player runs ~86 passes/s with the panel dark and costs 16 % of a core.
+A `ticks < 1 -> 1` clamp changed the CPU by nothing (16.4 % before and after)
+because it does not change how often the deadline comes due. Need the LVGL
+timer list; `lv_timer_t` is opaque here, so it takes a private-API build once
+the board is free. Until then, no claim that the screen-off cost is "just the
+timer" - the attribution is still open.
+
+## Suspend on the M6 (deferred, with the path written down)
+
+The kernel offers `freeze mem` and the hardware has a working-looking wake path
+(power keys `wakeup=enabled`, `s2mp-rtc` `wakealarm`, live `rtc-alarm1` IRQ).
+It is still not attempted: no stock suspend baseline, unproven RTC wake routing
+on this board, and no proven DECON/audio resume. The staged plan and the review
+that produced it are in `POWER_PROFILE.md` ("Suspend: offered by the kernel").
+
+The half-hour of work that would unblock it: stop the player, let Android sleep
+on its own, and read `suspend_stats` plus the kernel log afterwards. That is
+also the only way to learn whether the M6's Android side even suspends.
+
+- [ ] G2 core device test: 3 unplayable tracks in a row must stop playback and
+  log the stop; the same run with 3 good tracks must not. Blocked by the harness
+  loading a stale tagcache - clear `database_*.tcd` and `sloppy/library.bin`.

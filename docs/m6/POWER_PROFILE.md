@@ -122,3 +122,154 @@ That rules out "LVGL redraws a hidden screen" as the explanation and points at
 per-pass work in the main loop instead. The next run starts the same artifact
 with `M6_PROBE_LOG=1`, which makes the loop print its own per-section
 timings (`LAP(1)` power, `LAP(2)` LVGL, `LAP(3)` art); no rebuild needed.
+
+## Measured: dark idle costs 16 % of a core, and one clamp did not help
+
+Two artifacts, same sandbox, same synthetic card, panel dark (`backlight=1`),
+PCM closed, window 80-100 s after launch, CPU from `/proc/<pid>/stat`:
+
+- `b7db37f0...` (no clamp): utime 235, stime 93 ticks of 100 Hz over 20 s
+  -> 11.8 % user + 4.7 % system = 16.4 %
+- `c2d64b99...` (a one-line clamp: `if (deep && ticks < 1) ticks = 1;`):
+  utime 240, stime 88 -> 16.4 %
+
+No difference, so the clamp was reverted rather than kept as decoration. The
+probe run explains why: with `deep 1, anims 0` the loop still measures
+`wait` 1-5 ms and runs ~86 passes/s; with the clamp it sleeps 10 ms per pass
+and still runs the same number of passes, because the deadline is what drives
+it. So some LVGL timer is due every few milliseconds in the dark - 30 fps
+wallpaper tick, the 40 ms appearance and Bluetooth refreshes, the 90 ms power
+redraw and the 250 ms periodic are the candidates, and none of them alone is
+1-5 ms.
+
+Finding which one needs the timer list, and `lv_timer_t` is opaque in this
+build: the probe that walked it did not compile (`invalid use of incomplete
+typedef`), and that attempt was dropped. The next step is a private-API or
+`LV_USE_LOG` build, not another guess.
+
+## Threads, dark idle, measured one by one (2026-12-08)
+
+`/proc/<pid>/task/*/stat` over 20 s with the panel dark and nothing playing,
+after naming our own threads (`m6ui`, `m6pcm` in `/proc/<tid>/comm`):
+
+- `m6ui` (UI loop): 165 user + 62 system ticks = 11.4 % - the biggest single
+  consumer, and the loop is what does it.
+- a Rockbox thread (`m6ui` by inheritance, tid = main + 1): 0 user + 103
+  system = 5.2 %, parked in `rt_sigtimedwait` (wchan `do_sigtimedwait`). That
+  is the hosted tick: `kernel-unix.c` starts a `SIGEV_THREAD` timer at
+  `1000/HZ`, so it wakes ~100 times a second in system time. Not ours to
+  remove without changing the tick rate for the whole player.
+- `m6pcm` (audio writer): 0 ticks. The 1 ms sleep in its loop looked like the
+  culprit and was changed to 20 ms when idle - then measured: nothing moved,
+  because this thread is not the one in `sigtimedwait`. The change was
+  reverted rather than kept on a story.
+
+## The loop is not spinning (2026-12-08)
+
+The probe used to be the only way to see the loop, and the probe's own writes
+throttled the loop to about 5 passes a second - so the measurement changed the
+thing measured. The test channel's `status` line now carries `loops` and
+`wait`, which costs nothing:
+
+```
+[80.23]  status: ... loops=11904 wait=92 dark=1
+[100.37] status: ... loops=12000 wait=83 dark=1
+```
+
+96 passes in 20.14 s: **4.8 passes a second**, not 86. The loop is asleep, as
+`sl_idle_rest` intends, and the 11 % of a core the main thread burns with the
+panel dark is spent *inside* those few passes, not between them.
+
+## The coin warm-up was painting into a dark screen (2026-12-08)
+
+`coin_warm` paints the two coin faces in slices so the home screen is ready when
+someone looks at it. With the panel dark it kept doing that: 8 rows every
+100 ms, each slice invalidating the widget, each invalidation costing a frame.
+
+Fix: one condition - `sl_power.mode != SL_POWER_DARK` - so the warm-up waits
+for a screen that can show it. The slices resume on wake.
+
+Matched A/B on the device, main thread, 20 s window at 80 s into a dark idle
+session (ticks at 100 Hz):
+
+| build | run 1 | run 2 |
+|---|---|---|
+| before | 227 (11.4 %) | 227 (11.4 %) |
+| after, as built | 123 (6.2 %) | 115 (5.8 %) |
+| after, with the timer removed entirely | 120 (6.0 %) | 120 (6.0 %) |
+
+The last row is the check that the gate is what changed things, not the timer's
+absence: with the gate in place, removing the timer changes nothing.
+
+Dark idle is now ~11 % of a core (6 % UI + 5 % the hosted tick), down from
+~16.4 %. Playback after the change, same build, from the synthetic card:
+`play 0` -> `flags=1 track=/Music/t1-mp3.mp3 pos=1699 len=5041`, then
+`pos=3762`, then the track ended normally.
+
+## Suspend: offered by the kernel, not taken yet (2026-12-08)
+
+Read-only survey (nothing enabled, nothing written):
+
+- `/sys/power/state` = `freeze mem` - both states exist. There is no `pm_test`,
+  no `mem_sleep`; the suspend path is the Android one (`wake_lock`,
+  `wake_unlock`, `blocking_cpd`, `autosleep=off`).
+- Wake sources that could bring it back: `s2mpw01-power-keys` and `gpio_keys`
+  both have `power/wakeup = enabled`; the touchscreen does not. `s2mp-rtc`
+  exposes `wakealarm`, and `/proc/interrupts` has a live `s2mpw01 rtc-alarm1`
+  line - the timer interrupt exists, it just has never been asked to wake
+  anything.
+- Recovery assets: `/dev/watchdog` and `/dev/watchdog0` exist, and
+  `/sys/fs/pstore` holds `console-ramoops`, `dmesg-ramoops-0`,
+  `pmsg-ramoops-0` from the last boot - so a failed resume would leave a trace.
+- `suspend_stats` reports zero failures of every kind, i.e. Android has never
+  tried and failed here; there is no history to learn from.
+
+Independent review (chatgpt-use) of a proposed 60 s RTC-wake suspend said: do
+not write `mem` on the only device. Reasons, all of which check out against the
+survey above:
+
+- direct `echo mem` bypasses Android's suspend-blocker sequence
+  (`wakeup_count` read, write back, then `mem`), and Android can abort or
+  immediately re-suspend;
+- the vendor kernel's RTC wake routing is unproven on this board, so the alarm
+  is not a guaranteed deadline;
+- no demonstrated stock suspend/resume baseline exists, so a failure could not
+  be told apart from a regression we caused;
+- DECON and ES9018 resume paths are unverified, and audio resume failure has
+  already been a live class of bug here.
+
+Verdict: **BLOCKED_EXTERNAL** for hardware suspend, and the energy work stays in
+the CPU/wakeup domain until a stock suspend baseline exists. The staged path, if
+it is ever taken, is: stock Android sleep with the player stopped (prove
+suspend/resume in the kernel log), RTC alarm while awake (prove the IRQ delta),
+Android-managed timed wake, `freeze`, and only then `mem`.
+
+## What leaves the player, measured (2026-12-08)
+
+Until now "PCM RUNNING and hw_ptr advancing" was the whole digital proof. It is
+not: it says the ring is being consumed, not that the ring holds a signal. So
+the writer now samples the peak of every chunk it copies into the ring, and can
+dump the last chunk verbatim (`dump` on the test channel).
+
+Measured on the bench unit, `t3-wav.wav` (a 659 Hz sine, full scale in the
+file), volume 69:
+
+```
+dump: 4096 bytes = 1024 frames, 16-bit stereo
+peak 205, rms 144.6, DC -2.4
+zero crossings -> 667 Hz   (the file's 659 Hz, within a bin)
+L and R identical           (the file is dual mono, as generated)
+```
+
+So the samples are a real tone at the right frequency, not zeros and not noise.
+The same measurement at maximum volume, on `t7-alac.flac`: peak 2896, rms 2048,
+about -21 dBFS. That first looked like an attenuation bug, and it is not one:
+generating the same tone with the same ffmpeg command and running
+`volumedetect` on the host gives `max_volume: -21.1 dB` - the lavfi `sine`
+source is not full scale. So at volume 100 the player passes the file's level
+through unchanged, and at lower volumes it applies a clean dB-per-step
+attenuation (290 -> 2896 over +28 points is x10, ~0.9 dB a point).
+
+The peak is sampled every 16th frame and carries the time it was last updated,
+so a stale number cannot be read as live audio: `status` prints `pcm=<peak>
+age=<ms>`.
