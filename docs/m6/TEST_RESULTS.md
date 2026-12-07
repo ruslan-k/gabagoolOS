@@ -1571,3 +1571,15 @@ and replaying heard nothing, but that run's playback start is itself in doubt.
 Also worth recording: Android's own `tinyplay` on the same device, same file,
 produces the same result - toneless recording after the first second - so this
 is not a fault in our player's PCM code.
+
+## 2026-12-08 - soak monitor: a rotated log no longer hides faults
+
+`utils/m6-hosted/soak-monitor.sh` remembered a byte offset into the player's
+log and read only what came after it. A log rotated or truncated mid-run is
+shorter than that offset, so every line of the new file was ignored until it
+grew back past the old size - which for a fault line means never.
+
+Now a shorter file resets the offset to zero and the run reads it from the top.
+`tests/run-soak-monitor-test.sh` has a case that prefills a 60-line log, rotates
+it, writes only an XRUN into the new file, and asks for the abort: it fails
+(`got '0' want '1'`) against the old script and passes with the fix.

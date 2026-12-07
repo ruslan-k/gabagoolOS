@@ -12,6 +12,13 @@ if [ ! -f "$sim/Makefile" ]; then
     echo "art test: SKIP (no configured simulator build in $sim; run tools/configure --target=fiiom6linux --type=s there)"
     exit 77
 fi
+# LVGL comes from the same build: the test links the objects the simulator
+# already compiled, and says so plainly when they are not there yet.
+lvobjs=$(find "$sim/lib/lvgl" -name '*.o' 2>/dev/null | tr '\n' ' ')
+if [ -z "$lvobjs" ]; then
+    echo "art test: SKIP (no LVGL objects in $sim; build the simulator there first)"
+    exit 77
+fi
 work=$(mktemp -d "${TMPDIR:-/tmp}/sloppy-wall.XXXXXX")
 trap 'rm -rf "$work"' EXIT HUP INT TERM
 mkdir -p "$work/root/pics" "$work/root/.rockbox"
@@ -47,5 +54,5 @@ a = [x for x in a if x not in ("-Wimplicit-fallthrough=0", "-Wno-incompatible-fu
 a += ["-O1", "-U_FORTIFY_SOURCE", "-D_FORTIFY_SOURCE=0", "-D_GNU_SOURCE", "-Wno-unused-parameter"]
 print(shlex.join(a))
 ') || { echo "art test: SKIP (the simulator build did not say how it compiles)"; exit 77; }
-eval "${CC:-gcc} $flags \"$test_dir/art_wall_test.c\" -o \"$work/art-wall-test\"" 2> "$work/build.log" || { tail -15 "$work/build.log"; exit 1; }
+eval "${CC:-gcc} $flags \"$test_dir/art_wall_test.c\" -o \"$work/art-wall-test\" $lvobjs" 2> "$work/build.log" || { tail -15 "$work/build.log"; exit 1; }
 "$work/art-wall-test" "$work/root"
