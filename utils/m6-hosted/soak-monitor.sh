@@ -67,6 +67,7 @@ now_s() { date +%s; }
 
 sample=0
 abort_reason=""
+owned=1      # the pid in the file is still the process this run started
 stuck=0
 prev_cpu=""
 prev_ts=""
@@ -76,20 +77,24 @@ log_off=0
 
 while [ "$sample" -lt "$MAX_SAMPLES" ]; do
     pid=$(cat "$PID_FILE" 2>/dev/null)
-    [ -n "$pid" ] || { abort_reason="no pid in $PID_FILE"; break; }
-    [ -d "/proc/$pid" ] || { abort_reason="process gone (pid $pid)"; break; }
+    [ -n "$pid" ] || { abort_reason="no pid in $PID_FILE"; owned=0; break; }
+    [ -d "/proc/$pid" ] || { abort_reason="process gone (pid $pid)"; owned=0; break; }
 
     st_now=$(starttime_of "$pid")
-    [ -n "$st_now" ] || { abort_reason="process gone (pid $pid)"; break; }
+    [ -n "$st_now" ] || { abort_reason="process gone (pid $pid)"; owned=0; break; }
     if [ -z "${start:-}" ]; then
         start=$st_now
         exe=$(readlink "/proc/$pid/exe" 2>/dev/null)
         if [ -n "$WANT_EXE" ] && [ "$exe" != "$WANT_EXE" ]; then
             abort_reason="pid $pid runs '$exe', not '$WANT_EXE'"
+            owned=0
             break
         fi
     elif [ "$st_now" != "$start" ]; then
+        # The pid now belongs to somebody else. Reporting it is right; sending
+        # it a signal is not - we never started that process.
         abort_reason="pid $pid recycled (starttime $start -> $st_now)"
+        owned=0
         break
     fi
 
@@ -181,7 +186,8 @@ done
 
 if [ -n "$abort_reason" ]; then
     echo "ABORT $abort_reason at sample $sample run $RUN_ID ($(date))" | tee "$STATUS"
-    kill "$pid" 2>/dev/null
+    # Only the process we measured, never a recycled pid.
+    [ "$owned" = 1 ] && kill "$pid" 2>/dev/null
     exit 1
 fi
 echo "DONE $sample samples run $RUN_ID frames ${frames:-0} ($(date))" | tee "$STATUS"

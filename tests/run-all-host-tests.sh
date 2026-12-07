@@ -5,6 +5,7 @@
 set -u
 cd "$(dirname "$0")/.."
 fail=0
+skipped=0
 for t in \
     tests/run-art-suites.sh \
     utils/m6-hosted/tests/run-launcher-args-test.sh \
@@ -17,7 +18,7 @@ do
     out=$(bash "$t" 2>&1); rc=$?
     case $rc in
         0)  echo ok ;;
-        77) echo SKIP ;;
+        77) echo SKIP ; skipped=$((skipped+1)) ;;
         *)  echo "FAIL (rc=$rc)"; fail=1
             printf '%s\n' "$out" | grep -E "FAIL|failure" | head -5 | sed 's/^/      /' ;;
     esac
@@ -25,5 +26,8 @@ done
 python3 -m unittest discover -s utils/m6-native/tests -p 'test_*.py' >/dev/null 2>&1 \
     && echo "m6-native/tests (unittest)                          ok" \
     || { echo "m6-native/tests (unittest)                          FAIL"; fail=1; }
-[ "$fail" = 0 ] && echo "all host tests pass" || echo "FAILURES"
-exit "$fail"
+[ "$fail" = 0 ] || { echo "FAILURES"; exit 1; }
+# A skipped suite is not a pass. 77 says "this run did not cover everything".
+[ "$skipped" = 0 ] || { echo "host tests pass, $skipped suite(s) skipped"; exit 77; }
+echo "all host tests pass"
+exit 0

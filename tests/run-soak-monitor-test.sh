@@ -78,6 +78,9 @@ echo "$player" > "$d/soak.pid"
 ( sleep 1; echo "$other" > "$d/soak.pid" ) &
 out=$(run_case "$d" 10 9 2>&1)
 chk "a swapped pid aborts" "$(echo "$out" | grep -cE 'recycled|gone')" "1"
+# And the stranger is left alive: the monitor reports, it does not signal a
+# process it never started.
+if kill -0 "$other" 2>/dev/null; then echo "ok    the recycled pid was not signalled"; else echo "FAIL  the monitor killed the stranger ($other)"; fails=$((fails+1)); fi
 kill $player $other 2>/dev/null; wait $player 2>/dev/null; wait $other 2>/dev/null; rm -rf "$d"
 
 # ------------------------------------------------------------- no pcm open

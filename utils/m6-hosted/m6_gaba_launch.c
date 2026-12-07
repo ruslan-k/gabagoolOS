@@ -309,7 +309,8 @@ static void log_scan(const char *path,int *ready,int *frames) {
 static int candidate_verdict(int rc,int deadline,const char *logpath,int *up,int *frames) {
     log_scan(logpath,up,frames);
     if(!*up||!*frames)return 0;      /* no panel or no frame: nothing to pass */
-    return rc==0||deadline;          /* our own deadline is a normal end */
+    if(rc==0)return 2;               /* clean end: the player said it was done */
+    return deadline?1:0;             /* our deadline: it started, nothing more */
 }
 /* The verdict, the sha and the record, driven without a device. */
 static int verdict_check(const char *dir) {
@@ -329,7 +330,8 @@ static int verdict_check(const char *dir) {
 
     f=fopen(log,"w");if(f){fprintf(f,"M6_DISPLAY_READY\nM6_PRESENT frames=3\n");fclose(f);}
     VC(!candidate_verdict(1,0,log,&up,&frames),"a frame and a crash is not a pass");
-    VC(candidate_verdict(137,1,log,&up,&frames)&&up==1,"a frame until the deadline passes");
+    VC(candidate_verdict(137,1,log,&up,&frames)==1&&up==1,"a frame until the deadline is startup, not a pass");
+    VC(candidate_verdict(0,1,log,&up,&frames)==2,"a clean exit after frames is a pass, deadline or not");
 
     f=fopen(log,"w");if(f){fprintf(f,"M6_PRESENT frames=9\n");fclose(f);}
     VC(!candidate_verdict(0,0,log,&up,&frames),"frames without the panel coming up is not a pass");
@@ -509,7 +511,10 @@ int main(int argc,char **argv) {
         struct sigaction al={.sa_handler=on_alarm};
         sigemptyset(&al.sa_mask);
         if(sigaction(SIGALRM,&al,NULL)<0)fail("alarm handler");
-        alarm((unsigned)deadline);
+        /* Production has no deadline: it runs until the user stops it or the
+         * service restarts it. A candidate session is the only one that must
+         * end by itself. */
+        if(candidate)alarm((unsigned)deadline);
         if(sigprocmask(SIG_UNBLOCK,&blocked,NULL)<0)fail("unblock signals");
         char marker;ssize_t n;
         do n=read(ready[0],&marker,1);while(n<0 && errno==EINTR);
@@ -533,15 +538,17 @@ int main(int argc,char **argv) {
             FILE *rec=fopen(record,"a");
             if(!rec||fprintf(rec,"%s player=%s exit=%d deadline=%d display_ready=%d frames=%d dir=%s verdict=%s\n",
                         candidate_sha256,player,rc,timed_out?1:0,up,frames,scratch,
-                        pass?"CANDIDATE_PASS":"CANDIDATE_FAIL")<0||fclose(rec)!=0) {
+                        pass==2?"CANDIDATE_PASS":pass==1?"CANDIDATE_STARTUP":"CANDIDATE_FAIL")<0||fclose(rec)!=0) {
                 /* A pass that cannot be recorded is not a pass. */
                 fprintf(stderr,"M6_CANDIDATE cannot write %s\n",record);
                 pass=0;
             }
             fprintf(stderr,"M6_CANDIDATE %s exit=%d deadline=%d display_ready=%d frames=%d\n",
-                    pass?"PASS":"FAIL",rc,timed_out?1:0,up,frames);
+                    pass==2?"PASS":pass==1?"STARTUP":"FAIL",rc,timed_out?1:0,up,frames);
             if(held)lock_release();
-            if(pass)return 0;
+            if(pass==2)return 0;
+            /* 4 is "drew a frame and hung": startup evidence, not a pass. */
+            if(pass==1)return 4;
             /* 3 is "started but drew nothing": distinct from a crash. */
             return rc?rc:3;
         }
