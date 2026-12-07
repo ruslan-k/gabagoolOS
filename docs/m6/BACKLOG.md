@@ -1,0 +1,151 @@
+## P0 - the phone remote cannot start inside the sandbox: socket() is denied
+
+The player serves `/api/play?t=<id>` on port 4400 - the API that plays every
+format in the simulator - and `adb forward` would reach it without a finger on
+the panel. Inside a candidate session it cannot start, and now there is a reason
+instead of a silence:
+
+```
+REMOTE start asked, rm_up=0
+REMOTE socket errno 13
+```
+
+`errno 13` is EACCES: `socket(AF_INET, SOCK_STREAM, 0)` is refused in the
+sandbox. Nothing to fix in the player - the sandbox is not allowed to open
+sockets. This is a policy finding, not a defect, and it closes the idea of
+driving the device through the phone remote.
+
+The afternoon spent on it was spent on the wrong binary, which is the useful
+lesson:
+
+- `adb push rockbox.m6 /data/local/br/...` reported "1 file pushed ... 11422920
+  bytes" every time, and the file was not there afterwards. `/data/local/br` is
+  root-owned and adbd is not root; the push of a *new* name fails, while a push
+  that lands at all reports bytes. Every session in between ran the production
+  binary, and every probe line was missing for that reason alone - not because a
+  loop does not run.
+- What settled it: `cp` through `su` from `/data/local/tmp`, then `ls -l` on the
+  deployed file before starting anything. The moment the sizes matched, both
+  loops reported their first pass and the remote reported EACCES.
+
+Rule from here: never start a device session without checking the deployed
+file's size and mtime first.
+
+### What did come out of it
+
+`m6_cmd_poll()` was called only from the classic-UI loop, so the port's own
+command file was dead in the LVGL UI. It is now called from the LVGL loop too
+(rate-limited to 250 ms), and the remote start moved there with it. With a
+candidate built from that change, on the device:
+
+```
+tap 240 120  ->  [28.27] lag: ... doing a page: Music
+cmd: []
+```
+
+The file is consumed and the tap opens a page. UI automation on the device
+works through `cmd`, which is what the simulator could not do.
+
+Screenshots are impossible in the candidate sandbox, and correctly so: the
+worker writes to `sl_net_card_root() + "/Screenshots"`, which on this target is
+the card, and the sandbox mounts the card read-only. `open(O_CREAT|O_EXCL)` gets
+EROFS, the port maps every error but ENOSPC to "write failed", and the toast says
+so. Creating `/data/local/br/Screenshots` changes nothing - that is not the path.
+A writable card is what the feature needs, and giving the sandbox one is the
+opposite of what the sandbox is for.
+
+## P0 — the sandbox is a UI session, so stop probing it
+
+Established and closed: `START queued` is 1024 bytes, the child holds no codec
+and 10.4 MB RSS for flac and mp3 alike, a pre-built database changes nothing,
+`shot` cannot write, and the UI cannot be observed. Five probes, all negative.
+
+Playback, per-format decode, soak and input latency therefore need a different
+instrument, not another device run:
+- the simulator's host decoders, which is the task's own next priority; or
+- a tap-driven session, which first needs screenshots to land somewhere
+  writable (`SL_SHOT_DIR "/Screenshots"` is on the card, read-only in a
+  session) plus a track line at `dma_start` (`pcm-m6.c:492`) so the result is
+  attributable.
+
+Do not re-run the device probes; the five results are in TEST_RESULTS with
+numbers.
+
+## P0 — track identity in the log
+
+`pcm-m6.c` logs `dma_start` once per track but not which track, so no test can
+attribute a decode to a format, and `soak-monitor.sh` has no track-change
+signal. Add path and codec type to that line, rebuild the image, and re-run the
+seven single-format cards - the negative control must then differ from the real
+files. Unblocks: per-format playback (currently `NOT_TESTED`), soak track
+progress.
+
+## P0 — device safety, boot, playback, data
+
+| ID | Task | Status | Evidence / next step |
+|----|------|--------|----------------------|
+| P0-1 | Safe isolated test mode (no production deploy, no production gate change) | `HOST_VERIFIED` (launcher), `BLOCKED_EXTERNAL` (first run) | Two review rounds at `e16efcb`/`c2e977d`: session lock moved to `flock(2)` in the supervisor (it was taken in the child, so it leaked after one run), scratch now replaces `HOME` (`/usr/data`, not its tmp), artifact hash recorded and rechecked after the session, pass requires `M6_DISPLAY_READY` + a presented frame, log created `O_EXCL|O_NOFOLLOW`. `--lock-check`/`--verdict-check` drive the real functions on a host. First physical run still needs a second review; the review that found these said so itself. |
+| P0-2 | 24-hour playback soak | `BLOCKED_EXTERNAL` | Needs P0-1 or a production deploy; neither available yet. |
+| P0-3 | Deploy transaction / boot guard on the device | `BLOCKED_EXTERNAL` | Committed (`516d0f7`, `2f5a030`, `b0f2574`, `1de1a2e`) and host-tested only; never installed. |
+| P0-4 | All 42 codecs must be installed | `DEVICE_VERIFIED (files)` / `BLOCKED (playback)` | `/opt/gabagool/codecs/` held **one** file, `mpa.codec`: every format but MP3 had no decoder, and no script copies codecs there. All 42 from the ARM build are now in place (old folder kept as `codecs.bak-one`); every codec loads under the player's own musl loader (`/data/local/br/lib/libc.so --list <codec>` => `libc.so => …`), and md5 of flac/aac/opus/vorbis/wav/alac/aiff/au match the host byte for byte. Playback of FLAC/Ogg/AAC/WAV is still **unverified**: the hosted host channel `/run/m6-lcd` does not exist under Android (`/run` missing, no `mkfifo`), so no file can be selected without a screen, and `volume: 0` in `.gabagoolos-m6/config.cfg` would mute it anyway. Needs one run with a screen. |
+| P0-5 | SCSC firmware panic reboots the device under adb | `BLOCKED_EXTERNAL` | Boot `ad295bf3` → `56ed1e9a` with `print_panic_code: SCSC_PANIC_ORIGIN_FW`, `mxman_start: fw_init() failed` (−11), and `init: Service 'slog_panic' … exited with status 255`; the trigger coincided with `dd` of `/dev/graphics/fb0` from the player's session. This is vendor Wi-Fi/BT firmware, not player code, and the device came back with a clean boot and the fail-closed autostart flag honoured. Do not read `fb0` while a test is running; use the player's own `shot` channel instead (Linux mode only). |
+| P0-6 | Display present fatal on a missing fence (`fence 0` is "no fence") | `DEVICE_VERIFIED` | Three M6 runs, three symptoms: `M6 display present: No such file or directory` (fence −1), `M6 WIN_CONFIG: Bad file descriptor` (frame 191), and `M6 retire unexpected fd=0 name=/dev/null` + `M6 display present: Resource busy` (frame 116). The last pins it: the config ioctl returns **0** to mean "no fence", 0 is a live fd in the player (inherited /dev/null), `>= 0` accepted it, `retire()` refused it as "not a sync_fence" and every following present returned EBUSY. `m6_display.c` now treats 0 and −1 alike, and a WIN_CONFIG failure returns 0 (not −1) because `lcd-m6.c` exits on any negative return — a dead panel must not end playback; the *open* failure still exits. Committed `043c229`. Device run with the fix: `M6_PRESENT frames=200`, **zero** `retire`/`WIN_CONFIG` lines, RSS 10 520 kB, VmHWM 11 168 kB, 4 threads, 17 fds, PCM playing, process alive 4+ min and still responsive to adb. Not proof of 24 h stability: the device rebooted ~4 min in from an unrelated SCSC (Wi-Fi/BT) firmware panic, observed after `dd` of `/dev/graphics/fb0`, which the crash also killed. |
+
+## P1 — correctness, memory safety, UI
+
+| ID | Task | Status | Evidence / next step |
+|----|------|--------|----------------------|
+| P1-1 | `read_vorbis_tags()`: a comment longer than the current Ogg page must not abort the read | `HOST_VERIFIED` | Fixed in `9fb871a`. Defect: `len > file.packet_remaining` measured a comment against one page while `ogg_file_read()` continues across pages, so any multi-page comment (long TITLE, large `METADATA_BLOCK_PICTURE`) dropped the whole tag set. Proof: `run-vorbis-cross-page-test.sh` — real ffmpeg/libvorbis file, comment packet split over 4 pages; with the old guard the test fails at `read_vorbis_tags(...) > 0` (0 tags), with the fix it reads the 255-byte-capped title. Fixture generator has a byte-for-byte self-check. M6 build `757dc0c6…`. Device: `NOT_TESTED`. |
+| P1-2 | FLAC PICTURE tests must write the declared byte count and use real JPEG/PNG | `HOST_VERIFIED` | `327fa58`: `run-flac-picture-real-test.sh` asks ffmpeg for a real FLAC with an attached_pic (a 765-byte JPEG from a 300x300 frame), walks the metadata headers as `metadata.c` does, and passes the PICTURE block to the real `parse_flac_album_art()`. It asserts the declared image length equals the bytes actually present and that a JPEG SOI sits at the offset — the declaration-trusting bug class. Moving `picframe_pos` by -3 gives `declares 0 image bytes, 768 present`; correct code passes. The hand-built tests remain for the hostile-length cases the encoder will not produce. |
+| P1-3 | Base64 album-art offset for every decoded offset mod 3 | `NOT_A_DEFECT` | Supersedes the earlier `SOURCE_VERIFIED` claim, which was wrong. `vorbis.c` names a group boundary, and that is what the consumers need: `sloppy_art.c` decodes from 64 letters *before* `albumart.pos` and scans the output for the JPEG/PNG signature (`stb_ogg_picture()`), so a picture starting 1-2 bytes into a group is found anyway. Proven end to end in `run-vorbis-cross-page-test.sh`: the fixture's cover is trimmed to start 2 bytes into a group, and decoding from `albumart.pos` yields the JPEG signature at +0. `albumart.size` used to cover the tags after the picture — that part was real and is fixed in `244827f`. |
+| P1-4 | Ogg page framing for METADATA_BLOCK_PICTURE and long tags | `HOST_VERIFIED` | `7671fbd`: parsing is bounded by the real file size (segment-table skip, read skip, comment count, comment length); a 0x7fffffff length and a file truncated mid-packet both yield zero tags instead of reads past EOF. Device: `NOT_TESTED`. |
+| P1-5 | Ogg structural validation (version, serial, sequence, continuation) | `HOST_VERIFIED` (version only), rest `NOT_A_DEFECT` | `fc70010` adds the check that mattered: the structure version byte must be 0 (`run-ogg-version-test.sh`, RED on the old code). **Continuation-flag checking was attempted and is unreachable in this reader**, not merely unimplemented: `ogg_file_read()` reads a new page header only when `packet_remaining <= 0 && !packet_ended`, so while a packet runs across pages no header is read at all; and once a packet has ended the reader stops, so a following page's flag is never consulted. The proposed corruption model — page A ends mid-packet, page B claims continuation but starts fresh — cannot reach the flag. Serial/sequence checks stay out: they would reject concatenated streams, which are valid Ogg. |
+
+
+| P1-6 | `art_step()` wait loop (2 s cap on the UI loop when the cover thread is missing) | `NOT_A_DEFECT` | `make_album()` calls `stb_start()` itself and leaves `AJ_STB` before returning, so the loop's body never runs; with the thread present the call returns early. Left in place: removing it would change nothing observable, and it is the guard if `make_album()` ever becomes asynchronous. |
+| P1-7 | Vorbis album-art position rounded up to a base64 group | `NOT_A_DEFECT (for the shipped paths)` | `vorbis.c` stores `base64_encoded_size(pos+4)`, which can start 1-2 chars into a group and `base64_decode()` then loses the leading bytes — reproduced on the host (30 of 32 bytes). Both real consumers compensate: `sloppy_art.c` backs up `STB_OGG_BACK` bytes and finds the JPEG/PNG signature, and the stdlib path goes through `stb_b64_decode()`. Fixing `vorbis.c` would change a shared file for a case no shipped path observes. Revisit only with a device repro of a corrupted Ogg cover. |
+| P1-8 | Remaining blocking waits on the UI thread for cover art | `HOST_VERIFIED` | Done: `album_big_cover()` (`0ae241c`), the largest read in the program at 96 KB, now runs beside the loop. The "2 s wait" was never a UI wait — `sloppy.c:9825` is `sl_watchdog` sleeping deliberately in a pocket, and `sc_settle()`'s 3 s cap is the USB-eject path. **`mini_art_show()` checked and left as it is**: it reads the 58x58 thumbnail (6.7 KB) synchronously on track change, which is 13 ms even at a pessimistic 512 KB/s card read, and it depends on a synchronous yes/no to decide whether to delete the previous child — the async call cannot answer that. Not worth a redesign for 6.7 KB. |
+
+
+| P1-9 | Bound peak memory when decoding covers | `HOST_VERIFIED` (the bound) | The *overflow* claims did not hold: `stb_fit565()` multiplies after narrowing and `make_album()` casts to `size_t` first; callers reject `w*h > 4e6` before decoding. But the *bound* did not hold either, and that was the real defect — scaling by the short side left the long side free, so a 16666x240 cover asked for 7.6 MB to draw 240 px. `f7c3183` fits inside `fit x fit`: the same cover now requests 1440 bytes, and `run-art-alloc-test.sh` checks every size from 1x1 to 30000x30000 plus two extreme aspects stays within `fit*fit*2`, and that a refused `malloc` returns NULL with the caller's dimensions untouched. Still open: a cover is read whole up to `STB_FILE_MAX` (8 MiB) — capping that is a separate question. Device: `NOT_TESTED`. |
+| P1-10 | Art worker lifetime, join and cleanup | `HOST_VERIFIED` | Real and fixed (`e952138`): when a picture worker finished but nobody polled it, `sl_pic_start()` freed the pixels and reset the state without joining, so the thread's stack was never released. glibc reuses the `pthread_t`, so the thread count stays at 1 and 40 iterations show nothing — over 1500 the old code takes RSS from 2.7 MB to 21 MB. `run-pic-reuse-test.sh` drives the real start/poll pair; RED on the old code, flat now. Also removed the `abandoned` field, which was never set. Still open: no cancel path at all — `sloppy_files.inc` refuses a second start with `SL_PIC_BUSY` rather than cancelling the first, so leaving the screen mid-decode means waiting it out (bounded by the 12 Mpx / memory gate). |
+
+| P1-11 | Shutdown/reboot handoff without a busy loop | `HOST_VERIFIED` | `system-fiio-m6.c` `_exit(80/81)` after `sync()`, with no loop on that path; the only spins are `system_exception_wait()` (after a crash, waiting for the power button) and `while (1)` after `system_reboot()`, both unreachable on a normal exit. `utils/m6-native/tests/test_shutdown.py` passes 12/12: 80/81 do not respawn, a smoke session refuses both, the power interlock is armed before the player starts, a failed unmount keeps the card and blocks respawn, a failed backend blocks respawn, and a power request arriving before or at the first-frame timeout is not lost. Device run still pending (it would confirm the supervisor actually powers the host off). |
+| P1-12 | `art_scaled_test.c` cannot run: no simulator build here | `BLOCKED_EXTERNAL` (local), first half solved | **Configure works**: `tools/configure --target=hibyr1 --type=s` succeeds once SDL2 headers are present, and they can be extracted without touching the immutable host — `dnf download SDL2-devel` (or `sdl2-compat-devel`), `rpm2cpio | cpio -idm` into `/tmp/sdlroot`, plus a three-line `sdl2-config` shim. No `rpm-ostree` layering, no reboot (recorded in `references/host-sim-build.md`). **The build does not**: the tree is missing generated lang files (`english.lng`, so `LANG_TOUCHSCREEN_CALIBRATE` etc. are undeclared), and `apps/sloppy/sloppy.c` includes `m6_display.h` unconditionally while the sim Makefile looks for it in the build directory. Three separate gaps in the sim path, none of them about art. Unblocks when a sim build exists at all. |
+
+## P2 — functionality, UX, documentation
+
+| ID | Task | Status | Evidence / next step |
+|----|------|--------|----------------------|
+| P2-1 | Functional matrix covering every screen/menu/setting | `IN_PROGRESS` | `FUNCTIONAL_MATRIX.md` is the base; most rows are `NOT_TESTED`. |
+| P2-2 | UI test harness (simulator + safe device mode) | `TODO` | Depends on P0-1. |
+| P2-3 | Docs: split HOST_VERIFIED / DEVICE_VERIFIED, drop "every commit needs a device run" | `HOST_VERIFIED` (docs) | `3d4c65d`: ROADMAP said VERIFIED covered "the physical unit or a specified host test" while FUNCTIONAL_MATRIX and KNOWN_ISSUES meant only the device — any reader comparing them would count host work as device evidence. ROADMAP and KNOWN_ISSUES now use the split terms; FUNCTIONAL_MATRIX keeps its words and gains a line stating VERIFIED == DEVICE_VERIFIED. The 235 NOT_TESTED rows are honest and left alone. |
+
+## P3 — optional
+
+| ID | Task | Status |
+|----|------|--------|
+| P3-1 | Compiler flags: LTO, dead-code elimination, NEON | `TODO` — only with measurements |
+| P3-2 | Scroll/frame pacing tuning | `TODO` — needs baseline numbers |
+| P3-3 | The three suites needing ffmpeg or a sanitizer runtime skip silently as passes | `HOST_VERIFIED` | `d0fcb3a`: they exit 77 and `tests/run-art-suites.sh` reports SKIP separately from ok, exiting 77 when anything skipped. Fifteen-a-minute check that a skipped suite is not counted as passing. |
+| P3-4 | `stb_start()` leaks its buffer when the bytes are not an image | `NOT_A_DEFECT` | Every `return` after the `malloc` at sloppy_art.c:242 has a `free` on the way out (lines 257, 266, 269, 280) — the `if (!ok)` at 268 catches both the stb rejection and the memory refusal. Checked by enumerating every exit of the function, not by reading one branch. The leak-shaped path looked real because `ok = ok && stbi_info...` reads as if only one outcome reaches the free below it. |
+
+## P0 - analog audio: compare the codec register file with stock Android
+
+Everything digital is proven (PCM running, codec unmuted, volume max, clocks
+right, jack detected) and the headphone output stays silent even with the
+cups against a microphone.  The remaining discriminating test is to boot the
+stock Android side, play the same tone, and dump the same ES9018 registers
+`00`-`15` plus the DAPM state; any register the vendor driver changes that we
+do not is the candidate.  Requires a mode switch and the unit in hand, so it
+is BLOCKED_EXTERNAL until then.  Do not repeat microphone sweeps; they cannot
+distinguish "no output" from "output too quiet for this microphone" any
+further than they already have.
+
+## P1 - upstream 1.5 groups that are ready without a TLS stack
+
+G1 harness, G4 metadata, G5 memory and G7 ratings/shuffle/A-B are the groups
+with no missing dependency.  G3 (HTTPS verification) waits for a TLS stack in
+the M6 buildroot.  G11 audio extras wait for the P0 above.  Start with G4's
+`lib/rbcodec` and `tagcache` hunks - smallest overlap, testable on the
+synthetic cards.

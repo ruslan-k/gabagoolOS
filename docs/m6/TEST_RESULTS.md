@@ -1,0 +1,1043 @@
+# M6 test results
+
+## 2026-12-07 — first device run of the candidate sandbox (`06b37a0`)
+
+`DEVICE_VERIFIED` for the sandbox; the verdict check is not working yet.
+
+Run: the candidate was a copy of the installed, trusted `rockbox.m6`, so the
+sandbox was under test and not the player.
+
+What the device proved:
+
+- the sandbox builds its private `/dev`, chroots and execs;
+- the player reached the panel: `M6_DISPLAY_READY 480x800 RGB565->RGBA ION=2`,
+  `M6_GABAGOOL_DECON_PRESENT_ACCEPTED 480x800`, `M6_PRESENT frames=100`;
+- audio opened: `M6 pcm: mmap ready rate=44100 period=4096`, `dma_start`,
+  `START queued=12288`, then `source ended`;
+- the library scan started: `tagcache: scanning '/Music'`;
+- the card was read-only from inside the chroot: a probe got `EROFS` writing to
+  `/data/mnt/sd_0`, while the same path statfs'd as `0x4d44` (vfat);
+- the installed player was untouched: sha256
+  `926a225d45b2dd12efc05d1b78eb241aed5e2ea8...` before and after;
+- clean exit: no `rockbox` process left, load 0.11, ADB responsive, lock not
+  held.
+
+Two defects only the device could show, both fixed at `06b37a0`:
+
+- `mount(ROOT,ROOT,MS_BIND)` without `MS_REC` shadows every submit, so the card
+  and the scratch vanished and the player refused to start. A host test could
+  not have caught this: it needs the mounts to exist.
+- the supplicant control directory was fatal when absent, and Android has no
+  `/run`, so no hosted session could start at all.
+
+First verdict that matched reality, after one more fix (`fa9150a`):
+
+```
+exit=137 deadline=1 display_ready=1 frames=100 verdict=CANDIDATE_PASS
+sha 926a225d45b2dd12efc05d1b78eb241aed5e2ea8...
+```
+
+Earlier records said `display_ready=0 frames=0`, and the log scan was not to
+blame. The player never exits: it opened the PCM, drew and kept playing, so the
+alarm fired, and the old handler called `_exit(4)` from the signal without
+writing a record. The records that looked like failures were from earlier runs
+that died at the card check. The deadline is now an end condition - the handler
+records that it fired and kills the child - and a pass means the panel came up,
+a frame went out, and the session ended either by exit 0 or by our own deadline.
+A player that hangs before drawing still fails.
+
+### Synthetic card (`fa9150a` + this commit)
+
+`tests/make-synth-card.sh` builds a 32 MB vfat image with seven files of known
+frequency, duration and rate (mp3 440 Hz, flac 554, wav 659, aac 880, vorbis
+1046, opus 1318 at 48 kHz, alac 1760) and a `synth.tsv` of what each should be.
+`--card=DIR` binds it instead of the user's card, under the same vfat check and
+the same read-only remount, so a test session cannot even read their music.
+
+On the device: `mount -o loop,ro` needed `/dev/loop*`, which Magisk does not
+create (only `/dev/block/loop*`); symlinks into `/dev` (a tmpfs, so they vanish
+on reboot) were enough. The session then ran with
+`deadline=1 display_ready=1 frames=1300 verdict=CANDIDATE_PASS`, and the log
+shows `thread: codec created`, `pcm: dma_start`, `pcm: START queued=12288` and
+`pcm: source ended` - one track decoded and played to its end.
+
+
+### Per-format playback: not verifiable this way (`547c9de` + this)
+
+Seven single-format images exist and every session reaches the PCM. The next
+question was whether the file is really played, and the answer is no - not in
+this environment, and the earlier wording in this file ("played a source to its
+end") was wrong.
+
+`source ended` is not tied to the track at all. Files of 12, 16 and 20 seconds,
+and a 200 KB block of random bytes named `.mp3`, all report it at about 3.6 s
+(36, 36, 37, 49 tenths). The log shows why: `START queued=12288` is about 70 ms
+of 44.1 kHz stereo, the buffer drains and the source reports its end. The
+session drew frames and produced no audio stream.
+
+Sending `toggle` through the command file does start a second stream
+(`START queued` count goes to 2), but the second `source ended` then arrives at
+36.4 s for the 12 s file and 36.6 s for the 32 s one - again a constant, not the
+file's length. So neither the counters, the timing, nor the PCM rate separate
+one format from another: every run resamples to 44100 and the rate field says
+44100 for all of them.
+
+Status: `NOT_TESTED` for playback and decoding, and the reason is recorded here
+so the same three measurements are not repeated.
+
+Two more hypotheses, both tested and both wrong:
+
+- *The tagcache rebuild interrupts audio.* A second session reusing the first
+  one's scratch (`--keep`, database already built, `tagcache: scanning` count 0
+  against 2) still reports `source ended` at 3.6 s. Nothing to do with the scan.
+- *`shot` gives a screen to drive the UI by.* No `screenshot saved` line appears
+  at all, and no png lands in the scratch: the destination is the card, which
+  is read-only here.
+
+And the size tells the real story: `START queued` is 1024 bytes, about 6 ms of
+44.1 kHz stereo, not the 12288 seen earlier. The audio engine is not running -
+no track is decoded at all in this session - and `source ended` is simply the
+token buffer draining. Every `M6 pcm:` line proves the PCM path was opened, and
+nothing more.
+
+So playback, decoding, per-format verification, the soak and the UI harness are
+all behind one thing: the player will not start a stream without a real UI
+action, and the sandbox cannot observe the UI it would have to act on.
+
+One more probe, and it closes the line of enquiry rather than opening it. The
+player child during a session (`M6_SANDBOX_CHILD`; a cmdline match finds the
+launcher instead, which has the player path in its arguments):
+
+```
+t2-flac child=8199  maps=25 threads=4 VmRSS 10592 kB  codecs mapped: none
+t1-mp3  child=8255  maps=25 threads=4 VmRSS 10432 kB  codecs mapped: none
+```
+
+A UI-only session, identical for two different formats, with no codec in memory
+and no difference in RSS that a loaded codec would explain. (Weak on its own:
+Rockbox reads a codec into a buffer rather than mapping it, so absence from
+`maps` would not prove much - but nothing else grew either.)
+
+The one thing that would have named the format is now in the port: `abs_tick()`
+logs `track: <path>` on every change, from the UI thread, because
+`audio_current_track()` takes `id3_mutex` and calling it from the PCM path would
+invert the locks. Built into `m6-arm-active` (11,422,920 bytes, sha256
+`ea41e37fcf78f501…`). In a session it logs **nothing**, and that is the finding:
+`path` never leaves empty, so no track is ever loaded.
+
+Taps do not help either. Eight real touch events down the left column of the
+480x800 panel (y = 120..540, x = 240) through the same path a finger takes, and
+no track appeared. The session is a browser with no selection, and nothing in the
+command interface can make one.
+
+Stop-condition, recorded so it is not re-litigated: **the sandbox is a UI
+session.** Verifying playback, per-format decode, the soak and input latency
+there is not a matter of more probing - it needs the simulator's host decoders,
+or a tap-driven session that can see what it taps. Until one of those exists,
+those statuses are `NOT_TESTED` and no amount of additional device work will
+change that.
+ What the device does prove is
+the sandbox: panel, frames, codecs installed, card read-only, scratch-backed
+database, no residue.
+
+Also learned: `next` and `toggle` through the command file do work (the file is
+read and truncated), but against a stopped player they only move the selection,
+so driving a playthrough that way needs a state machine the player does not
+expose - and one file per card, which was the fallback, turned out not to prove
+playback either (see above).
+
+## 2026-12-07 — candidate launcher and soak monitor, after review (`c2e977d`)
+
+`HOST_VERIFIED`. No device run: the review that shaped this found P0 defects, so
+per its own conclusion nothing is launched on the M6 until a second review.
+
+Launcher (`utils/m6-hosted/m6_gaba_launch.c`), eight confirmed defects fixed:
+the lock was taken in the child and read in the parent, so it was never released
+and every record named the artifact `-`; the scratch was mounted over
+`/usr/data/tmp` while `HOME` is `/usr/data`, so settings, caches and the library
+database went to the user's directory; read-only depended on a flag; a bare
+mkdir could not tell a dead owner from a live one; `sha256_file()`'s result was
+ignored; exit 0 alone was a pass; and nothing stopped a candidate running beside
+the installed player.
+
+Second review round replaced the mkdir lock with `flock(2)` — the rename
+protocol could be stolen by two launchers that both read a stale owner — and
+closed a retained-log path, unanchored marker matching, a hash/exec gap, a
+silent record-write failure, and an env override that moved the lock aside.
+
+Soak monitor: the progress column held the sample counter. Progress now comes
+from the kernel's PCM `tstamp` and the player's `M6_PRESENT` frame count, the
+run is pinned to `boot_id` + `starttime` + `/proc/<pid>/exe`, only newly
+appended bytes are scanned for faults, and rotation truncates through the same
+inode so the writer's fd stays valid.
+
+Tests: `tests/run-all-host-tests.sh` runs six suites plus the unittest tree.
+`--lock-check` and `--verdict-check` drive the real `lock_take()` and
+`candidate_verdict()`; `tests/run-soak-monitor-test.sh` drives advancing,
+frozen, stale-XRUN, swapped-pid and no-PCM cases with a fake player.
+
+A second review returned **NO-GO** for the first device run. Rechecked each
+item; all but two held, and those were fixed at `746df32`:
+
+- **the persistent root was writable.** Dropping capabilities removes
+  `CAP_DAC_OVERRIDE`, but the player is still uid 0 and
+  `/data/local/br/opt/gabagool/rockbox.m6` is `-rwxr-xr-x root root` — writing
+  it is ordinary ownership, not a capability. Candidate mode now binds the root
+  onto itself and remounts it read-only; the scratch, card, `/sys` and `/proc`
+  are separate mounts.
+- **the verdict log was inside the sandbox.** It lived in the scratch, which is
+  chrooted to `/usr/data`, so the candidate could unlink it or replace it with
+  a symlink or a FIFO before the supervisor re-read the path: a false pass, a
+  follow out of the sandbox, or a supervisor blocked for ever. It now lives
+  beside the record under `/data`, unreachable after chroot.
+- nothing closed inherited descriptors before exec; no deadline (now
+  `--timeout`, default 120 s, `SIGALRM` kills the child and exits 4);
+  `--keep` accepted a symlink as the scratch; `sha256_file()` ignored
+  `ferror()`.
+
+Left open, with reasons:
+
+- a hash taken before and after cannot see an artifact swapped and restored in
+  between.
+- a player that lied on stderr would pass. Only a screenshot can settle that,
+  which is what the device run is for.
+
+## 2026-12-07 — the device is measurable again (`76ac9ac`)
+
+`DEVICE_VERIFIED` for device state; the lock itself is `HOST_VERIFIED` plus
+checked live on the device.
+
+| | before | after |
+|---|---|---|
+| load average (1 min) | 278 | 0.63 |
+| procs_running | 39 | 2 |
+| threads | 1246 | 184 |
+| watchdog copies | 437 | 1 (PID 1178) |
+
+The respawner was PID 2126, the `service.d` loop running since boot — not the
+file. Renaming the file left it alive and respawning. Killing 2126 and its 332
+children cleared the device in about three minutes without a reboot.
+
+The repo now holds the watchdog itself with a lock taken before the poll loop.
+On the device: holder PID 1178 owns the lock, a second copy exits 0 without
+reaching the loop. `tests/run-adb-watchdog-lock-test.sh` drives the real file —
+live holder refused, dead holder taken over — 8 checks.
+
+`adb_watchdog.sh` is restored in `/data/adb/service.d/`; `init.svc.adbd` running
+and 5555 listening, so ADB over network survives a reboot.
+
+## 2026-12-07 — one runner, and skip is not a pass (`d0fcb3a`)
+
+`HOST_VERIFIED`, Linux host.
+
+`tests/run-art-suites.sh` runs all fourteen art/Ogg/FLAC/launcher/gate suites
+and keeps three outcomes apart. Before this, the three suites that need ffmpeg
+or the sanitizer runtime exited 0 when they skipped, so a host without ffmpeg
+reported a clean pass for work that had not run. They exit 77 now; the runner
+counts SKIP separately and exits 77 itself if anything was skipped.
+
+Current host: 14 passed, 0 failed, 0 skipped.
+
+## 2026-12-07 — stb_image on damaged headers (`d93b898`)
+
+`HOST_VERIFIED`, Linux host, needs ffmpeg.
+
+`sloppy_art.c` probes with `stbi_info_from_memory()` before allocating at three
+sites (258, 294, 363). `run-stb-corrupt-test.sh` feeds it every truncation
+length of a real JPEG and PNG plus all eight single-bit flips in each of the
+first 64 bytes: 1774 probes under ASan and UBSan, no report.
+
+Finding: twelve damaged JPEG headers report an absurd width — 524468x120 from
+381 bytes. The `w*h <= 4000000` guard in `sloppy_art.c` rejects them, so no
+allocation follows. `need_kb` is computed before the guard, so I checked the
+arithmetic: the worst 16-bit case, 65535x65535, is 37 MB, inside int32.
+
+Not covered: the guard itself is asserted by inspection here, not by running
+`sloppy_art.c` (needs LVGL), and PNG truncation reached the parser but produced
+no header stb accepted.
+
+## 2026-12-07 — real FLAC with a real JPEG (`327fa58`)
+
+`HOST_VERIFIED`, Linux host, needs ffmpeg.
+
+`run-flac-picture-real-test.sh` generates a FLAC, attaches a 765-byte JPEG from
+a 300x300 frame via ffmpeg's `attached_pic`, walks the metadata block headers
+the way `metadata.c` does, and hands the PICTURE block to the real
+`parse_flac_album_art()`.
+
+Checks: the block is accepted, the type is JPEG, the declared image length
+equals the bytes present after the start offset, and `FF D8` sits at that
+offset.
+
+RED: `*picframe_pos = pos - 3` -> `FAIL: block declares 0 image bytes, 768
+present`. GREEN: `ok: 765 image bytes at 42, JPEG SOI`.
+
+## 2026-12-07 — late thumbnail dropped (`a1e422a`)
+
+`SOURCE_VERIFIED`; no test, no device run.
+
+The review's other open point: `sc_attach()` appends its image without checking
+what the box already holds, so a thumbnail finishing after the full-size picture
+painted over it. `sc_poll()` now drops a finished job whose box already has an
+image.
+
+The test for this would be `art_scaled_test.c` (both completion orders, sync
+fallback, failed decode, box deletion, slot exhaustion, under ASan and TSan,
+which the review asked for). It cannot run here: it needs
+`../build-support/compile-sloppy.log`, absent in this tree, and fails the same
+way on unmodified HEAD. Rebuilding that dependency is the next task on the art
+side.
+
+## 2026-12-07 — continuation-flag check abandoned, with the reason
+
+Attempted after review, then reverted; the tree is back at `f1ca2e8`.
+
+The proposed check ("a page may only claim to continue an open packet") cannot
+fire in this reader:
+
+- `ogg_file_read()` reads a page header only inside
+  `if (packet_remaining <= 0) { if (packet_ended) break; ... }`.
+- While a packet spans pages, `packet_remaining > 0`, so no header is read and
+  no flag can be inspected.
+- Once a packet has ended, the reader breaks out, so the next page's flag is
+  never reached either.
+
+The fixture itself built and behaved (page A: flags 0x02, last lace 255; page B:
+flags 0x01), but both the honest and the lying file produced the same 568 bytes,
+because the second page is not read on that path at all.
+
+Three attempts were spent here before the reason was found by reading the call
+sequence rather than by trying more variants. Recorded so it is not retried.
+
+## 2026-12-07 — Ogg page version (`fc70010`)
+
+`HOST_VERIFIED`, Linux host.
+
+`run-ogg-version-test.sh` builds two 63-byte pages that differ in one byte (the
+structure version, offset 4) and drives the real `file_read_page_header()`:
+
+- version 0 -> accepted
+- version 1 -> refused
+
+RED on the old code: both were accepted. GREEN now.
+
+All other Ogg tests still pass: `run-vorbis-cross-page-test.sh`,
+`run-ogg-picture-consumer-test.sh`, `run-base64-test.sh`,
+`run-flac-picture-test.sh`.
+
+M6 build: `rockbox.m6` `88aa0c49950b276f…`.
+
+## 2026-12-07 — ASan/UBSan on the FLAC picture parser (`ac2f0b5`)
+
+`HOST_VERIFIED`, Linux host.
+
+`run-art-asan-test.sh` compiles `flac_picture_test.c` with
+`-fsanitize=address,undefined` plus `san_link_dir()` (the runtime lives in
+`/tmp/asanlib` because this host's `/usr` is read-only) and runs it with
+`detect_leaks=1`.
+
+Result: clean, no report. The test makes nine `parse_flac_album_art()` calls on
+real fixtures, so it is not a green run over an empty case.
+
+Attempted first and abandoned: wrapping the existing runner scripts with
+`CC="gcc -fsanitize=..." LDFLAGS=...`. They build their own command lines and
+never read `LDFLAGS`, so the link failed and the run proved nothing.
+
+Not done: the same pass on the Ogg/Vorbis path, and on `sloppy_art.c`'s own
+worker code (it needs LVGL stubs).
+
+## 2026-12-07 — attach ordering (`23a0215`)
+
+`SOURCE_VERIFIED`; no device run (M6 at load 212, P0-0).
+
+Review of `0ae241c` found two faults, both confirmed by reading the code:
+
+- `sl_art_apply_scaled_async()` returns "queued", but `album_big_cover()`
+  deleted the note under the box immediately. A job that then failed left the
+  box blank.
+- a slow job let `album_big_poll()` draw the full-size picture without removing
+  the thumbnail, so the two stacked.
+
+Fixed where the picture lands: `sc_poll()` clears non-image children at attach,
+and `album_big_poll()` deletes the thumbnail it replaces. `sc_poll()` is shared,
+so every async caller gets the same guarantee.
+
+Not covered: no test exercises the attach ordering — `art_scaled_test.c` would
+be the place, and it cannot run here (needs `../build-support/compile-sloppy.log`).
+That is the open gap for this change.
+
+## 2026-12-07 — big cover off the UI thread (`0ae241c`)
+
+`SOURCE_VERIFIED` on the device path, `HOST_VERIFIED` for the pieces that can
+run here. No device measurement: the M6 is at load 238 (P0-0).
+
+- `album_big_cover()` now calls `sl_art_apply_scaled_async()`. That function was
+  already in use by the live tiles and tested by `art_scaled_test.c`; it falls
+  back to `sl_art_apply_scaled()` when all slots are busy, so the old behaviour
+  is the fallback.
+- Host timing of the scale alone (`scale565`, 240->480 box filter): 1.72 ms.
+  The card read of 96 KB is the larger cost and is what moved off the thread.
+- `run-art-scaled-test.sh` cannot run here: it wants
+  `../build-support/compile-sloppy.log`, which this tree does not have. It fails
+  the same way on unmodified HEAD, so it is an infrastructure gap, not a
+  regression.
+
+M6 build: `rockbox.m6` `d8ba47ef1a0ec0d0…`.
+
+## 2026-12-07 — picture worker reuse (`e952138`)
+
+`HOST_VERIFIED`, Linux host (glibc), no device run.
+
+`run-pic-reuse-test.sh` extracts the real `sl_pic_start()`/`sl_pic_poll()` from
+`sloppy_art.c` and drives the "worker finished, never polled" path.
+
+- Old code, 1500 unpolled starts: RSS 2732 -> 21164 kB, `Threads` stays 1.
+- Fixed code, same run: RSS 2668 -> 2668 kB.
+- The `Threads` count does not move either way: glibc reuses the slot, so the
+  leak is invisible to a thread count and needs the RSS check. 40 iterations
+  also showed nothing — the loop has to be long.
+- Also verified: a 2x2 PNG (CRCs checked) decodes through the honest
+  start/poll path, 3 times, returning 1 each time.
+
+M6 build: `rockbox.m6` `ade72e73c5e5529f…`.
+
+## 2026-12-07 — cover sizing (`f7c3183`)
+
+`HOST_VERIFIED`, Linux host, no device run.
+
+- `run-art-alloc-test.sh` takes `stb_fit565()` out of `sloppy_art.c` and drives
+  it directly. Requests: 1x1 -> 2 B, 240x240 -> 115200 B, 4000x3000 -> 86400 B,
+  30000x30000 -> 115200 B, 16666x240 -> 1440 B, 240x16666 -> 1440 B,
+  4000x1 -> 480 B. All within `fit*fit*2`. A refused allocation returns NULL
+  with the caller's `out_w`/`out_h` untouched. A 10x6 image is not upscaled.
+- The 16666x240 case is the defect: before the fix it requested 7.6 MB, since
+  only the short side was capped.
+- M6 build: `rockbox.m6` `879ecd649d56d2f8…`. One pre-existing `stb_image.h`
+  `-Wunused-function` warning, unrelated to this change.
+
+## 2026-12-07 — host checkpoint at `4f8ae1b`
+
+All green, Linux host, gcc/shell only, no device run:
+
+- `utils/m6-native/tests` — 75 tests OK.
+- `apps/sloppy/tests`: base64, flac-picture, flac-meta, vorbis-cross-page,
+  library, ogg-picture-consumer — all pass.
+- `tests/run-adb-watchdog-guard-test.sh` — the keep-alive guard counts 0/1/32
+  watchdogs correctly by cmdline, ignores its own line, and a `ps` line naming
+  only `/system/bin/sh` does not match (the trap that hid the leak).
+- `tests/run-m6-gate-test.sh` — nine branches: admits a clean device; refuses
+  changed boot_id, autostart not disabled, PCM busy, load 250, load 8.99,
+  broken ps, unreadable fds, player already running.
+
+M6 build unchanged since `708cd4a1…` (`vorbis.c` untouched by today's later work).
+
+## 2026-12-07 — device unusable, so no device measurements
+
+`BLOCKED_EXTERNAL`. The M6 is on ADB (`init.svc.bootanim=stopped`, boot_id
+`c74cdeeb-…`, unchanged all session) but not usable for testing:
+
+- load average 210-248, `/proc/stat` ~100 % system time with idle flat;
+- 415 orphaned `/system/bin/sh` processes from a self-matching keep-alive guard
+  (see BLOCKED_TASKS P0-0);
+- `/proc` walks and `su`-forked commands take minutes; `m6-gaba-gate.sh` did not
+  finish in 180 s.
+
+No playback, UI, latency, memory or power numbers were taken on the device in
+this state, and none are reported. Host tests are unaffected.
+
+## 2026-12-07 — Ogg cover length and offset (`244827f`)
+
+`HOST_VERIFIED`, Linux host, gcc, no device run.
+
+- `apps/sloppy/tests/run-vorbis-cross-page-test.sh` — **passes**, with three RED
+  checks that each fail the test when the corresponding part of the old code is
+  put back:
+  - RED 1 `len > file.packet_remaining`: zero tags (the pre-`9fb871a` guard).
+  - RED 2 the page-local loop exit: `TITLE` read, `ARTIST` dropped.
+  - RED 3 no picture-size check: a block claiming 32 bytes it does not carry is
+    announced as a cover (`has_embedded_albumart == true`).
+- The green run reads a real encoder's stream whose comment packet is spread
+  over pages, with a real JPEG in a FLAC picture block. Cover announced at
+  `albumart.pos 239`, `size 740`; decoding from that offset yields the JPEG
+  signature (`ff d8 ff`) at +0. The fixture's cover is trimmed so its block
+  starts two bytes into a base64 group, which is the mid-group case that the
+  earlier `SOURCE_VERIFIED` P1-3 claim called a defect. It is not one for the
+  shipped consumer; the end-to-end check is what proved that.
+- A 48 KiB cover is announced (`albumart pos 279 size 64028`). An earlier
+  attempt at this fix refused it, which the independent review caught and a
+  direct run confirmed: the old code displayed it, the attempt did not. Not
+  shipped.
+- The same run with a file whose picture declares 32 bytes more than it has:
+  no cover (`art 0`).
+- `run-base64-test.sh`, `run-flac-picture-test.sh`, `run-flac-meta-test.sh`,
+  `run-library-tests.sh`, `run-art-retry-test.sh` — all pass after the change.
+- `run-ogg-picture-consumer-test.sh` — the consumer's own `stb_ogg_picture()`
+  and `stb_b64*()`, extracted from `sloppy_art.c` at run time, decode the
+  `(pos, size)` span for pictures starting at all three residues mod 3
+  (38/39/40 bytes into the block, via picture descriptions of 0/1/2).  Each
+  decodes to bytes identical to the JPEG on disk.
+- A missing fixture now fails the suite instead of silently skipping its case.
+- M6 target build (`fiiom6linux`, `m6-arm-active`): `rockbox.m6`
+  `708cd4a143533bdf…`, `CC lib/rbcodec/metadata/vorbis.c` with no warning. Not
+  installed on the device.
+
+**Independent review (chatgpt-use), four rounds.** Round 1 caught a P1 the
+first attempt introduced: refusing covers larger than `id3->path`, when
+`sloppy_art.c` reads the picture from the file by offset and every ordinary
+embedded cover would have been lost. Round 2 found the size had been re-quoted
+in base64 letters while `stb_start()` reads physical bytes; round 3 found the
+length still measured against the comment *including* the tag name, and that
+the residue fixtures never varied the residue. All corrected. Final verdict:
+approve for device testing, no P0/P1 left in the hunk. The reviewer did not
+execute the tests.
+
+Not covered: the device. `id3->path` is 1024 bytes on the M6 and 512 on the R1,
+so the same code has a tighter cover limit there; nothing was run on either.
+
+## 2026-12-06 current p28 readback and one-shot handoff (`d7ddd9d`)
+
+- `VERIFIED` Read-only dump of mmcblk0p28: 5,242,880 bytes, SHA-256 `9d99f92273bd02e5a09c1748398dbc05889469a02e71860daa3d9d9e0f63123a`. Parsed uImage/gzip/newc has selector `/init` (28,112 bytes, SHA-256 `69b1991e99f150f91f68f4e9396585b5083af2059cb71ccb72f32438dd267ce0`), byte-identical to `/m6-init-selector` in Android. No partition writes.
+- `VERIFIED` On disk: one-shot marker root:root 0644/17 bytes and ignored default marker root:root 0644/23 bytes. Source `m6-init-gabagool-default.c:123–135` requires 0600 at the second check. One-shot marker chmod 0600 and guard restore to saved 210 s script were read back before reboot. New Linux boot `6931fa88-6dd6-4a8e-b9f3-100bcb547fd0` accepted the flag and reached SSH via ADB forward; marker consumed, watchdog rebooted after ~180 s to Android boot `ad295bf3-116c-4b92-abed-8d6e41d63a60`, `sys.boot_completed=1`. Default marker remains 0644; one-shot flag absent after return.
+- `BLOCKED` Gate under Linux logged `held: no matching committed triple` to uptime 183 s. `/data/m6-deploy/prod` absent; no player launched, so neither the new first-frame marker nor playback was tested on this run. No fake terminal state was written.
+- `VERIFIED` Exact target BusyBox `grep -E '^[0-9a-f]{64}  rockbox.m6$'` matched a 64-digit probe (rc 0). This does **not** prove the gate's missing manifest or playback works.
+- `VERIFIED` Full host suite after the checkpoint: **74/74 pass** in 46.254 s (`python3 -m unittest discover -s utils/m6-native/tests -p 'test_*.py'`); `sh -n` for boot guard and `git diff --check` also pass. A prior invocation was interrupted by its 180 s command timeout and is not evidence of failure. The pre-existing dirty `apps/sloppy/sloppy.c` was left untouched.
+- `VERIFIED` (host sandbox, not physical device) chatgpt-use found that `supervise()` could accept an injected request in production despite CLI `accept` refusal. A sandbox test first failed with `DEPLOY_ACCEPTED`; after gating the watcher on `TOPMODE != prod`, the same test passed and the full suite passed **75/75** in 51.165 s; `sh -n` and `git diff --check` passed. Production deploy and player startup remain **BLOCKED**.
+- `VERIFIED` (host sandbox only) `BootGuardTest` showed an empty `/run/m6-boot-accepted` falsely retained the default marker before the guard fix; exact-value-only guard passed after the fix, including corrupt content and both legitimate marker locations. Full suite **76/76** in 49.001 s; `sh -n` and `git diff --check` pass. The guard is **not device-installed**; no on-device acceptance claim.
+- `VERIFIED` (host sandbox only) The guard now accepts only when the **current** `boot_id` matches `/.m6-gabagool-ready`, closing the stale-marker P1. New tests: current boot keeps default; old `/etc`+`/run` markers without a matching ready file and a previous-boot ready both disable it; empty/corrupt/missing ready disables it. Full suite **75/75** in 49.195 s; `sh -n`, `git diff --check` pass. Still **NOT_TESTED** on device; `rm`-failure handling unchanged.
+
+
+Historical entries below describe the state **at the time of that test**; their "currently installed" labels are not the live state. See [PROGRESS.md](PROGRESS.md) for current hashes and GO/NO-GO.
+
+## 2026-12-06 independent gate review and isolated M6 rerun (`0488295`)
+
+- `FAILED` preimage `2a0e930`: chatgpt-use `m6-brain-gate-review-2a0e930-20261206` identified false permanent hold on normal gate sleep, unsynchronized single-file supervisor restore, and loss of `/run` transaction state after reboot. The previously stated LKG auto-update after 60 s was not implemented.
+- `VERIFIED` candidate `0488295`: actual brain/gate scripts under an isolated test root passed 53/53 host tests (four new behavioral checks). Real `flock` contention for >10 gate retries, unfinished session for >10 retries, restoration to `RESTORED`, four genuine rapid supervisor/gate exits and a failed crash-budget write behaved as expected; no production triple files changed.
+- `VERIFIED` physical M6 `/run/m6-gate-drill` copy: after SHA-matched script staging, path rewrites were checked to stay inside the drill directory. BusyBox yielded `DRILL_BUSY_HELD`, then `DRILL_UNFINISHED_HELD`, then `DRILL_RELEASED_AND_STARTED` with zero recorded crashes. The first trial was invalid because the test's lock fd was inherited by the background gate; it was corrected with `9>&-` before the successful trial. Device boot ID unchanged; no production process or file was touched. `sh -n` and `git diff --check` passed.
+- `BLOCKED` production safety: installed `/etc` brain/gate hashes remain `ae8af513…`/`0f6a8f7f…` (not the fixed scripts); `/run/m6-session/prod` is tmpfs, and the deployer cannot take exclusive DEPLOY before requesting STOP while the gate owns shared DEPLOY. Neither production triple deployment nor reboot/poweroff is GO. Review of `0488295` is pending.
+
+## 2026-12-06 boot stub, gate and inittab installed (b0f33f1)
+
+- `VERIFIED` (device) topology corrected: the running handoff root is `/` on
+  `/dev/mmcblk0p43` (live `/etc/inittab` has 10 lines; `::respawn:/etc/m6-brain.sh`);
+  `/data/local/br` is a leftover bind of the blob strip and holds only an old
+  inittab copy. `/m6-cache/compasos/root` exists but is not the live root. The
+  earlier `df` data (290 MB root) that suggested near-full came from a different
+  view; `du -skx /` on the live root is ~126 MB.
+- `VERIFIED` (device) 1,298 stale `/.m6-gabagool-native-*.log` files from
+  Dec 5 removed (5 MB); the two newest kept.
+- `VERIFIED` (device) bootstrap installed atomically (stage → `sha256sum`
+  check → `mv`, 512 KB free-space probe passed): `/etc/m6-brain.sh`
+  `ae8af513…`, `/etc/m6-player-gate.sh` `0f6a8f7f…`, `/etc/inittab`
+  `6dceb90c…`, plus `/etc/m6-gabagool.sh.lkg` `06ed6338…`. Backup of the
+  previous supervisor and inittab in `/data/m6-bootstrap-backup-1796549538/`.
+- `NOT_TESTED` the new boot path in a real boot: it only takes effect on the
+  next boot, and a real power cycle is not yet authorised.
+- `FAILED` (superseded): early sandbox checks exercised an old brain that restored only the supervisor from `.lkg` and incorrectly held on normal gate respawns. The review of `2a0e930` found both behaviors unsafe; see the new candidate/drill section above.
+
+## 2026-12-06 deploy protocol v2 + space reclamation (7d3b8af)
+
+- `VERIFIED` (host) 49/49 `unittest discover` pass, two consecutive runs, after
+  the fail-closed protocol rewrite (global DEPLOY/EXEC locks, terminal states,
+  hold-preserving failures, single production session dir).
+- `VERIFIED` (device, temporary copy in `/run`) gate hold semantics: unfinished
+  `INSTALLING`/`ARMED` session → gate alive but EXEC released (so `recover` can
+  run); `RESTORED` → supervisor starts and a deployer cannot take DEPLOY or EXEC;
+  after the player exits both locks are free.
+- `VERIFIED` (device) shadow drill on the microSD still passes end to end
+  (`DEPLOY_INSTALLED → DEPLOY_TIMEOUT → DEPLOY_RESTORED`), production triple
+  unchanged (`cb0bb3c9…`, `e661581d…`, `06ed6338…`), player PID 15393.
+- `VERIFIED` (device) space reclamation moved 5 player backups (57 MB) and two
+  BT experiment dirs to `/run/m6-sd/m6-backups/2026-12-06/` with per-file digest
+  readback; `/data/local/br/opt/gabagool` dropped from 78 MB to 11 MB. The live
+  player digest was unchanged before and after. `df` is unusable for the root
+  filesystem here (`df /m6-cache` errors, `/` reports empty), so free space must
+  be judged by `du` and by real writes.
+- `BLOCKED` initial production triple deployment: the bootstrap gate is installed, but its old logic must be replaced, persistent session state and a safe stop-before-lock protocol must be verified before invoking production `deploy.sh`.
+
+## 2026-12-06 baseline (native prepared unit)
+
+- `VERIFIED` read-only identity: USB serial `0000048df47627d4`, kernel `3.18.14-user-g70eb6b8-dirty`, native Linux and BusyBox PID 1; ADB transport works but `/system/bin/sh` is denied; SSH through verified USB forward tcp:32222→tcp:2222 works. Boot ID `bd67f010-4a1d-4811-a45d-2e9340135a83`, uptime >35,858 s at collection. No raw partition writes.
+- `VERIFIED` installed player SHA-256 `cb0bb3c94d30909f83fa16fe89f19452382c8738c6b68915a9a5e96aa878e231`; root supervisor SHA-256 `06ed6338a2666d0be8eb815f4f664d710e467273ec4856b8a8d80e74ecbb1c1e`; launcher SHA-256 `e661581dd15cdae60ef015b47c32fb9f2fb4740ae5fbe5e60f7709719ee1af62`. These are device-installed preimages, not newly built candidates.
+- `FAILED` requested shutdown: `sloppy.log` last line `power: off, the card let go`; launcher last line `M6_DISPLAY_CLOSED frames=1394 retired=1394 failed=0`; PID 27823 remained running ~4 h afterward, panel dark (`bl_power=4`), PCM `SETUP`, CPU 99.8% of one core over 12.15s. See [performance](PERFORMANCE.md) and [known issues](KNOWN_ISSUES.md).
+- `VERIFIED` security boundary: PID 27823 UID 0, GID 1023, CapEff/CapBnd 0, PID namespace differs from global PID 1. The supervisor and launcher are root-owned; the SD is a vfat RW mount `/run/m6-sd` owned uid/gid 1023.
+- `NOT_TESTED` today: fresh physical playback, shutdown/reboot after patch, cold start, Wi-Fi, BT, UI p50/p95/p99, current draw, leak stress and 24-hour playback. Previous owner-confirmed headphone MP3 playback (2026-12-05) is historical evidence only; it does not certify all formats/routes.
+
+## 2026-12-06 P0 shutdown candidate (guarded hardware presentation; shutdown NOT_TESTED)
+
+- Minimal M6-only code: `system-fiio-m6.c` exits 80/81 instead of invoking BusyBox power applets in the capless namespace; existing launcher propagates the exit code; root `m6-gabagool.sh` records a latch, syncs, checks ordinary SD unmount, preserves same-boot ready markers for the boot guards, and asks the global init to shut down/reboot. On cleanup/backend error it sleeps instead of re-entering BusyBox `::respawn`. No change to launcher, p28, kernel, bootloader, or user data.
+- `VERIFIED` eight host tests of the **actual shell branch** using mocked `sync`, `umount`, `poweroff`, `reboot` and `sleep`: success 80/81, nonrequests 0/1/127/137/139/255, failed unmount and failed backend; latch blocks a simulated respawn; matching M6 `_exit` codes; exit 80/81 before or exactly at the first-frame timeout; and a real dummy child still alive at timeout is terminated/reaped before the supervisor can exit. Both timeout tests failed before their respective fixes and passed afterward. `sh -n` and `git diff --check` passed. Tests mock the privileged backend, not the device PMIC.
+- `VERIFIED` clean isolated ARM32 musl build from `port-active` in `m6-arm-active` (not the dirty `port-pinned` tree); ELF 32-bit ARM EABI5 PIE; candidate SHA-256 `4d190872cf6eae5976a9d559974b6d32c42fb6ae49f72b0c70ae2864d1ccaa1f`, 11,418,824 bytes. Full build log: host-local `~/.hermes/cache/scratch/m6-build-active.log`; 141 warnings across the whole existing tree; compare warnings before calling any of them newly introduced. Incremental rebuild after the shell-only timeout fix returned 0 with the same binary SHA.
+- Regression: M6 BT snapshot parser and generic BT/tick-stall tests passed in a pre-existing Ubuntu 22.04 container with working ASan/UBSan runtimes. Library test fails to compile (`strlcpy` undeclared in its fixture); tagcache USB fixture links with undefined `__threads` on this host; EQ test requires unavailable old revision `6e7387fb29`. These are test-harness limitations, not physical successes.
+
+## 2026-12-06 guarded M6 deployment and verified automatic restore
+
+- `VERIFIED` old player and supervisor had exact host-backed SHA-256 preimages. The one-use 120-second root watchdog was exercised in a host sandbox: it restored exact old player/supervisor from an unaccepted candidate and retained the candidate with the acceptance marker. On M6, an initial idle watchdog expired without modifying the old installation.
+- `VERIFIED` candidate pair was copied to same-filesystem temporary paths, hashed, atomically renamed into `/data/local/br/opt/gabagool/rockbox.m6` and `/etc/m6-gabagool.sh`, synced, and read back via a fresh pinned SSH connection. Old PID 27823 (the ~100%-core shutdown spinner) was stopped by exact PID/start time; BusyBox respawn launched the candidate as PID 14967 on the same boot ID. Its own log recorded `GABA_NATIVE_SANDBOX_OK`, `M6_PRESENT frames=1`, `GABA_NATIVE_FIRST_FRAME`, `M6_PRESENT frames=200`, PCM DMA start/stop, and a Wi-Fi scan; its panel backlight sysfs read `bl_power=0`, brightness 91. This proves a software first frame, **not** visually inspected screen content or audio quality.
+- `VERIFIED` the watchdog was deliberately **not accepted** without a trustworthy physical-screen check. At its deadline it logged `M6_AUTORESTORE` with the exact preimage hashes, stopped only the candidate, and BusyBox respawn launched the restored old player PID 15393 with its own first-frame log. Fresh SSH readback confirmed both original hashes and the unchanged boot ID. Deployment did not deliberately edit settings or music; the player did write its ordinary logs/cache. The USB camera frame was entirely black and cannot serve as visual evidence.
+- `NOT_TESTED` the exit-80/81 handoff, root power backend, SD unmount, reboot/cold start, screen visibility, audible playback, and stability beyond the brief guarded run. **The currently installed pair is the old preimage, not the candidate.**
+- `VERIFIED` read-only current boot: uptime >38,748 s (past both 180/210-second guards), both ready markers exist, host SD mountinfo reports `179:33` vfat on `/run/m6-sd`, and root `/run/m6-power-request` is absent. This does **not** establish safe early-boot failure handling or a post-poweroff recovery path.
+- `VERIFIED` review of `c68d906` found launcher `PR_SET_PDEATHSIG` cleared by `setgid(1023)` (documented Linux behavior); review of `4f57586` found a lost wakeup in the first TERM-grace implementation; review of `e1ebfa5` flagged a PID-reuse window between child reap and clearing `child_pid`, plus signals before handler installation. The M6-only launcher candidate blocks TERM/INT/HUP across fork until the parent installs its handler, rearms PDEATHSIG after credential changes, confirms it with `PR_GET_PDEATHSIG` in self-test, uses a pipe parent-liveness handshake, and kills its exact child on termination. `waitid(WEXITED|WNOWAIT)` leaves the exited child's PID reserved until `child_pid` is cleared, then `waitpid` reaps it. ARM32 static launcher compiled with `-Wall -Wextra -Werror`; candidate SHA-256 `8a97fcb3d6128e26c4d285449e308be84aa9e3c8f950514a09f80a643364a847` matched temporary `/run` staging, and the real M6 `--self-test` passed: `pid=1 ppid=0 caps=0 no_new_privs=1 sys=ro proc=ro raw_devices=absent backlight=fds pdeath=SIGKILL`. Host C regression passed 10 consecutive runs: normal child exit 80/81, TERM-ignoring child killed/reaped (`rc=137`), and TERM while the parent waited on the handshake pipe. Eight shell shutdown tests also pass. Temporary staging was removed and read back absent; old installed launcher/player/supervisor hashes and player PID 15393 remained unchanged. **Real long-lived namespace child termination and production triple deployment are NOT_TESTED.**
+- `VERIFIED` review of `ebd06f4` found two **conditional** P1 risks: inherited `SIGCHLD=SIG_IGN` could auto-reap and invalidate the reserved PID; an inherited blocked TERM would remain blocked when the parent restored its previous mask. The installed launcher showed `SigIgn=0x4` and `SigBlk=0` (so neither risk was observed in the current running process). The candidate now resets SIGCHLD to default before fork and explicitly unblocks TERM/INT/HUP in the parent; the child restores its original mask. A new host regression starts with SIGCHLD ignored and TERM blocked, exercises the production `prepare_signals`/`watch_child`/`wait_child`, and checks exit 80 plus the resulting mask. Ten host lifecycle runs and eight shell tests passed. New static ARM32 musl launcher SHA-256 `2651d55f0f1e636644f6969ffe91e867eaf647395e8fdb49b799890192075612` (`-Wall -Wextra -Werror`) matched after isolated `/run` staging on M6; real `--self-test` again confirmed PID 1, caps=0, `pdeath=SIGKILL`. Stage was removed and read back absent; installed old three-file hashes and player PID 15393 were unchanged. **Production deployment and long-lived namespace child cleanup are still NOT_TESTED.**
+- `VERIFIED` physical M6 **isolated test-only** lifecycle: an ARM32 musl probe built from production `prepare_signals`/`watch_child`/`wait_child` spawned a capability-dropped PID-namespace init with `getpid()==1`, `getppid()==0`, `pdeath=SIGKILL` and SIGTERM ignored. It accessed no player, PCM or framebuffer. Initial probe runs SHA `0c171adb...` (TERM) and `c419b6f...` (parent death) completed, but the independent review of `e75aee8` found a **P0 in that test harness**: delayed `kill(getppid(),SIGTERM)` could target PID 1 if its parent died first; the extra sender also held the READY pipe. That version must not be rerun. No evidence it hit this failure in the completed runs.
+- `VERIFIED` intermediate shell-driver rerun on M6 (probe SHA `376f68f8...`, no internal signal sender) gave TERM: parent=24599, child=24601, `rc=137`, child absent; SIGKILL: parent=24613, child=24616, shell `wait` 137, child absent. Review of `cd42d18` then found **P0 issues in the shell driver**: BusyBox may reap a background job early (PID reuse before `kill`), and its cleanup `kill` is TOCTOU against `/proc` start-time checks. **That shell driver must not be rerun**; it was removed from the repository.
+- `VERIFIED` earlier C driver revision on M6 (driver SHA `70cfc34...`, probe SHA `376f68f8...`): `--device` TERM-only to probe PID 25481 produced probe `M6_PROBE_PASS ... rc=137` (namespace child 25482); `--parent-kill` SIGKILL of probe PID with child 25500 removed namespace PID 1 in 62 ms.
+- `VERIFIED` final C driver + probe on physical M6 after review-driven hardening. Driver `--selfcheck` passes host and on device (resets inherited `SIGCHLD` ignore, rejects mismatched READY lines, exact `waitpid`). Device runs, driver SHA `4b1d016845ef8e66e5ec6e9004fb7a54372422065b0d613588a54768f50b86f0`, probe SHA `376f68f8...`: `--device` → `M6_DRIVER_PASS mode=--device parent=exit=0 child=26500`; `--parent-kill` → `M6_DRIVER_PASS mode=--parent-kill parent=SIGKILL child=26507`. The driver owns the probe as its unreaped child and signals only that PID, never a namespaced child; the probe keeps its own SIGALRM bounds. Staged binaries read back absent, both probe children gone from `/proc`, and installed launcher/supervisor/player hashes, boot ID and player PID 15393 unchanged. This supports the **lifecycle mechanism**, not production player shutdown, UI, audio or the power backend.
+
+## 2026-12-06 smoke-only power interlock
+
+- `VERIFIED` (host only) review of `3a93df4` flagged a **P0 for any guarded smoke deployment**: supervisor exit 80/81 armed the real SD `umount` + `/sbin/poweroff|reboot` pair, so a software smoke run could power the device off with no verified way to turn it back on. `utils/m6-native/m6-gabagool.sh` now honours `/run/m6-smoke-request`: a present latch at startup ends in `GABA_NATIVE_SMOKE_LATCHED` + hold (no mount, no player), and exit 80/81 with the latch logs `GABA_NATIVE_SMOKE_POWER_REFUSED` and holds **before** any `sync`, `umount` or power backend. `test_shutdown.py` grows to 10 tests, including a mutation test that deletes the runtime guard and asserts the run then reaches `umount` (proving the test can fail). `sh -n` and `git diff --check` pass. **Not deployed to M6; the installed old supervisor has none of this.**
+
+## 2026-12-06 deploy: shadow drill verified on the device
+
+- `VERIFIED` (device, boot id `bd67f010-4a1d-4811-a45d-2e9340135a83`) the
+  transaction engine ran on real M6 hardware and storage in shadow mode:
+  `M6_DEPLOY_SHADOW=/data/m6-deploy-shadow ... start 10 rollback-only` printed
+  `DEPLOY_INSTALLED -> DEPLOY_TIMEOUT -> DEPLOY_RESTORED`; all three shadow
+  targets returned to their original digests and `deploy-stop` was cleared.
+- `VERIFIED` (device) the three production files were untouched by the drill
+  and kept `cb0bb3c9…` (player), `e661581d…` (launcher), `06ed6338…`
+  (supervisor); boot id and uptime continuity show no reboot occurred.
+- `VERIFIED` (host) 38/38 `unittest discover` tests pass, three consecutive
+  runs, including shadow isolation, rollback-only refusal in production,
+  journaled swaps and `recover` after an interrupted install.
+- `NOT_TESTED` production install: still blocked pending the player gate
+  (quiescence) and `/data`-resident session (reboot recovery).
+
+## 2026-12-06 deploy transaction rewrite after review
+
+- `VERIFIED` (host sandbox) `utils/m6-native/deploy/deploy.sh` rewritten as a single-owner transaction: `ARMED -> ACTIVE -> RESTORING -> RESTORED`, `ACTIVE -> ACCEPTED`. Fixes the three P0s from the review of `3f4ae39`: the stop marker is now one constant read by both the supervisor (`/run/m6-deploy-stop`) and the deployer; `pidof` signalling is gone (launcher is matched by its own `/proc/*/cmdline`); the watchdog no longer triggers a rollback before staging, because `arm` runs while the originals are still in place and `ACTIVE` is only entered once the candidate digests appear.
+- `VERIFIED` (host sandbox) rollback stages a verified copy of all three files next to their targets, verifies every back-up hash first, swaps with `mv -f`, re-checks the original digests, then clears the stop marker and `/run/m6-power-request` together. `accept` requires `ACTIVE`, a commit id echoed into the accept flag, and a live digest match.
+- `VERIFIED` (host sandbox) `test_deploy.py` covers timeout restore, no-restore-while-armed, accept-keeps, accept twice, accept-before-active, tamper-while-ACTIVE, explicit restore, corrupt backup, duplicate manifest, and the supervisor sharing the stop marker — **25/25 tests pass** in `python3 -m unittest discover -s utils/m6-native/tests -p 'test_*.py'`.
+- `NOT_TESTED` on M6: the transaction has never run on the device and no candidate triple is installed. Installed files remain the originals (`cb0bb3c9...`, `e661581d...`, `06ed6338...`).
+
+
+- `VERIFIED` (host only) review of `58f542a` found a **P0 in the activation order**: setting the smoke flag after the first frame leaves a window where a player exit 80/81 reaches the real `umount`/power backend. The supervisor now arms `/run/m6-smoke-request` **before** launching the player (`GABA_NATIVE_SMOKE_ARMED`, abort on failure), and a separate persistent `/.m6-gabagool-smoke-hold` blocks respawn while the runtime flag only blocks power. Tests: 11 shutdown tests including a launch-order test and the runtime mutation test.
+- `VERIFIED` (host sandbox only) new `utils/m6-native/deploy/deploy.sh` implements the triple-file watchdog: it identifies files by SHA-256 (never by PID), and on mismatch, timeout or `restore` rewrites the original bytes and modes through same-directory temp files plus `rename(2)`, confirming the original hashes afterwards. `test_deploy.py` covers timeout restore, accept keeps candidates, tamper-triggered immediate restore, explicit restore, bad manifest refusal, and status reporting — 6 tests. Combined suite: **17/17 pass**. Player `4d190872...` rebuilt unchanged; launcher `2651d55f...`.
+- `VERIFIED` (device, read-only) busybox feature check before trusting the deploy script: `date +%s` works, `chown root:root` works as root, `/proc/<pid>/cmdline` is readable, `sha256sum`/`tr`/`grep` present, shell `read` splits fields. **`stat` is absent on M6**, so the restore path no longer calls `stat -c %a`: it copies bytes with `cat`, applies `${M6_DEPLOY_MODE-0755}`, restores timestamps with `touch -r`, and uses `mv -f`. Suite re-run after the change: 17/17.
+- `NOT_TESTED` on M6: the deploy script has never run on the device, and no candidate triple is installed. **Installed files remain the originals** (`cb0bb3c9...`, `e661581d...`, `06ed6338...`).
+
+
+- chatgpt-use reviewed remote commits `e4e41756`, `fd8c6c2`, `ec69f97`, `c68d906`, `4f57586`, `e1ebfa5`, `ebd06f4`, `1d1f136` (launcher source review PASS), `e75aee8`, `cd42d18`, `8f153b3`, `3a93df4` and `58f542a` (CHANGES_REQUIRED: smoke activation order). The activation order is fixed locally and a triple-file deploy watchdog now exists; both await independent review. Early-boot failure, visual screen verification and physical power recovery remain open. See [progress](PROGRESS.md).
+- `VERIFIED` (host only) Guard rework after review: acceptance comes only from `/.m6-gabagool-ready` naming the current `boot_id`; an unremovable default parks (selector parity) instead of rebooting. 3 guard tests + full suite **75/75** in 52.364 s. The first version of this change was broken (`&&` assignment, `/dev/console` redirect order) and was caught by the tests before commit; no device install, no on-device claim.
+- `VERIFIED` (compile + source check) `sloppy_art.c` now builds the off-UI thumb finder and card root on any non-simulator hosted target; before, the M6 compiled the stub and ran every thumb check on the UI thread. Guard checker: fails on old source (13 lines under the `HIBY_R1` guard), passes on the new one; `arm-buildroot-linux-musleabihf-gcc -c` with `-DAPPLICATION -DFIIO_M6_LINUX` OK; full `make` in `m6-arm-active` → `rockbox.m6` `7b1e7ca7…` (11,418,824 B, previous `fbc43810…`), no new warning from this file. Not on device. chatgpt-use review: PASS, with `CHANGES_REQUIRED` on the comment's overclaim (corrected) and a new P1 (transient failures cached as permanent `.miss`).
+- `VERIFIED` (host test + compile) Art miss policy: `apps/sloppy/tests/art_retry_test.c` fails on the previous "always cache the miss" policy (4 failures) and passes on the new one (out of memory, too big for RAM, unreadable source, thumbnails unwritable are all retried; a real "no art" is still cached). Full `make` with the M6 toolchain links `rockbox.m6` `c24ae7e5…` with no new warning from `sloppy_art.c`. Not on device; on-device behaviour is unproven.
+- `VERIFIED` (compile) Linked `rockbox.m6` `a30fd906…` with the find thread's attribute destroyed only at join time; no new warnings. Behaviour on device unproven.
+- `VERIFIED` (host test + compile) Bounded art wait: the no-thread path waits at most 40 x 50 ms and lets a stuck decode finish in a later collect. The earlier `art_wait_test.c` was retired because it re-implemented the state machine instead of exercising `art_collect()`; the 2 s cap is a source constant, not a device measurement.
+- `VERIFIED` (host test + compile) Tag-parser bounds: `flac_picture_test.c` (compiled against the real `parse_flac_album_art()` via the generated `flac_picture.inc`) — old parser: 4 failures (truncated block mis-parsed, unknown type not reset, absurd MIME length accepted, padding ignored); new parser: passes, plus the well-formed jpeg/png/gif cases. `base64_decode()` bounds check is no longer simulator-only. Full `make` → `rockbox.m6` `3e2abfde…`, no new warnings; 75/75 host tests. Not on device.
+- `VERIFIED` (host test) `base64_decode()`: "TWFu"→"Man", "TQ=="→"M", two groups back to back, bytes below '+' and above 'z' decoded as nothing (old code returned garbage/`FAIL` for both), garbage after valid data stops at the garbage. Old decoder: 2 failures, new: `ok`.
+- `VERIFIED` (host test + compile) FLAC block walk (`flac_meta_test.c`, real `get_flac_metadata()` from a generated fragment): broken PICTURE → track parses, no art; STREAMINFO of 10 bytes → `false`; valid cover larger than the read buffer → track parses, no art (documented limit, not a regression from the old code which would have stored an offset past the block). Old code crashed the host build on the first oversized-MIME case, so the test is known to discriminate. Full `make` → `rockbox.m6` `381b327b…`, no new warnings.
+
+## The seven formats, played in the simulator
+
+HOST_VERIFIED, not DEVICE_VERIFIED. The simulator (docs/m6/SIMULATOR.md) runs
+the production app, serves the production remote API on 127.0.0.1:4400, and
+plays a card of synthetic files. `tests/sim-playback-check.sh` plays each and
+watches the reported position:
+
+```
+wav 2740/3000  flac 2739/3000  mp3 2743/3030  aac 2739/3023
+ogg 2660/3000  opus 2993/3006  alac 2693/3000        all PLAYED
+```
+
+Each is a 3 s 440 Hz sine, so a decoder that produced noise or silence would
+still advance the position - this proves the decoder runs and the stream
+reaches the output, not that the samples are right. Comparing the samples is
+the next step and needs an output capture, not a position.
+
+The device is unchanged: the same files there still cannot be started from the
+sandbox, which never loads a track at all.
+
+## 15-minute monitored run in the simulator
+
+`tests/sim-soak.sh 15` - headless, detached player, the card queued, a sample
+every 5 s of position, length, RSS, threads and CPU:
+
+```
+verdict=PASS reason=OK elapsed=900s playing=750s rss_peak=26332kB
+181 samples; threads 5 throughout; no stall, no restart, no growth
+```
+
+HOST_VERIFIED. The 150 s that were not playing are the gaps between queue
+rounds, not dropouts: a sample taken just after a track ends sees
+`playing:false` before the next begins. What this does not prove is that the
+audio was continuous or correct - only that the player never stalled while it
+said it was playing, and that nothing grew.
+## Candidate artefact identity, checked on the device
+
+`/data/m6-candidate-session.log` after a session whose candidate was built from
+`97abfb2`:
+
+```
+c4978ff15360f25015163570c75fed9d1ff0d2d75e58daf6d6c7b24632823065 player=opt/gabagool/rockbox.m6.candidate ...
+```
+
+and `sha256sum` of that build on the host is
+`c4978ff15360f25015163570c75fed9d1ff0d2d75e58daf6d6c7b24632823065`. Same bytes,
+so the supervisor records the artefact it actually ran, not a neighbour.
+
+That matters because an earlier record carried `926a225d...` - the *production*
+player's hash - under the same `player=...candidate` name. That was not a
+launcher defect: the file at that path was then a copy of the production binary,
+because the pushes into the root-owned directory had not landed. The hash told
+the truth about the bytes even when the name did not.
+
+DEVICE_VERIFIED.
+## Transport controls, through the player's own remote (host)
+
+Driven over `/api/*` against the simulator, token in
+`<root>/.gabagoolos-m6/sloppy/remote-phones`:
+
+```
+play:   playing=true pos=2140
+pause:  playing=false, pos 2420 -> 2420 (frozen for 2 s)
+volume: 100 -> 99 -> 100   (c=down, c=up)
+next:   t-wav -> t-flac    (queue of all seven files)
+prev:   t-flac -> t-wav
+```
+
+HOST_VERIFIED for play, pause, volume down/up, next and prev.
+
+Two corrections that cost a round each and are worth writing down: the verbs are
+`up`/`down` for volume (`voldown` is the name in the port's cmd file, not in the
+API), and `next`/`prev` need a queue - `/api/play?t=N` builds a one-track list,
+so skipping past it leaves nothing playing and the title reads "Unknown song".
+
+NOT tested this way: seek, shuffle, repeat, gapless, resume. The synthetic files
+are three seconds long, which is shorter than a reliable measurement window.
+## Seek, on a thirty-second file
+
+The three-second synthetic files are shorter than any seek test needs, so two
+thirty-second files were generated with `ffmpeg` (`t-long-flac.flac`,
+`t-long-mp3.mp3`, 440 and 660 Hz). The tagcache did not see them until its
+database was removed and the player rescanned - "database: no changes" hides a
+new file, which is its own small trap.
+
+```
+play t=7 (t-long-flac):  pos=1393
+seek?ms=20000:           pos=21362
+seek?ms=2000:            pos=3366
+```
+
+HOST_VERIFIED for seek. The parameter is `ms` (`/api/seek?ms=`), not `p` - and
+`/api/vol?v=` for volume, though `c=up`/`c=down` work too.
+
+Note on the numbers: the position advances about 0.72 s per second of wall clock
+in this headless run, so it is not a realtime reference - a seek is proven by the
+jump, not by the rate.
+
+### Shuffle and repeat, same instrument
+
+```
+shuffle: false -> true -> false -> true     (c=shuffle, read from /api/now)
+repeat:  0 -> 1 -> 2 -> 0                   (c=repeat; 1 = all, 2 = one)
+```
+
+HOST_VERIFIED. `/api/now` reports both (`"shuffle":true,"repeat":2`), so the
+state is read back rather than assumed from the tap.
+
+Still NOT tested: gapless and resume. Gapless needs two files whose boundary is
+seamless and an audio capture to prove there is no gap - the player's own `pos`
+cannot show a 30 ms silence. Resume needs a real restart of the player, which in
+the simulator means a fresh process and the same card.
+## The transport checks have an instrument now
+
+`tests/api-transport-check.sh` starts a headless player of its own, drives the
+transport over `/api/*`, reads every result back from `/api/now`, and kills only
+the process it started. Thirteen checks: play, pause, resume, volume down/up,
+next, prev, shuffle both ways, repeat both ways, seek. Last run:
+
+```
+ok  play starts (true)              ok  volume down (100 -> 99)
+ok  pause freezes the position      ok  volume up returns (100)
+ok  pause reports stopped (false)   ok  next changes the track (t-flac -> t-mp3)
+ok  resume moves the position       ok  prev comes back (t-flac)
+ok  seek jumps (pos 21362)          ok  all transport checks pass
+```
+
+Two traps it now encodes, each of which cost a failed run first:
+
+- **The player must start from its build tree.** Codecs are opened as
+  `lib/rbcodec/codecs/<name>.codec`, relative to the working directory. Started
+  from anywhere else, FLAC dies with `os_lc_open(...) failed` and playback stops
+  after `Q_AUDIO_CODEC_COMPLETE: -1` - which reads like a decode bug and is a
+  missing path. The earlier "it plays fine" runs were done from `sim-build`.
+- **A cold start swallows the first play.** The script retries until
+  `playing:true` instead of trusting a fixed sleep.
+
+Raw measurements are kept beside it: `tests/data/soak-15min-20261207.csv` is the
+fifteen-minute soak, one sample every five seconds, 183 lines.
+## Three verdicts, and a session that cannot borrow another's frames
+
+Found while checking the launcher on the M6 itself, after the deadline change.
+
+**A missing artefact was silently succeeding.** `su -c "...; echo rc=$?"` expanded
+`$?` in the device shell before `su` ran, so the first measurement read 0 for a
+launcher that had actually refused. With the quoting fixed, a missing candidate is
+`expected Gabagool binary: No such file or directory`, rc=1, and **no record line
+at all** - which is right: nothing ran, so nothing is recorded.
+
+**But on the way there, a real defect showed.** When the child died before it
+created its session log, the supervisor scanned the previous session's log and
+credited 300 frames and a ready panel to a run that never happened. The log is now
+unlinked in the supervisor before the fork. Device evidence, both cases:
+
+```
+candidate absent:   rc=1, record lines: 0
+candidate present:  M6_CANDIDATE STARTUP exit=137 deadline=1 display_ready=1 frames=100
+                    rc=4
+                    record: <hash> player=...candidate exit=137 deadline=1
+                            display_ready=1 frames=100 verdict=CANDIDATE_STARTUP
+```
+
+The hash in the record is the deployed artifact's own, checked first by
+`deploy-candidate.sh` (`c4978ff1...`, DEVICE_VERIFIED).
+
+DEVICE_VERIFIED for: a deadline run is startup evidence (exit 4, `STARTUP`), a
+clean exit after drawing is `CANDIDATE_PASS` (exit 0), a missing artifact neither
+passes nor writes a verdict, and a new session cannot inherit frames.
+
+Not claimed: that a `STARTUP` session played anything. Frames are the panel, not
+the PCM. Playback proof needs the soak path, which reads audio progress.
+## Screenshots reach the scratch, and a tap moves the UI - on the device
+
+The player wrote screenshots to `<card>/Screenshots`, and a sandboxed session has
+the card read-only, so every shot died with `EROFS`. The card is now only the
+preferred place: `shot_real()` asks `access(card, W_OK)` once and falls back to
+`$HOME` when the card is not writable. Inside a candidate session `HOME` is the
+session scratch, so the same `/Screenshots` name lands where the test data lives.
+Production, where the card is writable, keeps writing to the card.
+
+On the M6, driven only through the command file and the player's own screenshot
+path (no framebuffer reads):
+
+```
+printf 'tap 123 261' > /data/m6-candidate-data/rb/sloppy/cmd
+printf 'shot'        > /data/m6-candidate-data/rb/sloppy/cmd
+```
+
+the player's log says
+
+```
+cmd: tap 123 261
+action 12 (pages 1)
+doing a page: Playlists
+screenshot saved: /Screenshots/gabagoolOS 2026-12-07 at 15.19.01.png
+```
+
+and the file is at `/data/m6-candidate-data/Screenshots/` (6 069 bytes), pulled
+and read: header "Playlists", back arrow, an honest empty state ("No saved
+playlists found. Rockbox playlists in the Playlists folder will appear here."),
+the "Spotify playlists" row, and the status bar at volume 66, 15:19, battery 100%.
+
+DEVICE_VERIFIED for: screenshot to scratch, command file acknowledgement (the
+file is emptied after the command runs), and a tap that navigates to a named page.
+
+Simulator unchanged: its card is writable, so the same build still writes to
+`simdisk/Screenshots` (new shot at 15:20:09).
+
+The command channel is still the plain file: one command per poll, no ids, no
+result code. It is test-only because the file lives in the session scratch, which
+only a candidate session mounts.
+## FLAC plays on the M6, through the port's own playback path
+
+The command file grew one verb, `play <index>`, which calls the same
+`play_list(&t,1,0,false)` the remote's `/api/play` uses. Not a tap on a list row:
+the real playback start.
+
+Session: candidate `00476c84...` (DEVICE_VERIFIED by `deploy-candidate.sh`), card
+the synthetic `t2-flac.img` mounted read-only, `--timeout=300`.
+
+```
+cmd: play 0
+play 1 tracks from 0: /Music/t2-flac.flac
+now playing open
+track: /Music/t2-flac.flac
+playing on the jack
+play: sound within 631 ms of a list started
+```
+
+ALSA, two reads four seconds apart:
+
+```
+state: RUNNING          state: RUNNING
+hw_ptr : 462848         hw_ptr : 643072   appl_ptr: 655360
+```
+
+180 224 frames in about four seconds - 44.1 kHz stereo, as the file says. The
+screenshot of the same moment reads "t2-flac", "Unknown Artist", `0:14 / 0:16`,
+"FLAC 16/44.1 kHz · 1/1", with the pause glyph up.
+
+End of the one-track list:
+
+```
+track: -
+doing back from Now Playing; stopped
+ALSA: state SETUP
+```
+
+DEVICE_PLAYBACK_VERIFIED for FLAC: codec named by the player, position advanced
+past 80%, PCM frames advanced at the file's rate, and the queue ended as it
+should with the page closing.
+
+Not covered by this run: the other six formats on the device, XRUN counting,
+damaged-file negative control, and whether a human hears the right thing
+(PHYSICAL_AUDIO_VERIFIED stays with the user).
+
+### 2026-12-07 — command channel still drives playback after the 128-byte buffer
+
+M6, candidate `d62e4b0b…`, card with an MP3 beside an Ogg:
+
+* `play 0` → `play 1 tracks from 0: /Music/t-mp3.mp3`;
+* `shot` → `Screenshots/gabagoolOS 2026-12-07 at 16.14.54.png`, 29219 bytes;
+* the picture shows Now Playing with **t-mp3**, `MP3 33 kbps · 1/1`, `0:01 / 0:03`
+  and the pause glyph (playing).
+
+DEVICE_VERIFIED for the command channel itself (`play`, `shot`); the Ogg beside
+the MP3 in the same folder is still absent from the library (see
+KNOWN_ISSUES).
+
+### 2026-12-07 — all seven formats: indexed and started on the M6
+
+Candidate `dfa290ef…` (Ogg tail fix), card `synth.img` with one file per format:
+
+* `library read finished: 7 songs, 1 albums` (was 5 before the fix);
+* `play 0…6` each produced `play 1 tracks from 0: <the expected file>` and a
+  matching `track:` line: `t1-mp3.mp3`, `t2-flac.flac`, `t3-wav.wav`,
+  `t4-aac.m4a`, `t5-vorbis.ogg`, `t6-opus.opus`, `t7-alac.m4a`;
+* PCM `RUNNING` with advancing `hw_ptr` was measured separately for FLAC
+  (`462848→643072`), Ogg (`155648`) and Opus.
+
+DEVICE_PLAYBACK_VERIFIED for track identity + start for all seven. Still open:
+per-track PCM/XRUN sweep and the physical (audible) confirmation, which needs
+the headphones plugged into the player (BLOCKED_EXTERNAL).
+
+### 2026-12-07 — per-track PCM sweep, all seven formats (candidate)
+
+Same card as the identity run, 2 s per track, `state` and `hw_ptr` read from
+`/proc/asound/card0/pcm0p/sub0/status` (data in
+`tests/data/pcm-sweep-20261207.csv`):
+
+| track | state | hw_ptr |
+|---|---|---|
+| MP3 | RUNNING→RUNNING | 12288→102400 |
+| FLAC | RUNNING→RUNNING | 151552→245760 |
+| WAV | RUNNING→RUNNING | 294912→389120 |
+| AAC | RUNNING→RUNNING | 438272→532480 |
+| Vorbis | RUNNING→RUNNING | 581632→671744 |
+| Opus | RUNNING→RUNNING | 12288→106496 |
+| ALAC | RUNNING→RUNNING | 16384→110592 |
+
+Every track advanced ~90 k frames in 2 s (~45 k/s at 44.1 kHz), state never
+left RUNNING, and the log had zero `xrun`/`underrun`/decoder-error lines.
+DEVICE_PLAYBACK_VERIFIED (frames + state + identity) for all seven; physical
+audibility still needs the jack plugged in.
+
+### 2026-12-07 — damaged-file negative control (candidate dfa290ef)
+
+Card with one good MP3 (5 s) and one truncated copy of it (2000 bytes, header
+intact, frames cut off):
+
+* the library indexes both (`2 songs`) — an MP3 with a valid first frame is a
+  track even when the body is missing, which is the honest outcome;
+* `play 0` → `/Music/good.mp3`, plays;
+* `play 1` → `/Music/bad.mp3` starts, then `track: -` 1.2 s later: the decoder
+  runs out of data and the player ends the track;
+* no crash, no hang, the session process exits on its own.
+
+### 2026-12-07 — Ogg tail page is validated, not assumed (candidate 0f8ab033)
+
+`get_ogg_metadata()` used to remember the newest `OggS` in the 64 kB tail and
+believe it. Audio payload and trailing tags can contain those bytes, so the
+offset is now validated: complete 27-byte header, `stream_structure_version 0`,
+a non-empty segment table that fits the read, and — first choice — a page that
+ends exactly at EOF. If nothing ends at EOF (trailing ID3v1-style tag), the
+newest structurally valid page is used instead. Reads retry on `EINTR`, offsets
+are `off_t`, and the window size comes from `sizeof(id3->path)`.
+
+Device, card with the same 5 s Vorbis twice — one copy with 128 trailing tag
+bytes, one with 128 junk bytes that start with `OggS`:
+
+* `library read finished: 2 songs` — both files indexed;
+* `play 0` -> `/Music/trailing.ogg`, `play 1` -> `/Music/junk.ogg`, PCM
+  `hw_ptr 241664` and rising.
+
+Host regression `tests/run-ogg-library-test.sh` now builds both fixtures and
+requires `usable=1 empty=0` plus both names in the metadata log (the flags alone
+do not count files). Simulator rebuilt with the new parser: ok. `run-all-host-tests.sh`: rc=0, no SKIP.
+
+### 2026-12-07 — Ogg page validation, round two (candidate b38a7bc5)
+
+Second review round found four real holes; the file now:
+
+* validates each `OggS` hit where it is found instead of keeping 64 offsets,
+  so a payload full of fake headers cannot evict the real page;
+* scans up to 1 MB of tail (was 64 kB) so a file followed by a tag block keeps
+  its last page inside the window;
+* allows nsegs=0? No: a zero-segment page is legal Ogg but carries no granule,
+  and accepting it let a tag block starting with `OggS` beat the real page;
+* reads exactly 27 bytes with a retry loop for short reads and `EINTR`;
+* rejects a granule that does not fit 32 bits or is the -1 marker, and refuses
+  a file whose sample rate is zero instead of dividing by it;
+* restores the file offset before each window read — the nested validation
+  seeks had silently displaced it, which made every Ogg fail.
+
+Device, `/data/local/tmp/tail` (5 s Vorbis + trailing tag; + 128 junk bytes
+starting with `OggS`): `library read finished: 2 songs`, both play, PCM
+`hw_ptr 241664`. Seven-track card: `7 songs`, `play 4` -> `t5-vorbis.ogg`.
+
+Host regression now builds four fixtures (long Ogg, trailing junk page,
+300 fake headers, zero sample rate) and requires all three good ones read with
+`usable=1 empty=0`; the zero-rate file must not crash the scan. Simulator
+rebuilt in the podman image; `run-all-host-tests.sh`: rc=0, no SKIP.
+
+Not done from the review (explicit, see the comment in ogg.c): the Ogg CRC is
+not verified — a false page would also have to end exactly at EOF — and the
+64-bit granule above 32 bits is refused rather than used.
+
+### 2026-12-07 — transport verbs on the test channel (candidate f37b004a)
+
+`m6_cmd_poll` grew `stop`, `pause`, `resume`, `seek <ms>` and `status`. The
+status line is written to the player log, so a test reads the decoder state
+instead of scraping pixels:
+
+    status: flags=3 track=/Music/t7-alac.m4a pos=1021 len=5000
+
+Measured on the M6, seven-track card:
+
+* `play 6`, then `pause` -> `flags=3` (PLAY|PAUSE), `pos=1021` frozen;
+* `resume` -> `flags=1`, position advanced to 1857 ms;
+* `seek 1000` on a live track -> `pos=1000`; `seek 999999` is clamped to
+  `length-250` instead of ending the track;
+* `stop` -> `flags=0`, no track;
+* `next`/`prev` keep their upstream behaviour: `play <index>` builds a
+  one-track queue, so a skip ends that queue rather than switching tracks.
+
+### 2026-12-07 — command file loses nothing; device transport regression
+
+`m6_cmd_poll` truncated the command file after every read, so a command the
+host wrote while the player was between `pread` and `ftruncate` was destroyed
+(observed as a status line that never appeared). It now reads through a
+persistent offset, executes one complete line per pass, and empties the file
+only after every byte was acted on.
+
+`tests/run-device-transport-test.sh` starts the candidate, waits out the
+library scan, then drives `play`, `pause`, `resume`, `seek 1000`, `stop` and a
+five-command burst, asserting the last status line after each step. A pipe
+inside `su -c` is eaten by the outer shell, so log parsing stays on the host.
+
+Passed on the M6 with a 60 s FLAC card: `burst: 4 -> 9, 5 sent`,
+`transport-test: ok`. Host suite and simulator rebuild: rc=0.
+
+### 2026-12-07 — R1 updater is absent from the M6 build
+
+`apps/SOURCES` already routes `FIIO_M6_LINUX && !SIMULATOR` to the
+`sloppy_ota_m6.c` stub (install false, upload 403, status NOKIE), while the
+simulator keeps the R1 updater.  Verified on the artifacts themselves:
+
+* `m6-arm-active/rockbox.m6`: 0 hits for `rockbox.r1`, `PLAN %s`,
+  `.rockbox/update/`;
+* `sim-build/rockboxui`: 1 / 1 / 16 hits, as expected for the R1 path.
+
+`tests/run-ota-guard-test.sh` now asserts both halves and is part of
+`run-all-host-tests.sh`; it fails if the M6 source routing ever picks the R1
+updater back up or if the ARM artifact grows any R1 OTA marker.
