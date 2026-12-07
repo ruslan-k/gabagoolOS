@@ -1565,7 +1565,14 @@ static void sc_poll(lv_timer_t *t)
         if (j->box)
         {
             lv_obj_remove_event_cb_with_user_data(j->box, sc_box_deleted, j);
-            if (st == SC_MADE) { sc_attach(j->box, j->dsc); j->dsc = NULL;
+            if (st == SC_MADE)
+            {
+                /* The box's note was left in place until a picture really
+                 * exists; clear it now that one does. */
+                for (uint32_t k = 0; k < lv_obj_get_child_count(j->box); k++)
+                    if (!lv_obj_check_type(lv_obj_get_child(j->box, k), &lv_image_class))
+                    { lv_obj_delete(lv_obj_get_child(j->box, k)); k--; }
+                sc_attach(j->box, j->dsc); j->dsc = NULL;
 #if defined(SIMULATOR) || defined(SLOPPY_NET_TEST)
                 sl_art_scaled_jobs_made++;
 #endif

@@ -4861,7 +4861,11 @@ static void album_big_poll(lv_timer_t *t)
     ab->dsc.header.stride = w * 2;
     ab->dsc.data = (const uint8_t *)px;
     ab->dsc.data_size = (uint32_t)w * h * 2;
-    /* in place of what was there, faded up over it */
+    /* in place of what was there: the thumbnail it replaces goes, so the two
+     * do not stack with the small one showing through */
+    for (uint32_t i = 0; i < lv_obj_get_child_count(ab->box); i++)
+        if (lv_obj_check_type(lv_obj_get_child(ab->box, i), &lv_image_class))
+        { lv_obj_delete(lv_obj_get_child(ab->box, i)); i--; }
     lv_obj_t *img = lv_image_create(ab->box);
     lv_image_set_src(img, &ab->dsc);
     lv_obj_center(img);
@@ -4909,6 +4913,9 @@ static void album_big_cover(lv_obj_t *box, int a)
      * and scales it up to the box width, which is the largest cover read in the
      * program.  The async form falls back to the synchronous one only when all
      * its slots are busy, so the worst case is what used to be the only case. */
+    /* The note under the box goes only once a picture is actually attached:
+     * the async call answers "queued", and a failed job would leave it blank.
+     * sc_poll() clears non-image children at attach time instead. */
     if (!sl_art_apply_scaled_async(box, a, lv_obj_get_style_width(box, 0)))
     {
         if (sl_art_no_cover(a) || sl_art_src(a, SL_ART_GRID)) return;   /* no cover: the placeholder, nothing to sharpen */
@@ -4919,8 +4926,6 @@ static void album_big_cover(lv_obj_t *box, int a)
         lv_obj_add_event_cb(box, album_big_wait_gone, LV_EVENT_DELETE, w);
         return;
     }
-    for (uint32_t i = 0; i < lv_obj_get_child_count(box); i++)            /* the note under it goes */
-        if (!lv_obj_check_type(lv_obj_get_child(box, i), &lv_image_class)) { lv_obj_delete(lv_obj_get_child(box, i)); i--; }
     struct album_big *ab = calloc(1, sizeof *ab);
     if (!ab) return;
     ab->box = box;
