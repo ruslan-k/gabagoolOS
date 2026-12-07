@@ -156,3 +156,22 @@ tried: splitting the path into dir + name, passing the whole path relative to
 command buffer stayed at 128 bytes because 24 silently truncated any argument
 longer than a verb. A track can still only be started through the database
 (`play <index>`), which stays the verified path (FLAC, 2026-12-07).
+
+### Ogg is dropped before the parser, not by it
+
+A synthetic image holding one Ogg Vorbis file and (added by hand) one MP3 was
+scanned on the M6. The library reported `1 songs` and `play 0` started
+`/Music/t-mp3.mp3`; the Ogg was never indexed, in the same directory, on the
+same card, in the same pass. Two temporary prints at the top of
+`get_ogg_format_and_move_to_comments()` (both `sl_log()` and `fprintf(stderr)`,
+confirmed present in the binary with `strings`) never fired, so the Ogg is
+dropped **before** the metadata reader runs — the parser is not the suspect.
+The scratch `database_*.tcd` files are still 36 bytes (header only) minutes
+into a session, so the count comes from the in-RAM scan and not from a
+committed database; judging the library by those files alone misleads.
+
+The simulator reads the same bytes (`Read metadata for /Music/t5-vorbis.ogg`).
+Next step, if this is picked up again: compare the compiled `audio_formats[]`
+table and `probe_file_format()` behaviour between the ARM and simulator
+objects (the extension list for `AFMT_OGG_VORBIS` is `"ogg\0oga\0"` and looks
+correct in the source), rather than instrumenting the parser again.
