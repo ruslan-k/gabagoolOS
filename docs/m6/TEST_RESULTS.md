@@ -1,5 +1,21 @@
 # M6 test results
 
+## 2026-12-07 — real FLAC with a real JPEG (`327fa58`)
+
+`HOST_VERIFIED`, Linux host, needs ffmpeg.
+
+`run-flac-picture-real-test.sh` generates a FLAC, attaches a 765-byte JPEG from
+a 300x300 frame via ffmpeg's `attached_pic`, walks the metadata block headers
+the way `metadata.c` does, and hands the PICTURE block to the real
+`parse_flac_album_art()`.
+
+Checks: the block is accepted, the type is JPEG, the declared image length
+equals the bytes present after the start offset, and `FF D8` sits at that
+offset.
+
+RED: `*picframe_pos = pos - 3` -> `FAIL: block declares 0 image bytes, 768
+present`. GREEN: `ok: 765 image bytes at 42, JPEG SOI`.
+
 ## 2026-12-07 — late thumbnail dropped (`a1e422a`)
 
 `SOURCE_VERIFIED`; no test, no device run.
