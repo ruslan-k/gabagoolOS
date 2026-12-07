@@ -103,6 +103,7 @@ transport tests that do not need a device.
   what is verified on the M6, and the questions that come up first
 - `CHANGELOG.md` - what changed in this fork
 - `docs/m6/INSTALL.md` - why there is no installer for a stock M6 yet
+- `docs/m6/FAQ.md` - short answers, including the audio question
 - `docs/m6/UPDATE.md` - updating the player and data compatibility
 - `docs/m6/RECOVERY.md` - getting back to Android, physical rollback
 - `docs/m6/SECURITY.md`, `docs/m6/CONTRIBUTING.md` - reporting and the rules
