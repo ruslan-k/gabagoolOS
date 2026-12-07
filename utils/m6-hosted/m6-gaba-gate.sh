@@ -27,11 +27,19 @@ case "$avail" in ''|*[!0-9]*) fail "data_df_unreadable";; esac
 # A load ceiling: on a healthy M6 this sits near zero.  Above it every timing
 # measurement is noise, so refuse rather than produce a number to distrust.
 load=$(cut -d' ' -f1 $P/loadavg)
-load_int=${load%%.*}
-case "$load_int" in ''|*[!0-9]*) fail "loadavg_unreadable";; esac
-[ "$load_int" -le "${M6_MAX_LOAD:-8}" ] || fail "loadavg_${load_int}_over_${M6_MAX_LOAD:-8}"
+MAXLOAD=${M6_MAX_LOAD:-8}
+case "$load" in ''|*[!0-9.]*) fail "loadavg_unreadable";; esac
+# Compare in hundredths: truncating to an integer lets 8.99 through as 8.
+whole=${load%%.*}
+frac=${load#"$whole"}; frac=${frac#.}
+frac=$(printf '%-2s' "$frac" | tr ' ' 0 | cut -c1-2)
+case "$whole$frac" in ''|*[!0-9]*) fail "loadavg_unreadable";; esac
+[ "$((10#$whole$frac))" -le "$((MAXLOAD * 100))" ] || fail "loadavg_${load}_over_${MAXLOAD}"
 
-n=$(ps | grep -c -E "m6-gaba-launch|/opt/gabagool/rockbox.m6")
+# ps itself failing must not be read as "nothing running": capture first.
+psout=$(ps 2>&1) || fail "ps_failed"
+case "$psout" in *"bad pid"*|"") fail "ps_unusable";; esac
+n=$(printf '%s\n' "$psout" | grep -c -E "m6-gaba-launch|/opt/gabagool/rockbox.m6")
 [ "$n" -eq 0 ] || fail "player_already_running_$n"
 
 # PCM must be closed and owned by nobody.
@@ -48,22 +56,31 @@ esac
 # the per-fd version spawned 10k+ processes and never finished; `ls` prints
 # every target in the directory in one go.
 hold=""
+unreadable=""
 for p in $P/[0-9]*; do
-    out=$(ls -l "$p/fd" 2>/dev/null) || continue
+    # A process whose fds we cannot read is not evidence of a free PCM: it
+    # could be holding it.  Only "the process is already gone" is a free pass.
+    if ! out=$(ls -l "$p/fd" 2>/dev/null); then
+        [ -d "$p" ] || continue                 # exited between glob and here
+        unreadable="$unreadable ${p#/proc/}"
+        continue
+    fi
     case "$out" in
         *pcmC0D0p*) hold="$hold ${p#/proc/}";;
     esac
 done
 if [ -n "$hold" ]; then
-    # surfaceflinger legitimately never holds PCM; anything else is stale.
-    stale=""
+    # Any holder is a refusal.  There used to be an exemption for
+    # surfaceflinger, on the argument that it "never holds PCM" -- that was an
+    # assumption, never measured.  If it turns out SF does open the device on a
+    # healthy device, this fails closed, which is the right direction for a
+    # gate: no run, not a run on a busier device.
+    names=""
     for pid in $hold; do
-        case "$(cat "$P/$pid/comm" 2>/dev/null)" in
-            surfaceflinger) ;;
-            *) stale="$stale $pid:$(cat "$P/$pid/comm" 2>/dev/null)";;
-        esac
+        names="$names $pid:$(cat "$P/$pid/comm" 2>/dev/null)"
     done
-    [ -z "$stale" ] || fail "pcm_holder_present$stale"
+    fail "pcm_holder_present$names"
 fi
+[ -z "$unreadable" ] || fail "fd_unreadable$unreadable"
 
 echo "GATE_OK sf=$EXPECT boot=$BOOT token=$TOKEN data_avail_kb=$avail load=$load pcm=closed"

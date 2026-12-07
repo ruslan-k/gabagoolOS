@@ -83,4 +83,21 @@ EOF
 chmod +x "$tmp/w/bin/ps"
 expect 1 player_already_running running "$(cat "$tmp/w/proc/sys/kernel/random/boot_id")" t
 
+# 8.99 must not truncate to 8 and pass
+make_world good; echo "8.99 8.00 7.00 1/100 1" > "$tmp/w/proc/loadavg"
+expect 1 loadavg_8.99_over_8 running "$(cat "$tmp/w/proc/sys/kernel/random/boot_id")" t
+
+# a broken ps is not "no player running"
+make_world good
+printf '#!/bin/sh\necho "bad pid abc" >&2\nexit 1\n' > "$tmp/w/bin/ps"
+chmod +x "$tmp/w/bin/ps"
+expect 1 ps_ running "$(cat "$tmp/w/proc/sys/kernel/random/boot_id")" t
+
+# a PID whose fds cannot be read blocks the gate rather than being skipped
+make_world good
+mkdir -p "$tmp/w/proc/4242/fd"; echo "someone" > "$tmp/w/proc/4242/comm"
+chmod 000 "$tmp/w/proc/4242/fd"
+expect 1 fd_unreadable running "$(cat "$tmp/w/proc/sys/kernel/random/boot_id")" t
+chmod 755 "$tmp/w/proc/4242/fd"
+
 exit $fail
