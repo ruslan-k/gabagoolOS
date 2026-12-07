@@ -104,3 +104,11 @@ database rebuilds itself once). `run-meta-origyear-test.sh` drives the real
   `/data/local/tmp/soak1h`, monitor with 120 x 30 s samples, CSV at
   `/data/local/tmp/soak1h/logs/soak.csv`. Watch RSS, threads, fds and CPU; the
   monitor aborts on battery <= 10 % or SoC >= 75 C by itself.
+
+## 2026-12-08 00:47 - a soak that can actually last
+
+The ten-minute poweroff that ended every idle run was not the player ignoring
+`idle poweroff: 0`: the launcher deletes the candidate scratch at start unless
+`--keep` is given, so the seeded `config.cfg` never reached the player. With
+`--keep` and the setting seeded, the session is past 600 s at 10124 kB RSS,
+4 threads, 15 fds, 11 % CPU, 25 C - flat. Monitor: 120 x 30 s.

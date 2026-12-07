@@ -1223,3 +1223,14 @@ a `config.cfg` placed there beforehand is deleted before the player ever reads
 it. `--keep` exists for exactly this. A soak that needs a setting seeds the
 scratch and passes `--keep`; the earlier "settings do not load" reading was
 wrong and is corrected here.
+
+## 2026-12-07 - the command file is a test channel, not an interface
+
+`m6_cmd_poll()` read `<data>/sloppy/cmd` in every build, production included.
+The verbs are harmless (`play`, `seek`, `tap`, `shot`, `meta`), but a file on
+a card the user can put in a card reader should not be able to drive the
+player at all - it is a test channel and the goal says so.
+
+Now the launcher sets `M6_CANDIDATE=1` for a candidate session, `M6_CMD=1`
+marks a debug run, and anything else ignores the file. Same artifact, one
+`getenv` at the top of the poll.
