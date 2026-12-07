@@ -1548,3 +1548,26 @@ Separately, the kernel prints `samsung-i2s: Unable to configure i2s gpio as
 default` from our own thread at every playback start - the I2S pins failing to
 switch to the audio function. Worth following for the sound that stops after a
 few seconds.
+
+## 2026-12-08 - what the mixer says while the tone plays, and one open mismatch
+
+A full `tinymix` dump once a second for eight seconds of playback, and the
+clocks read at the same time:
+
+- `AudioMixer CH1 Mixer En` On, `AudioMixer Mixer En` On, `CH1 DOUT Select`
+  AIF4IN, `CH1 XFS` 64fs - all steady, nothing reverts. The earlier "Off >On"
+  was tinymix printing the option list with `>` on the current value.
+- `d1_dispaud_mi2s` 90 316 796 Hz, enabled, prepare 2/2, unchanged for 14 s;
+  `d1_dispaud_mixer` 22 579 199 Hz, enabled.
+- No `audio: N underruns` line in 100 s of playback, so the writer never
+  starves.
+
+One mismatch stands out: `hw_params` is 44 100 Hz S16, while
+`AudioMixer CH1 Master PCM Sample Rate` reads 8KHz and only offers 8, 16, 24 and
+32KHz (`tinymix` takes the index: `3` is 32KHz). Whether the music path goes
+through that mixer or around it via AIF4IN is not settled; setting it to 32KHz
+and replaying heard nothing, but that run's playback start is itself in doubt.
+
+Also worth recording: Android's own `tinyplay` on the same device, same file,
+produces the same result - toneless recording after the first second - so this
+is not a fault in our player's PCM code.
