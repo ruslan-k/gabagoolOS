@@ -8425,6 +8425,26 @@ static void m6_cmd_poll(void)
             audio_ff_rewind(ms);
         }
     }
+    else if (!strncmp(w, "meta ", 5))
+    {
+        /* Test-only: parse one file through the same reader the scan uses, so
+         * a metadata change can be checked on the device, not only on host. */
+        struct mp3entry id3;
+        memset(&id3, 0, sizeof id3);
+        int mfd = open(w + 5, O_RDONLY);
+        if (mfd < 0)
+            sl_log("meta: cannot open %s", w + 5);
+        else
+        {
+            if (get_metadata(&id3, mfd, w + 5))
+                sl_log("meta: title=%s year=%d origyear=%d artist=%s",
+                       id3.title ? id3.title : "-", id3.year, id3.original_year,
+                       id3.artist ? id3.artist : "-");
+            else
+                sl_log("meta: no metadata for %s", w + 5);
+            close(mfd);
+        }
+    }
     else if (!strcmp(w, "status"))
     {
         /* One line in the log instead of scraping the UI: the test needs the
