@@ -98,11 +98,14 @@ static int fd_check(const char *dir) {
     return fails?1:0;
     #undef FC
 }
-/* A hung candidate must not hold the session open for ever. */
+/* The deadline ends a candidate session, it does not condemn it: a player that
+ * is drawing frames when its window closes has done what a smoke test asks.
+ * A hung one never drew any, and the verdict below still fails it. */
+static volatile sig_atomic_t timed_out=0;
 static void on_alarm(int sig) {
     (void)sig;
+    timed_out=1;
     if(child_pid>0)kill(child_pid,SIGKILL);
-    _exit(4);
 }
 static void watch_child(pid_t p) {
     child_pid=p;
@@ -303,9 +306,10 @@ static void log_scan(const char *path,int *ready,int *frames) {
 }
 /* A pass needs the player's own word: the panel came up and frames went out.
  * Exit 0 alone only says it did not crash. */
-static int candidate_verdict(int rc,const char *logpath,int *up,int *frames) {
+static int candidate_verdict(int rc,int deadline,const char *logpath,int *up,int *frames) {
     log_scan(logpath,up,frames);
-    return rc==0 && *up && *frames>0;
+    if(!*up||!*frames)return 0;      /* no panel or no frame: nothing to pass */
+    return rc==0||deadline;          /* our own deadline is a normal end */
 }
 /* The verdict, the sha and the record, driven without a device. */
 static int verdict_check(const char *dir) {
@@ -318,23 +322,24 @@ static int verdict_check(const char *dir) {
     snprintf(log,sizeof log,"%s/a.log",dir);
     FILE *f=fopen(log,"w");
     if(f){fprintf(f,"M6_DISPLAY_READY 480x800\nM6_PRESENT frames=7\n");fclose(f);}
-    VC(candidate_verdict(0,log,&up,&frames)&&up==1&&frames==7,"ready + frames + exit 0 passes");
+    VC(candidate_verdict(0,0,log,&up,&frames)&&up==1&&frames==7,"ready + frames + exit 0 passes");
 
     f=fopen(log,"w");if(f){fprintf(f,"M6_DISPLAY_READY 480x800\n");fclose(f);}
-    VC(!candidate_verdict(0,log,&up,&frames)&&frames==0,"exit 0 with no frame is not a pass");
+    VC(!candidate_verdict(0,0,log,&up,&frames)&&frames==0,"exit 0 with no frame is not a pass");
 
     f=fopen(log,"w");if(f){fprintf(f,"M6_DISPLAY_READY\nM6_PRESENT frames=3\n");fclose(f);}
-    VC(!candidate_verdict(1,log,&up,&frames),"a frame and a crash is not a pass");
+    VC(!candidate_verdict(1,0,log,&up,&frames),"a frame and a crash is not a pass");
+    VC(candidate_verdict(137,1,log,&up,&frames)&&up==1,"a frame until the deadline passes");
 
     f=fopen(log,"w");if(f){fprintf(f,"M6_PRESENT frames=9\n");fclose(f);}
-    VC(!candidate_verdict(0,log,&up,&frames),"frames without the panel coming up is not a pass");
+    VC(!candidate_verdict(0,0,log,&up,&frames),"frames without the panel coming up is not a pass");
 
-    VC(!candidate_verdict(0,"/nonexistent/log",&up,&frames),"a missing log is not a pass");
+    VC(!candidate_verdict(0,0,"/nonexistent/log",&up,&frames),"a missing log is not a pass");
 
     /* A line that merely contains the phrase is not the player saying it. */
     f=fopen(log,"w");
     if(f){fprintf(f,"NOT_M6_DISPLAY_READY\nXM6_PRESENT frames=9\n");fclose(f);}
-    VC(!candidate_verdict(0,log,&up,&frames)&&up==0&&frames==0,"near-miss lines do not count");
+    VC(!candidate_verdict(0,0,log,&up,&frames)&&up==0&&frames==0,"near-miss lines do not count");
 
     /* The sha is the artifact's identity and a failure must not be silent. */
     char dig[65];
@@ -515,7 +520,7 @@ int main(int argc,char **argv) {
         alarm(0);
         if(candidate) {
             int up=0,frames=0;
-            int pass = candidate_verdict(rc,logpath,&up,&frames);
+            int pass = candidate_verdict(rc,timed_out,logpath,&up,&frames);
             /* The exec resolves the path again; if the file changed in
              * between, the record would name an artifact that never ran. */
             char after[65]="-";
@@ -525,22 +530,22 @@ int main(int argc,char **argv) {
                 pass=0;
             }
             FILE *rec=fopen(record,"a");
-            if(!rec||fprintf(rec,"%s player=%s exit=%d display_ready=%d frames=%d dir=%s verdict=%s\n",
-                        candidate_sha256,player,rc,up,frames,scratch,
+            if(!rec||fprintf(rec,"%s player=%s exit=%d deadline=%d display_ready=%d frames=%d dir=%s verdict=%s\n",
+                        candidate_sha256,player,rc,timed_out?1:0,up,frames,scratch,
                         pass?"CANDIDATE_PASS":"CANDIDATE_FAIL")<0||fclose(rec)!=0) {
                 /* A pass that cannot be recorded is not a pass. */
                 fprintf(stderr,"M6_CANDIDATE cannot write %s\n",record);
                 pass=0;
             }
-            fprintf(stderr,"M6_CANDIDATE %s exit=%d display_ready=%d frames=%d\n",
-                    pass?"PASS":"FAIL",rc,up,frames);
+            fprintf(stderr,"M6_CANDIDATE %s exit=%d deadline=%d display_ready=%d frames=%d\n",
+                    pass?"PASS":"FAIL",rc,timed_out?1:0,up,frames);
             if(held)lock_release();
             if(pass)return 0;
             /* 3 is "started but drew nothing": distinct from a crash. */
             return rc?rc:3;
         }
         if(held)lock_release();
-        return rc;
+        return timed_out&&!rc?124:rc;
     }
     close(ready[0]);
     if(sigprocmask(SIG_SETMASK,&previous,NULL)<0)fail("child signals");
