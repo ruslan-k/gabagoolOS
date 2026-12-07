@@ -201,6 +201,10 @@ int main(int argc, char *argv[])
 int main(void) INIT_ATTR MAIN_NORETURN_ATTR;
 int main(void)
 {
+#if defined(FIIO_M6_LINUX) && !defined(SIMULATOR)
+    pthread_setname_np(pthread_self(), "m6ui");    /* attribution: /proc/<tid>/comm */
+#endif
+
 #endif
 #if defined(HIBY_R1) && !defined(SIMULATOR) && !defined(BOOTLOADER)
     /* before anything is opened: carry on from the R1's flash when this

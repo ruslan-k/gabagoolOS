@@ -317,6 +317,7 @@ static int m6_queued(const struct m6_sync_ptr *s, unsigned int *queued)
 
 static void *writer_thread(void *arg)
 {
+    pthread_setname_np(pthread_self(), "m6pcm");   /* /proc/<tid>/comm, for attribution */
     (void)arg;
     for (;;)
     {
