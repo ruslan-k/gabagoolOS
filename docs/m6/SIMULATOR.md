@@ -48,3 +48,44 @@ enough to prove it plays.
 
 On a display the window appears under the title from `UI_TITLE`, so
 `xdotool search --name FiiO` finds it.
+
+## Driving it: the phone remote
+
+The player serves its own remote API, and in a simulator it is just as available
+as on the device - which makes it the UI harness: no button map, no window
+focus, no synthetic input.
+
+It listens on `127.0.0.1:4400`. `/api/hello` answers without a token; everything
+else wants `Cookie: gbtok=<32 hex>`. Pairing normally shows a code on the panel,
+but the tokens live in a plain file the player reads once per process, so a test
+puts one there before starting:
+
+```sh
+printf '0123456789abcdef0123456789abcdef\n' > <root>/.rockbox/sloppy/remote-phones
+```
+
+Then `/api/search?q=<text>` lists songs with ids, `/api/play?t=<id>` plays one,
+`/api/now` reports `playing`, `pos`, `len` and the tags, `/api/cmd?c=` takes
+pause/next/prev, `/api/seek`, `/api/vol`, `/api/queue`.
+
+`tests/sim-playback-check.sh <id>...` plays each id and watches the position.
+
+## What that has proved
+
+Seven synthetic 3 s files (440 Hz, one each of WAV, FLAC, MP3, AAC/M4A, Ogg
+Vorbis, Opus, ALAC/M4A), played in turn:
+
+```
+id=0 wav    pos=2740ms len=3000ms PLAYED      id=4 ogg    pos=2660ms len=3000ms PLAYED
+id=1 flac   pos=2739ms len=3000ms PLAYED      id=5 opus   pos=2993ms len=3006ms PLAYED
+id=2 mp3    pos=2743ms len=3030ms PLAYED      id=6 alac   pos=2693ms len=3000ms PLAYED
+id=3 aac    pos=2739ms len=3023ms PLAYED
+```
+
+HOST_VERIFIED, in the simulator. Not the device: the same files on the M6 still
+have no way to start, because the sandbox never loads a track.
+
+The limit of the measurement: the player resets `pos` to 0 when a track ends and
+a 0.5 s poll cannot see the last sample, so the check asks for 80% of the length
+rather than the end. A codec that decoded two thirds of a file and then failed
+would pass it.

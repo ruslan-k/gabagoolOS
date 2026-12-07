@@ -626,3 +626,23 @@ Historical entries below describe the state **at the time of that test**; their 
 - `VERIFIED` (host test + compile) Tag-parser bounds: `flac_picture_test.c` (compiled against the real `parse_flac_album_art()` via the generated `flac_picture.inc`) — old parser: 4 failures (truncated block mis-parsed, unknown type not reset, absurd MIME length accepted, padding ignored); new parser: passes, plus the well-formed jpeg/png/gif cases. `base64_decode()` bounds check is no longer simulator-only. Full `make` → `rockbox.m6` `3e2abfde…`, no new warnings; 75/75 host tests. Not on device.
 - `VERIFIED` (host test) `base64_decode()`: "TWFu"→"Man", "TQ=="→"M", two groups back to back, bytes below '+' and above 'z' decoded as nothing (old code returned garbage/`FAIL` for both), garbage after valid data stops at the garbage. Old decoder: 2 failures, new: `ok`.
 - `VERIFIED` (host test + compile) FLAC block walk (`flac_meta_test.c`, real `get_flac_metadata()` from a generated fragment): broken PICTURE → track parses, no art; STREAMINFO of 10 bytes → `false`; valid cover larger than the read buffer → track parses, no art (documented limit, not a regression from the old code which would have stored an offset past the block). Old code crashed the host build on the first oversized-MIME case, so the test is known to discriminate. Full `make` → `rockbox.m6` `381b327b…`, no new warnings.
+
+## The seven formats, played in the simulator
+
+HOST_VERIFIED, not DEVICE_VERIFIED. The simulator (docs/m6/SIMULATOR.md) runs
+the production app, serves the production remote API on 127.0.0.1:4400, and
+plays a card of synthetic files. `tests/sim-playback-check.sh` plays each and
+watches the reported position:
+
+```
+wav 2740/3000  flac 2739/3000  mp3 2743/3030  aac 2739/3023
+ogg 2660/3000  opus 2993/3006  alac 2693/3000        all PLAYED
+```
+
+Each is a 3 s 440 Hz sine, so a decoder that produced noise or silence would
+still advance the position - this proves the decoder runs and the stream
+reaches the output, not that the samples are right. Comparing the samples is
+the next step and needs an output capture, not a position.
+
+The device is unchanged: the same files there still cannot be started from the
+sandbox, which never loads a track at all.
