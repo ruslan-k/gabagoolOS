@@ -149,3 +149,14 @@ with no missing dependency.  G3 (HTTPS verification) waits for a TLS stack in
 the M6 buildroot.  G11 audio extras wait for the P0 above.  Start with G4's
 `lib/rbcodec` and `tagcache` hunks - smallest overlap, testable on the
 synthetic cards.
+
+## P1 - art tests still need a saved compile line
+
+`run-art-scaled-test.sh` and `run-art-wall-test.sh` scrape their compile flags
+from `build-support/compile-sloppy.log`, which exists only on the machine that
+made it.  They now exit 77 with a reason instead of dying in the scraper, and
+`run-art-suites.sh` lists them as skipped (14 passed, 2 skipped, 0 failed).
+Real fix: ask the simulator build for its flags (make variable, not a log),
+then link the lvgl objects out of `sim-build/lib/lvgl`.  A first attempt at
+that compiled but failed to link (`sl_lv_assert` and lvgl objects), so it is
+parked rather than half-done.

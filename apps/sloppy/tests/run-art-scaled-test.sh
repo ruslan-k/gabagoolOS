@@ -9,6 +9,14 @@ support=${SLOPPY_SUPPORT:-$repo/../build-support}
 work=$(mktemp -d "${TMPDIR:-/tmp}/sloppy-scaled.XXXXXX")
 trap 'rm -rf "$work"' EXIT HUP INT TERM
 mkdir -p "$work/root/.rockbox"
+# The compile flags still come from a build-support/compile-sloppy.log made in
+# another checkout.  Without it the test cannot be built; say so as a skip
+# (77) instead of dying inside the flag scraper.  Removing that dependency is
+# on the backlog: it needs the simulator's flags from make, not a saved log.
+if [ ! -f "$support/compile-sloppy.log" ]; then
+    echo "art test: SKIP (no $support/compile-sloppy.log)"
+    exit 77
+fi
 flags=$(python3 - "$support" "$repo" <<'PY'
 import re, shlex, sys
 from pathlib import Path

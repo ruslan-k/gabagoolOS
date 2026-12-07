@@ -16,6 +16,8 @@ apps/sloppy/tests/run-flac-picture-real-test.sh
 apps/sloppy/tests/run-ogg-picture-consumer-test.sh
 apps/sloppy/tests/run-ogg-version-test.sh
 apps/sloppy/tests/run-art-alloc-test.sh
+apps/sloppy/tests/run-art-scaled-test.sh
+apps/sloppy/tests/run-art-wall-test.sh
 apps/sloppy/tests/run-art-asan-test.sh
 apps/sloppy/tests/run-pic-reuse-test.sh
 apps/sloppy/tests/run-stb-corrupt-test.sh
