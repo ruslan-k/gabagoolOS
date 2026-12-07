@@ -1,5 +1,41 @@
 # M6 test results
 
+## 2026-12-07 — first device run of the candidate sandbox (`06b37a0`)
+
+`DEVICE_VERIFIED` for the sandbox; the verdict check is not working yet.
+
+Run: the candidate was a copy of the installed, trusted `rockbox.m6`, so the
+sandbox was under test and not the player.
+
+What the device proved:
+
+- the sandbox builds its private `/dev`, chroots and execs;
+- the player reached the panel: `M6_DISPLAY_READY 480x800 RGB565->RGBA ION=2`,
+  `M6_GABAGOOL_DECON_PRESENT_ACCEPTED 480x800`, `M6_PRESENT frames=100`;
+- audio opened: `M6 pcm: mmap ready rate=44100 period=4096`, `dma_start`,
+  `START queued=12288`, then `source ended`;
+- the library scan started: `tagcache: scanning '/Music'`;
+- the card was read-only from inside the chroot: a probe got `EROFS` writing to
+  `/data/mnt/sd_0`, while the same path statfs'd as `0x4d44` (vfat);
+- the installed player was untouched: sha256
+  `926a225d45b2dd12efc05d1b78eb241aed5e2ea8...` before and after;
+- clean exit: no `rockbox` process left, load 0.11, ADB responsive, lock not
+  held.
+
+Two defects only the device could show, both fixed at `06b37a0`:
+
+- `mount(ROOT,ROOT,MS_BIND)` without `MS_REC` shadows every submit, so the card
+  and the scratch vanished and the player refused to start. A host test could
+  not have caught this: it needs the mounts to exist.
+- the supplicant control directory was fatal when absent, and Android has no
+  `/run`, so no hosted session could start at all.
+
+**Open, next:** the supervisor recorded `display_ready=0 frames=0` for a run
+whose log plainly contains both markers, so the verdict is `CANDIDATE_FAIL` for
+a session that worked. Either the path the child writes and the path the parent
+reads differ, or the read happens before the writes land; the next step is to
+make the parent keep the descriptor it scanned instead of reopening the name.
+
 ## 2026-12-07 — candidate launcher and soak monitor, after review (`c2e977d`)
 
 `HOST_VERIFIED`. No device run: the review that shaped this found P0 defects, so
