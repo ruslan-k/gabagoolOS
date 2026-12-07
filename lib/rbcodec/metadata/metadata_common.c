@@ -294,7 +294,8 @@ long parse_tag(const char* name, char* value, struct mp3entry* id3,
         eYEAR, eDATE, eTITLE, eARTIST, eALBUM, eGENRE,
         eCOMPOSER, eCOMMENT, eALBUMARTIST, eALBUM_ARTIST,
         eENSEMBLE, eGROUPING, eCONTENTGROUP, eCONTENT_GROUP,
-        eMUSICBRAINZ1, eMUSICBRAINZ2, e_COUNT_TAG_COUNT
+        eMUSICBRAINZ1, eMUSICBRAINZ2, eORIGINALDATE, eORIGINALYEAR,
+        e_COUNT_TAG_COUNT
     };
 
     static const char *tagops[e_COUNT_TAG_COUNT + 1] =
@@ -308,6 +309,7 @@ long parse_tag(const char* name, char* value, struct mp3entry* id3,
       [eCONTENTGROUP] = "contentgroup", [eCONTENT_GROUP] = "content group",
       [eMUSICBRAINZ1] = "musicbrainz_trackid",
       [eMUSICBRAINZ2] = "http://musicbrainz.org",
+      [eORIGINALDATE] = "originaldate", [eORIGINALYEAR] = "originalyear",
       [e_COUNT_TAG_COUNT] = NULL
     };
 
@@ -379,6 +381,13 @@ long parse_tag(const char* name, char* value, struct mp3entry* id3,
     else if (item == eMUSICBRAINZ1 || item == eMUSICBRAINZ2)
     {
         p = &(id3->mb_track_id);
+    }
+    else if (item == eORIGINALDATE || item == eORIGINALYEAR)
+    {
+        /* the year of the first release: a date's first part, as for eDATE */
+        if (!id3->original_year)
+            id3->original_year = atoi(value);
+        p = NULL;
     }
     else
     {

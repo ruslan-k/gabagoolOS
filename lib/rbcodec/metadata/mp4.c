@@ -554,7 +554,8 @@ static bool read_mp4_tags(int fd, struct mp3entry* id3,
                 tag_name[rd_ret] = 0;
 
                 static const char *tn_options[] = {"composer", "iTunSMPB",
-                                   "musicbrainz track id", "album artist", NULL};
+                                   "musicbrainz track id", "album artist",
+                                   "originaldate", "originalyear", NULL};
 
                 int tn_op = string_option(tag_name, tn_options, true);
 
@@ -586,6 +587,18 @@ static bool read_mp4_tags(int fd, struct mp3entry* id3,
                 {
                     read_mp4_tag_string(fd, size, &buffer, &buffer_left,
                         &id3->albumartist);
+                }
+                else if (tn_op == 4 || tn_op == 5) /*original release year*/
+                {
+                    char value[TAG_VALUE_LENGTH];
+                    char* value_p = value;
+                    char* any = NULL;
+                    unsigned int length = sizeof(value);
+
+                    value[0] = 0;
+                    read_mp4_tag_string(fd, size, &value_p, &length, &any);
+                    if (!id3->original_year)
+                        id3->original_year = atoi(value);
                 }
                 else
                 {
