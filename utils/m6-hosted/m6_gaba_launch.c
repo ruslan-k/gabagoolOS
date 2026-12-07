@@ -721,6 +721,9 @@ int main(int argc,char **argv) {
     close(ready[1]);
     setenv("HOME","/usr/data",1);setenv("TMPDIR","/usr/data/tmp",1);
     setenv("PATH","/bin:/sbin:/usr/bin:/usr/sbin",1);
+    /* The command file is a test channel: mark the child so the player only
+     * reads it in a candidate session or when a debugger asks (M6_CMD). */
+    if(candidate)setenv("M6_CANDIDATE","1",1);
     if(test) {
         int deathsig=0;
         if(prctl(PR_GET_PDEATHSIG,&deathsig)<0 || deathsig!=SIGKILL)fail("PDEATHSIG lost");

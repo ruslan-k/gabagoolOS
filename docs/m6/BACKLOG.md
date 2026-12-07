@@ -161,7 +161,7 @@ then link the lvgl objects out of `sim-build/lib/lvgl`.  A first attempt at
 that compiled but failed to link (`sl_lv_assert` and lvgl objects), so it is
 parked rather than half-done.
 
-## Settings persistence has never been shown to work
+## Settings persistence: the sandbox wipes the scratch, so test with --keep
 
 `config.cfg` in a candidate session is not read: `backlight timeout: 5` still
 dimmed at the default 45.7 s, and no `config.cfg.lastgood` appears, so
@@ -169,6 +169,8 @@ dimmed at the default 45.7 s, and no `config.cfg.lastgood` appears, so
 bound over by the scratch and the card is read-only, which is right for the
 sandbox but means the port's own settings path has no working case yet.
 
-Until this is answered: a long soak needs a tap every five minutes to defeat
-the default ten-minute idle poweroff, and no claim about "settings survive a
-restart" can be made.
+A candidate session deletes its scratch on start unless `--keep` is given, so
+pre-seeded files never survive and `settings_save()` writes are wiped by the
+next session. That is the sandbox doing its job, not a player defect. What is
+still unproven is persistence in a *production* session, where the store is
+the card and nothing wipes it.

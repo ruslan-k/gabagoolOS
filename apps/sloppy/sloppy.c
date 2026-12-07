@@ -8362,6 +8362,12 @@ static void sl_cmd_tap_release(void)
  * namespace, files can. One word a line; the file is truncated once acted on. */
 static void m6_cmd_poll(void)
 {
+    /* A test channel, not an interface: a file on the card must not be able to
+     * drive the player the user carries.  The launcher marks a candidate
+     * session, M6_CMD marks a debug run; anything else ignores the file. */
+    static int on = -1;
+    if (on < 0) on = getenv("M6_CANDIDATE") != NULL || getenv("M6_CMD") != NULL;
+    if (!on) return;
     /* Called from the UI loop, which passes tens of times a second; a file per
      * pass is waste.  A call counter, not a clock: the simulator's clock does
      * not advance, and a clock-based gate starved the file there. */
