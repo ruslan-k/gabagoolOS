@@ -9,6 +9,21 @@ Rule: a source change may be committed with `HOST_VERIFIED`. It is called
 frame or a successful ALSA write is not that evidence.
 
 
+## P0 — why does playback stop after ~70 ms
+
+Every sandbox session queues 12288 bytes (about 70 ms) and reports the source
+ended; `toggle` starts a second stream that then ends at ~36 s for files of 12
+and 32 seconds alike. The tagcache scans `/Music` twice per session and the
+second scan lands in that window, so the prime suspect is the database rebuild
+interrupting audio, not the decoder.
+
+Cheapest test that does not weaken the sandbox: let one session reuse the
+scratch of the previous one (the database is then already built and the scan is
+a no-op), and see whether playback survives past 36 s and tracks the file's
+length. If it does, the fixture durations already name the format; if it does
+not, the next suspect is that playback needs an input event to start at all and
+the command file only drives the menu.
+
 ## P0 — track identity in the log
 
 `pcm-m6.c` logs `dma_start` once per track but not which track, so no test can
