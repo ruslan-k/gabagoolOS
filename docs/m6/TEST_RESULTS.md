@@ -1,5 +1,46 @@
 # M6 test results
 
+## 2026-12-07 — candidate launcher and soak monitor, after review (`c2e977d`)
+
+`HOST_VERIFIED`. No device run: the review that shaped this found P0 defects, so
+per its own conclusion nothing is launched on the M6 until a second review.
+
+Launcher (`utils/m6-hosted/m6_gaba_launch.c`), eight confirmed defects fixed:
+the lock was taken in the child and read in the parent, so it was never released
+and every record named the artifact `-`; the scratch was mounted over
+`/usr/data/tmp` while `HOME` is `/usr/data`, so settings, caches and the library
+database went to the user's directory; read-only depended on a flag; a bare
+mkdir could not tell a dead owner from a live one; `sha256_file()`'s result was
+ignored; exit 0 alone was a pass; and nothing stopped a candidate running beside
+the installed player.
+
+Second review round replaced the mkdir lock with `flock(2)` — the rename
+protocol could be stolen by two launchers that both read a stale owner — and
+closed a retained-log path, unanchored marker matching, a hash/exec gap, a
+silent record-write failure, and an env override that moved the lock aside.
+
+Soak monitor: the progress column held the sample counter. Progress now comes
+from the kernel's PCM `tstamp` and the player's `M6_PRESENT` frame count, the
+run is pinned to `boot_id` + `starttime` + `/proc/<pid>/exe`, only newly
+appended bytes are scanned for faults, and rotation truncates through the same
+inode so the writer's fd stays valid.
+
+Tests: `tests/run-all-host-tests.sh` runs six suites plus the unittest tree.
+`--lock-check` and `--verdict-check` drive the real `lock_take()` and
+`candidate_verdict()`; `tests/run-soak-monitor-test.sh` drives advancing,
+frozen, stale-XRUN, swapped-pid and no-PCM cases with a fake player.
+
+Open from the review, accepted rather than fixed:
+
+- the sandbox does not make the musl rootfs read-only, so a candidate can write
+  under `/data/local/br`. It cannot reach user music or settings, but it could
+  replace the installed binary.
+- the pass criterion reads the player's own stderr. A player that lied would
+  pass; nothing cheaper than a screenshot can tell.
+- `M6_SESSION_BASE` is now honoured only by the self-checks.
+- the hash/exec window is closed for attribution (rehash after the session),
+  not for prevention.
+
 ## 2026-12-07 — the device is measurable again (`76ac9ac`)
 
 `DEVICE_VERIFIED` for device state; the lock itself is `HOST_VERIFIED` plus
