@@ -54,6 +54,8 @@ int main(void)
      * other than 2 proves it was not rejected as an argument. */
     int rc = rc_of("--player=opt/gabagool/rockbox.m6.candidate", NULL);
     CHECK(rc != 2);
+    /* It stopped before the sandbox, so it never took the candidate lock. */
+    CHECK(access("/data/m6-candidate-run", F_OK) != 0);
 
     if (fails) { printf("%d failure(s)\n", fails); return 1; }
     printf("ok\n");

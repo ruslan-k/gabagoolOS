@@ -72,6 +72,7 @@ int main(int argc,char **argv) {
      * under ROOT.  Nothing else changes, so a candidate is checked exactly as
      * the installed player would be. */
     const char *player="opt/gabagool/rockbox.m6";
+    int candidate_lock=0;
     int test=0,inject=0;
     for(int i=1;i<argc;i++) {
         if(!strcmp(argv[i],"--self-test"))test=1;
@@ -100,7 +101,10 @@ int main(int argc,char **argv) {
         do n=read(ready[0],&marker,1);while(n<0 && errno==EINTR);
         close(ready[0]);
         if(n<0){kill(p,SIGKILL);fail("child ready");}
-        return wait_child(p);
+        int rc=wait_child(p);
+        /* Released by the parent, which outlives any signal death of the child. */
+        if(candidate_lock) rmdir("/data/m6-candidate-run");
+        return rc;
     }
     close(ready[0]);
     if(sigprocmask(SIG_SETMASK,&previous,NULL)<0)fail("child signals");
@@ -133,6 +137,28 @@ int main(int argc,char **argv) {
     join(path,"run/ws");directory(path);
     if(mount("/run/ws",path,NULL,MS_BIND,NULL)<0)fail("bind wifi ctrl");
     if(mount(NULL,path,NULL,MS_BIND|MS_REMOUNT|MS_RDONLY|MS_NOSUID|MS_NODEV|MS_NOEXEC,NULL)<0)fail("readonly wifi ctrl");
+    /* Candidate sessions get their own writable /usr/data: settings, caches and
+     * logs land in a scratch directory, so a test run cannot alter the user's
+     * configuration or library.  The directory is created here, owned by the
+     * player's gid, and is wiped only by whoever created it. */
+    if(!test && strcmp(player, "opt/gabagool/rockbox.m6")) {
+        const char *scratch = "/data/m6-candidate-data";
+        /* One candidate at a time.  flock is unusable here (Android's sh gets
+         * EBADF on it), and mkdir with EEXIST ignores the loser, so plain
+         * mkdir is the test: EEXIST means another session holds it. */
+        if(mkdir("/data/m6-candidate-run", 0700) < 0) {
+            if(errno == EEXIST) fail("another candidate session is running");
+            fail("candidate lock");
+        }
+        candidate_lock=1;
+        if(mkdir(scratch, 0775) < 0 && errno != EEXIST) fail("candidate scratch dir");
+        if(chown(scratch, 0, 1023) < 0) fail("candidate scratch owner");
+        snprintf(path, sizeof path, ROOT "/usr/data");
+        directory(path);
+        snprintf(path, sizeof path, ROOT "/usr/data/tmp");
+        directory(path);
+        if(mount(scratch, path, NULL, MS_BIND, NULL) < 0) fail("bind candidate data");
+    }
     /* Test hook: the RAM image mounts the card under the old root, where the
      * chroot hides it; bind it to the path the player expects first. The card
      * must be the real vfat mount: binding usr/data makes statfs() report
