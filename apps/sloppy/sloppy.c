@@ -8383,6 +8383,13 @@ static void m6_cmd_poll(void)
     else if (!strcmp(w, "volup")) volume_key(1);
     else if (!strcmp(w, "voldown")) volume_key(-1);
     else if (!strcmp(w, "shot")) sl_screenshot();
+    else if (!strncmp(w, "play ", 5))
+    {
+        /* The same call the remote's /api/play makes: a real playback start,
+         * not a UI poke at a list row. */
+        int t = atoi(w + 5);
+        if (t >= 0 && t < sl_lib.n_tracks && play_list(&t, 1, 0, false)) np_show_auto();
+    }
     else if (!strcmp(w, "wifi")) sl_wifi_page();
     else if (!strcmp(w, "bluetooth")) sl_bt_page();
     else if (!strncmp(w, "tap ", 4))

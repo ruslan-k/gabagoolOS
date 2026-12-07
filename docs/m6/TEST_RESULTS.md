@@ -838,3 +838,47 @@ Simulator unchanged: its card is writable, so the same build still writes to
 The command channel is still the plain file: one command per poll, no ids, no
 result code. It is test-only because the file lives in the session scratch, which
 only a candidate session mounts.
+## FLAC plays on the M6, through the port's own playback path
+
+The command file grew one verb, `play <index>`, which calls the same
+`play_list(&t,1,0,false)` the remote's `/api/play` uses. Not a tap on a list row:
+the real playback start.
+
+Session: candidate `00476c84...` (DEVICE_VERIFIED by `deploy-candidate.sh`), card
+the synthetic `t2-flac.img` mounted read-only, `--timeout=300`.
+
+```
+cmd: play 0
+play 1 tracks from 0: /Music/t2-flac.flac
+now playing open
+track: /Music/t2-flac.flac
+playing on the jack
+play: sound within 631 ms of a list started
+```
+
+ALSA, two reads four seconds apart:
+
+```
+state: RUNNING          state: RUNNING
+hw_ptr : 462848         hw_ptr : 643072   appl_ptr: 655360
+```
+
+180 224 frames in about four seconds - 44.1 kHz stereo, as the file says. The
+screenshot of the same moment reads "t2-flac", "Unknown Artist", `0:14 / 0:16`,
+"FLAC 16/44.1 kHz · 1/1", with the pause glyph up.
+
+End of the one-track list:
+
+```
+track: -
+doing back from Now Playing; stopped
+ALSA: state SETUP
+```
+
+DEVICE_PLAYBACK_VERIFIED for FLAC: codec named by the player, position advanced
+past 80%, PCM frames advanced at the file's rate, and the queue ended as it
+should with the page closing.
+
+Not covered by this run: the other six formats on the device, XRUN counting,
+damaged-file negative control, and whether a human hears the right thing
+(PHYSICAL_AUDIO_VERIFIED stays with the user).
