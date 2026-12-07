@@ -1097,3 +1097,22 @@ Two operational notes from the same run: the launcher refuses to start unless
 a FAT32 card is mounted at `/data/mnt/sd_0`, and inside the sandbox the card
 root is `/`, so `meta` takes a card-relative path (`/Music/tdor.mp3`), not a
 host path.
+
+### 2026-12-07 - playback starts at half a second (upstream 1.5)
+
+`apps/pcmbuf.c`: with `HAVE_SLOPPY_UI`, playback now starts at `DATA_LEVEL(2)`
+instead of the full watermark, as upstream 1.5 does.  The other half of that
+pair - the interface yielding to the decoder whenever `pcmbuf_is_lowdata()` -
+was already in our `sloppy.c`, so the change did not land alone.
+
+Device, candidate `99f2ec8` (sha1), FLAC 44.1/16 on the synthetic long card:
+
+- 60 s of playback, still "playing on the jack" at the end, `0` matches for
+  XRUN / underrun / panic / fault in the log;
+- the player's own line `play: sound within 631 ms of a list started` on the
+  first play of a session; three stop/play cycles logged 0.29 s, 0.63 s and
+  0.88 s from `cmd: play` to `track:`, i.e. it is not a clean distribution and
+  no before/after difference is claimed.
+
+Deferred from the same upstream hunk: the album-shuffle crossfade exception,
+which needs `sloppy_shuffle_albums` (G8) before it can exist.

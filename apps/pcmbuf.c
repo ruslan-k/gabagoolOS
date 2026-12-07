@@ -522,7 +522,14 @@ void * pcmbuf_request_buffer(int *count)
         trigger_cpu_boost();
 
         /* If pre-buffered to the watermark, start playback */
+#ifdef HAVE_SLOPPY_UI
+        /* SloppyOS: a start or a skip sounds once half a second is in, not
+           a whole one; the interface keeps making room for the decoder
+           until the buffer is past a second (sloppy.c, the loop's wait) */
+        if (pcmbuf_unplayed_bytes() >= DATA_LEVEL(2))
+#else
         if (!pcmbuf_data_critical())
+#endif
             start_audio_playback();
     }
 
