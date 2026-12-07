@@ -910,3 +910,24 @@ Candidate `dfa290ef…` (Ogg tail fix), card `synth.img` with one file per forma
 DEVICE_PLAYBACK_VERIFIED for track identity + start for all seven. Still open:
 per-track PCM/XRUN sweep and the physical (audible) confirmation, which needs
 the headphones plugged into the player (BLOCKED_EXTERNAL).
+
+### 2026-12-07 — per-track PCM sweep, all seven formats (candidate)
+
+Same card as the identity run, 2 s per track, `state` and `hw_ptr` read from
+`/proc/asound/card0/pcm0p/sub0/status` (data in
+`tests/data/pcm-sweep-20261207.csv`):
+
+| track | state | hw_ptr |
+|---|---|---|
+| MP3 | RUNNING→RUNNING | 12288→102400 |
+| FLAC | RUNNING→RUNNING | 151552→245760 |
+| WAV | RUNNING→RUNNING | 294912→389120 |
+| AAC | RUNNING→RUNNING | 438272→532480 |
+| Vorbis | RUNNING→RUNNING | 581632→671744 |
+| Opus | RUNNING→RUNNING | 12288→106496 |
+| ALAC | RUNNING→RUNNING | 16384→110592 |
+
+Every track advanced ~90 k frames in 2 s (~45 k/s at 44.1 kHz), state never
+left RUNNING, and the log had zero `xrun`/`underrun`/decoder-error lines.
+DEVICE_PLAYBACK_VERIFIED (frames + state + identity) for all seven; physical
+audibility still needs the jack plugged in.
