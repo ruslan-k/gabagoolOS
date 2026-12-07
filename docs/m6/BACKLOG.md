@@ -193,3 +193,15 @@ because it does not change how often the deadline comes due. Need the LVGL
 timer list; `lv_timer_t` is opaque here, so it takes a private-API build once
 the board is free. Until then, no claim that the screen-off cost is "just the
 timer" - the attribution is still open.
+
+## Suspend on the M6 (deferred, with the path written down)
+
+The kernel offers `freeze mem` and the hardware has a working-looking wake path
+(power keys `wakeup=enabled`, `s2mp-rtc` `wakealarm`, live `rtc-alarm1` IRQ).
+It is still not attempted: no stock suspend baseline, unproven RTC wake routing
+on this board, and no proven DECON/audio resume. The staged plan and the review
+that produced it are in `POWER_PROFILE.md` ("Suspend: offered by the kernel").
+
+The half-hour of work that would unblock it: stop the player, let Android sleep
+on its own, and read `suspend_stats` plus the kernel log afterwards. That is
+also the only way to learn whether the M6's Android side even suspends.
