@@ -1,5 +1,22 @@
 # M6 test results
 
+## 2026-12-07 — picture worker reuse (`e952138`)
+
+`HOST_VERIFIED`, Linux host (glibc), no device run.
+
+`run-pic-reuse-test.sh` extracts the real `sl_pic_start()`/`sl_pic_poll()` from
+`sloppy_art.c` and drives the "worker finished, never polled" path.
+
+- Old code, 1500 unpolled starts: RSS 2732 -> 21164 kB, `Threads` stays 1.
+- Fixed code, same run: RSS 2668 -> 2668 kB.
+- The `Threads` count does not move either way: glibc reuses the slot, so the
+  leak is invisible to a thread count and needs the RSS check. 40 iterations
+  also showed nothing — the loop has to be long.
+- Also verified: a 2x2 PNG (CRCs checked) decodes through the honest
+  start/poll path, 3 times, returning 1 each time.
+
+M6 build: `rockbox.m6` `ade72e73c5e5529f…`.
+
 ## 2026-12-07 — cover sizing (`f7c3183`)
 
 `HOST_VERIFIED`, Linux host, no device run.
