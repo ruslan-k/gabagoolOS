@@ -1329,3 +1329,35 @@ Host: 29 checks in `tests/run-m6-update-test.sh`, including a poisoned read-back
 that must restore the old binary and leave no staging or temp behind.
 Device: `alpha.2 -> alpha.1 -> alpha.2`, each step `INSTALLED` with a verified
 read-back; `alpha.2` again reports `ALREADY_INSTALLED` and writes nothing.
+
+## 2026-12-08 - the launcher's ownership rule, found by using the tool on the device
+
+After `m6-update.sh` replaced the candidate, the launcher refused to start it:
+`expected Gabagool binary`. The check is not about the bytes - it is
+`lstat` on the player, requiring `st_uid == 0` and no group or world write
+bits. A file pushed by adb belongs to the `shell` user, `cp -p` kept that
+owner, and the install looked fine by sha1 while being unusable by the very
+program that runs it.
+
+Fix: the tool now does `chown 0:0` and `chmod 755` on the staged file, checks
+`stat -c %u:%a` equals `0:755` before the rename, removes the staging on any
+failure, and warns after the rename if the installed file is not `0:755`.
+Host tests cover the failing-`chown` branch (33 checks).
+
+Lesson recorded where it belongs: a sha1 read-back proves the bytes, not that
+the file can be executed by the loader that owns the rules.
+
+## 2026-12-08 - playback still works with the coin gate
+
+Same candidate build that carries the dark gate: synthetic card on loop5,
+`play 0` over the test channel, three status reads two seconds apart -
+
+```
+[24.82] cmd: play 0
+[26.78] status: flags=1 track=/Music/t1-mp3.mp3 pos=1699 len=5041 loops=2928 wait=3 dark=0
+[28.80] status: flags=1 track=/Music/t1-mp3.mp3 pos=3762 len=5041 loops=3088 wait=3 dark=0
+[30.82] status: flags=0 track= pos=0 len=0
+```
+
+Position advances, the track ends on its own, and the screen-on path (where the
+coin warm-up still runs) is unaffected.

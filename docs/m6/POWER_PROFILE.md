@@ -163,3 +163,45 @@ after naming our own threads (`m6ui`, `m6pcm` in `/proc/<tid>/comm`):
   culprit and was changed to 20 ms when idle - then measured: nothing moved,
   because this thread is not the one in `sigtimedwait`. The change was
   reverted rather than kept on a story.
+
+## The loop is not spinning (2026-12-08)
+
+The probe used to be the only way to see the loop, and the probe's own writes
+throttled the loop to about 5 passes a second - so the measurement changed the
+thing measured. The test channel's `status` line now carries `loops` and
+`wait`, which costs nothing:
+
+```
+[80.23]  status: ... loops=11904 wait=92 dark=1
+[100.37] status: ... loops=12000 wait=83 dark=1
+```
+
+96 passes in 20.14 s: **4.8 passes a second**, not 86. The loop is asleep, as
+`sl_idle_rest` intends, and the 11 % of a core the main thread burns with the
+panel dark is spent *inside* those few passes, not between them.
+
+## The coin warm-up was painting into a dark screen (2026-12-08)
+
+`coin_warm` paints the two coin faces in slices so the home screen is ready when
+someone looks at it. With the panel dark it kept doing that: 8 rows every
+100 ms, each slice invalidating the widget, each invalidation costing a frame.
+
+Fix: one condition - `sl_power.mode != SL_POWER_DARK` - so the warm-up waits
+for a screen that can show it. The slices resume on wake.
+
+Matched A/B on the device, main thread, 20 s window at 80 s into a dark idle
+session (ticks at 100 Hz):
+
+| build | run 1 | run 2 |
+|---|---|---|
+| before | 227 (11.4 %) | 227 (11.4 %) |
+| after, as built | 123 (6.2 %) | 115 (5.8 %) |
+| after, with the timer removed entirely | 120 (6.0 %) | 120 (6.0 %) |
+
+The last row is the check that the gate is what changed things, not the timer's
+absence: with the gate in place, removing the timer changes nothing.
+
+Dark idle is now ~11 % of a core (6 % UI + 5 % the hosted tick), down from
+~16.4 %. Playback after the change, same build, from the synthetic card:
+`play 0` -> `flags=1 track=/Music/t1-mp3.mp3 pos=1699 len=5041`, then
+`pos=3762`, then the track ended normally.
