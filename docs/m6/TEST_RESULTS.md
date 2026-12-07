@@ -1,5 +1,24 @@
 # M6 test results
 
+## 2026-12-07 — ASan/UBSan on the FLAC picture parser (`ac2f0b5`)
+
+`HOST_VERIFIED`, Linux host.
+
+`run-art-asan-test.sh` compiles `flac_picture_test.c` with
+`-fsanitize=address,undefined` plus `san_link_dir()` (the runtime lives in
+`/tmp/asanlib` because this host's `/usr` is read-only) and runs it with
+`detect_leaks=1`.
+
+Result: clean, no report. The test makes nine `parse_flac_album_art()` calls on
+real fixtures, so it is not a green run over an empty case.
+
+Attempted first and abandoned: wrapping the existing runner scripts with
+`CC="gcc -fsanitize=..." LDFLAGS=...`. They build their own command lines and
+never read `LDFLAGS`, so the link failed and the run proved nothing.
+
+Not done: the same pass on the Ogg/Vorbis path, and on `sloppy_art.c`'s own
+worker code (it needs LVGL stubs).
+
 ## 2026-12-07 — attach ordering (`23a0215`)
 
 `SOURCE_VERIFIED`; no device run (M6 at load 212, P0-0).
