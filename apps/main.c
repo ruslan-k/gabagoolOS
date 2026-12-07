@@ -34,12 +34,18 @@
 #endif
 #include "system.h"
 
-/* temporary boot marker: evidence that main() started */
+/* temporary boot marker: evidence that main() started.  Only HIBY_R1 has the
+ * raw fd to write it to; on any other target this would need unistd.h before
+ * this point and has nothing to say. */
+#if defined(CONFIG_LCD) && CONFIG_LCD == LCD_FIIO_M6 && !defined(SIMULATOR)
 __attribute__((noinline)) void gaba_mark(int fd, const char *s)
 {
     int i = 0; while (s[i]) i++;
     long w = write(fd, s, i); (void)w;
 }
+#else
+#define gaba_mark(fd, s) do { (void)(fd); } while (0)
+#endif
 
 #include "version.h"
 #include "gcc_extensions.h"
