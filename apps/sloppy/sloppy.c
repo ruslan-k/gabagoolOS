@@ -8334,7 +8334,6 @@ static void handle_button(long btn)
 #include "sloppy_car.inc"
 #include <linux/input.h>
 #include "button.h"
-#include "m6_display.h"
 
 /* M6_PROBE_LOG=1 in the launcher's environment: the UI and the watchdog each
  * say where they stand. A silent log cannot tell a frozen loop from one that
