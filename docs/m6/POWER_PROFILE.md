@@ -108,3 +108,17 @@ it is doing has not been attributed yet. That needs the probe log
 free device.
 
 Not a power measurement: do not quote these figures as mW.
+
+## Measured: the panel is blanked, the CPU does not care (2026-12-07)
+
+The same idle session, samples taken after the backlight timed out at 60 s
+(sloppy.log: `memory: released ... (screen off)`) and the panel was blanked:
+
+- CPU stays at 10-11 % of one core, the same as with the screen on
+- RSS 10 004 kB, threads 4, fds 15, unchanged
+
+So the idle cost is not rasterisation: blanking the panel changes nothing.
+That rules out "LVGL redraws a hidden screen" as the explanation and points at
+per-pass work in the main loop instead. The next run starts the same artifact
+with `M6_PROBE_LOG=1`, which makes the loop print its own per-section
+timings (`LAP(1)` power, `LAP(2)` LVGL, `LAP(3)` art); no rebuild needed.

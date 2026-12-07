@@ -34,3 +34,19 @@ credits in the [README](../../README.md).
 **Does it replace the stock firmware?**
 No. The stock Android stays in place; the port adds a Linux environment and a
 selector that can be turned off from the recovery menu.
+
+## The card looks mounted but is not the image you just wrote
+
+`losetup` keeps an old association alive if anything still has it mounted, and
+the backing file then shows as `(deleted)`:
+
+```
+/sys/block/loop5/loop/backing_file: /data/local/tmp/long.img (deleted)
+/dev/block/loop5 /data/local/tmp/long vfat ro ...
+```
+
+Pushing a new image over `/data/local/tmp/long.img` and mounting `/dev/block/loop5`
+again gives you `Device or resource busy`, and any mount that does succeed still
+reads the *old* bytes. Unmount every mount point that names the loop device,
+`losetup -d` it, confirm `losetup -a` no longer lists it, and only then attach
+the new image. Check with `cat /data/mnt/sd_0/<file you just wrote>`.

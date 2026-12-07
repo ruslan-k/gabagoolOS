@@ -34,7 +34,10 @@ whole=${load%%.*}
 frac=${load#"$whole"}; frac=${frac#.}
 frac=$(printf '%-2s' "$frac" | tr ' ' 0 | cut -c1-2)
 case "$whole$frac" in ''|*[!0-9]*) fail "loadavg_unreadable";; esac
-[ "$((10#$whole$frac))" -le "$((MAXLOAD * 100))" ] || fail "loadavg_${load}_over_${MAXLOAD}"
+# No base# prefix: dash (Ubuntu's /bin/sh, and the CI runner) does not have it.
+hundredths=$(printf '%s' "$whole$frac" | sed 's/^0*//')
+[ -n "$hundredths" ] || hundredths=0
+[ "$hundredths" -le "$((MAXLOAD * 100))" ] || fail "loadavg_${load}_over_${MAXLOAD}"
 
 # ps itself failing must not be read as "nothing running": capture first.
 psout=$(ps 2>&1) || fail "ps_failed"

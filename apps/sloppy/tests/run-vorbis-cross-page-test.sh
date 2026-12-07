@@ -16,12 +16,9 @@ FIXTURE=/tmp/vorbis-big.ogg
 SPLIT=/tmp/vorbis-split.ogg
 INC=/tmp/vorbis_tags.inc
 
-if [ ! -f "$FIXTURE" ]; then
-    long_title=$(python3 -c 'print("LongTitle " * 200)')
-    ffmpeg -hide_banner -loglevel error -f lavfi -i "sine=frequency=440:duration=3" \
-        -c:a libvorbis -metadata title="$long_title" -metadata ARTIST=A -y "$FIXTURE"
-fi
-
+# Both fixtures, and a skip (77) when this machine cannot encode Vorbis: the
+# failure is "no encoder here", not "the reader is wrong".
+sh apps/sloppy/tests/make-vorbis-fixtures.sh >/dev/null || exit $?
 # a comment packet that really spans pages, built from $FIXTURE. The generator
 # refuses to emit anything unless it can reproduce its input byte for byte.
 python3 apps/sloppy/tests/ogg_split_comment.py "$FIXTURE" --selfcheck >/dev/null

@@ -1142,7 +1142,10 @@ with no frame drawn is still nothing. Evidence: `--verdict-check` on the host
 and on the built ARM launcher (`sha256
 d8c79cdebea0dc7fd547983aafde150eb1192d6f0a6f62af522f9673c7ff1ca8`,
 `M6_VERDICT_CHECK_OK`), host suite pass, and the soak was restarted with
-`idle poweroff: 0` in the sandbox settings so it can reach a full hour.
+`idle poweroff: 0`. That setting lives on the card - `/.gabagoolos-m6` is a
+symlink to it (`ROCKBOX_DIR` is `/.gabagoolos-m6`) - not in the player's data
+directory, and the first attempt put it in the wrong place and powered off
+again at 600 s exactly as before.
 
 ## 2026-12-07 - the metadata dispatcher is instrumented at last
 
@@ -1173,3 +1176,25 @@ ffmpeg; the host cannot link ASan because its runtime `libasan.so.8` is not in
 the live root): 15 seeds x 50 mutants = 750 damaged files, `rc=0`, no
 `runtime error` or AddressSanitizer line. 200 mutants per seed also pass. The
 ARM rebuild is still byte identical (`f4c94e38...`).
+
+## 2026-12-07 - the CI was red, and had been all along
+
+The workflow had never been looked at after it was pushed; `gh run list` shows
+every run since the first one failing. The first real CI run found three
+things the local suite could not:
+
+- `m6-gaba-gate.sh` compared the load average with `$((10#$whole$frac))`.
+  Ubuntu's `/bin/sh` is dash, which has no `base#` arithmetic: every gate case
+  came back `rc=2`, `arithmetic expression: expecting EOF: "10#000"`. Rewritten
+  with `sed 's/^0*//'`, which both shells accept.
+- `run-ogg-picture-consumer-test.sh` read `/tmp/vorbis-cross.ogg` and told the
+  reader another test made it. On a clean runner that file does not exist, so
+  the pair only passed on a machine where something had left it behind. Both
+  now call `make-vorbis-fixtures.sh`, which builds what is missing and returns
+  77 - a skip - when the machine cannot encode Vorbis.
+- `run-all-host-tests.sh` exits 77 when any suite is skipped, by design. The
+  workflow treated 77 as a failure, so a clean runner could never be green.
+  The step now turns 77 into a warning and says why.
+
+After the fixes: `success`, 1m35s, run 47863720381 on `58646eb`, with
+`host tests pass, 3 suite(s) skipped`.
