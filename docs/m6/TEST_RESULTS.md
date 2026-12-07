@@ -22,6 +22,9 @@
   no cover (`art 0`).
 - `run-base64-test.sh`, `run-flac-picture-test.sh`, `run-flac-meta-test.sh`,
   `run-library-tests.sh`, `run-art-retry-test.sh` — all pass after the change.
+- M6 target build (`fiiom6linux`, `m6-arm-active`): `rockbox.m6`
+  `2a54124c092830ca…`, 11,422,920 bytes, `CC lib/rbcodec/metadata/vorbis.c`
+  with no warning. Not installed on the device.
 
 Not covered: the device. `id3->path` is 1024 bytes on the M6 and 512 on the R1,
 so the same code has a tighter cover limit there; nothing was run on either.
