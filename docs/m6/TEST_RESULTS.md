@@ -964,3 +964,32 @@ bytes, one with 128 junk bytes that start with `OggS`:
 Host regression `tests/run-ogg-library-test.sh` now builds both fixtures and
 requires `usable=1 empty=0` plus both names in the metadata log (the flags alone
 do not count files). Simulator rebuilt with the new parser: ok. `run-all-host-tests.sh`: rc=0, no SKIP.
+
+### 2026-12-07 — Ogg page validation, round two (candidate b38a7bc5)
+
+Second review round found four real holes; the file now:
+
+* validates each `OggS` hit where it is found instead of keeping 64 offsets,
+  so a payload full of fake headers cannot evict the real page;
+* scans up to 1 MB of tail (was 64 kB) so a file followed by a tag block keeps
+  its last page inside the window;
+* allows nsegs=0? No: a zero-segment page is legal Ogg but carries no granule,
+  and accepting it let a tag block starting with `OggS` beat the real page;
+* reads exactly 27 bytes with a retry loop for short reads and `EINTR`;
+* rejects a granule that does not fit 32 bits or is the -1 marker, and refuses
+  a file whose sample rate is zero instead of dividing by it;
+* restores the file offset before each window read — the nested validation
+  seeks had silently displaced it, which made every Ogg fail.
+
+Device, `/data/local/tmp/tail` (5 s Vorbis + trailing tag; + 128 junk bytes
+starting with `OggS`): `library read finished: 2 songs`, both play, PCM
+`hw_ptr 241664`. Seven-track card: `7 songs`, `play 4` -> `t5-vorbis.ogg`.
+
+Host regression now builds four fixtures (long Ogg, trailing junk page,
+300 fake headers, zero sample rate) and requires all three good ones read with
+`usable=1 empty=0`; the zero-rate file must not crash the scan. Simulator
+rebuilt in the podman image; `run-all-host-tests.sh`: rc=0, no SKIP.
+
+Not done from the review (explicit, see the comment in ogg.c): the Ogg CRC is
+not verified — a false page would also have to end exactly at EOF — and the
+64-bit granule above 32 bits is refused rather than used.

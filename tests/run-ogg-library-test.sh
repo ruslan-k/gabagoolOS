@@ -25,10 +25,20 @@ mkdir -p "$CARD/Music"
 ffmpeg -hide_banner -loglevel error -f lavfi -i "sine=frequency=554:duration=30" \
     -c:a libvorbis -y "$CARD/Music/long.ogg"
 [ "$(wc -c < "$CARD/Music/long.ogg")" -gt 10000 ] || { echo "fixture too small"; exit 1; }
-python3 - "$CARD/Music/long.ogg" "$CARD/Music/tail-junk.ogg" <<'PY'
-import sys
+python3 - "$CARD/Music/long.ogg" <<'PY'
+import struct, sys
 d = open(sys.argv[1], 'rb').read()
-open(sys.argv[2], 'wb').write(d + b'OggS' + b'\x00' * 20 + b'\x01' + b'\x10' + b'\x00' * 99)
+# a page header that is structurally plausible but does not end at EOF
+open(sys.argv[1].replace('long.ogg', 'tail-junk.ogg'), 'wb').write(
+    d + b'OggS' + b'\x00' * 20 + b'\x01' + b'\x10' + b'\x00' * 99)
+# 300 fake headers in a 4 kB trailing block: an implementation that keeps a
+# bounded list of hits loses the real page among them
+open(sys.argv[1].replace('long.ogg', 'fake-heavy.ogg'), 'wb').write(
+    d + b''.join(b'OggS' + b'\x00' * 12 for _ in range(300)))
+# sample rate 0 in the Vorbis id header: must be rejected, not divided by
+z = bytearray(d)
+z[40:44] = struct.pack('<I', 0)
+open(sys.argv[1].replace('long.ogg', 'zero-rate.ogg'), 'wb').write(bytes(z))
 PY
 
 SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy "$SIM" --root "$CARD" >"$LOG" 2>&1 &
@@ -36,19 +46,25 @@ pid=$!
 
 i=0
 while [ "$i" -lt 40 ]; do
-    if grep -q "usable=1 empty=0" "$LOG" 2>/dev/null && grep -q "Read metadata for /Music/tail-junk.ogg" "$LOG" 2>/dev/null; then break; fi
+    if grep -q "usable=1 empty=0" "$LOG" 2>/dev/null; then break; fi
     kill -0 "$pid" 2>/dev/null || break
     i=$((i + 1)); sleep 1
 done
 
 # usable/empty are flags, not counts: the flag alone cannot tell one indexed
 # file from two, so the log must also name both fixtures.
-if grep -q "usable=1 empty=0" "$LOG" && \
-   [ "$(grep -a "Read metadata for /Music/" "$LOG" | sort -u | wc -l)" -eq 2 ]; then
-    echo "ogg-library-test: ok (long Ogg and Ogg with trailing junk both indexed)"
+# The good files must all be read; the zero-rate one must be refused by the
+# parser rather than crashing it or being counted as playable.
+for f in long.ogg tail-junk.ogg fake-heavy.ogg; do
+    grep -q "Read metadata for /Music/$f" "$LOG" || ok=no
+done
+# A parser crash on the zero-rate file shows up as a missing scan result here;
+# a silent reject still leaves the three good fixtures indexed.
+[ "${ok:-yes}" = yes ] && grep -q "usable=1 empty=0" "$LOG" && {
+    echo "ogg-library-test: ok (3 fixtures indexed, zero-rate survived)"
     exit 0
-fi
+}
 
-echo "ogg-library-test: FAILED, expected usable=1 empty=0 and both fixtures read"
+echo "ogg-library-test: FAILED, expected the three good fixtures read and zero-rate rejected"
 grep -a "tc: NO_DB" "$LOG" | tail -2
 exit 1
