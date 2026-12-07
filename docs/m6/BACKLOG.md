@@ -12,12 +12,16 @@ written into its scratch before launch, leaves no socket on 4400
 failure is inside `sl_net_remote_start()` (`sloppy_net.c:3960`): `socket()`,
 `bind()`, `listen()` or `pthread_create()`, each of which returns silently.
 
-Instrumented, and the answer is not the four calls: `sl_net_remote_start()` is
-never reached. A probe line at the top of the loop that calls `rm_set(1)` never
-appeared in a sandbox session, and the log stops at 6 s exactly as it does in the
-simulator. The block at `sloppy.c:10077` is not the loop the sandbox runs - the
-same reason the `cmd` file is dead in the simulator and alive on the device
-(something else drives the UI there).
+Instrumented: each of the four calls now logs its errno, and in a sandbox
+session none of those lines appeared - so the failure is before them, in
+`rm_set(1)` itself or in whether it is called at all. A probe line at the top of
+the loop that calls `rm_set(1)` also stayed silent, but that result is not
+trustworthy yet: the build was not checked to contain the probe string before it
+was deployed, and the same loop writes `battery.csv` (its counter is "counted by
+the main loop"), which says the loop does run. Verify the binary first, then
+believe the log.
+
+Rejected for now: "the block is not the loop the sandbox runs".
 
 So the next attempt is not "fix the bind": it is to start the remote from the
 timer that does run (an `lv_timer` calling `rm_set(1)` once), where both the
