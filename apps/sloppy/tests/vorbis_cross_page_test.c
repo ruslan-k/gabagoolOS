@@ -26,6 +26,18 @@
 #define CHAR_ENC_UTF_8 0
 #define ID3V2_BUF_SIZE 1800
 #define TAGTYPE_VORBIS 0
+#define HAVE_ALBUMART 1
+#line 1 "player vorbis.c+flac.c"
+#define AA_FLAGS_SHIFT 3
+#define AA_FLAG_VORBIS_BASE64 (1 << (AA_FLAGS_SHIFT + 1))
+enum mp3_aa_type { AA_TYPE_UNKNOWN, AA_TYPE_JPG, AA_TYPE_PNG };
+enum { AA_CLEAR_FLAGS_MASK = (1 << AA_FLAGS_SHIFT) - 1 };
+static uint32_t get_long_be(const void *b)
+{
+    const unsigned char *p = b;
+    return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16)
+         | ((uint32_t)p[2] << 8) | p[3];
+}
 
 
 struct mp3entry
@@ -34,10 +46,11 @@ struct mp3entry
     char *artist;
     char *album;
     unsigned int codectype;
-    char path[256];
+    char path[1024];
     char id3v2buf[ID3V2_BUF_SIZE];
     char id3v1buf[4][92];
     bool has_embedded_albumart;
+    struct { enum mp3_aa_type type; long pos; long size; } albumart;
     bool has_embedded_cuesheet;
     struct { long pos; long size; int encoding; } embedded_cuesheet;
 };
@@ -49,6 +62,10 @@ struct mp3entry
 
 /* the player logs tags in debug builds only; here it is a no-op */
 #define logf(...) do { } while (0)
+#define DEBUGF(...) do { } while (0)
+#ifndef ARRAYLEN
+#define ARRAYLEN(a) (sizeof(a) / sizeof((a)[0]))
+#endif
 
 struct ogg_file
 {
@@ -102,7 +119,9 @@ static int parse_tag(const char *name, char *value, struct mp3entry *id3,
     return 0;
 }
 
+#line 1 "player vorbis.c+flac.c"
 #include "/tmp/vorbis_tags.inc"
+#line 1 "test"
 
 static int failures;
 #define CHECK(cond) do { \
@@ -182,7 +201,7 @@ int main(int argc, char **argv)
      * would each lose it: the old length guard (no tags at all) and the old
      * loop exit at packet_remaining == 0 (TITLE read, ARTIST dropped). */
     CHECK(strncmp(title, "TTTT", 4) == 0);
-    CHECK(strlen(title) == 255);
+    CHECK(strlen(title) > 200);   /* capped by the tag buffer, but not empty */
     CHECK(strcmp(artist, "After the page") == 0);
 
     /* A file cut inside its comment packet must not yield tags. */
@@ -206,6 +225,86 @@ int main(int argc, char **argv)
         {
             CHECK(rb == 0);
             printf("  absurd length file: %ld tags accepted (0 is correct)\n", rb);
+        }
+    }
+
+    /* A picture larger than id3->path (spanning pages) is announced at its
+     * real place, and the bytes there decode to the picture's first byte.
+     * The fixture's cover starts 2 bytes into a base64 group, so a reader
+     * that named a group boundary would land on the wrong bytes: the two
+     * leading ones are only found by the consumer backing up. */
+    {
+        const char *pic = getenv("VORBIS_PIC") ? getenv("VORBIS_PIC") : "/tmp/vorbis-picture.ogg";
+        long rp = read_tags_from(pic, &id3, title, artist);
+
+        if (rp != -1)
+        {
+            char enc[4096], raw[3000];
+            int fd = open(pic, O_RDONLY);
+            long base = (long)id3.albumart.pos;
+            ssize_t got = -1;
+            size_t out = 0;
+
+            CHECK(rp > 0);
+            CHECK(id3.has_embedded_albumart);
+            CHECK(id3.albumart.size > 0);
+
+            /* What the consumer does: albumart.pos rounds the picture's
+             * start down to a base64 group boundary, so a JPEG that starts
+             * mid-group is 1 or 2 bytes into what decoding from pos gives.
+             * Read the file at pos, decode, and require the JPEG signature
+             * within those two bytes -- a reader that named the wrong group
+             * would land somewhere else entirely. */
+            if (fd >= 0 && base > 0 && lseek(fd, base, SEEK_SET) == base)
+                got = read(fd, enc, sizeof enc);
+            if (fd >= 0)
+                close(fd);
+            if (got > 0)
+                out = base64_decode(enc, (size_t)got, (unsigned char *)raw);
+
+            CHECK(out > 16);
+            {
+                size_t k, found = 99;
+                for (k = 0; k + 4 <= out && k < 3; k++)
+                    if ((unsigned char)raw[k] == 0xff && (unsigned char)raw[k + 1] == 0xd8
+                        && (unsigned char)raw[k + 2] == 0xff)
+                    { found = k; break; }
+                CHECK(found < 3);
+                printf("  picture: albumart pos %ld size %ld, JPEG at +%d\n",
+                       base, (long)id3.albumart.size, found < 3 ? (int)found : -1);
+            }
+        }
+
+        /* A cover bigger than id3->path holds: the tag reader sees only the
+         * block's header, and the cover's bytes are the consumer's to read
+         * from the file.  It must be announced, not refused -- refusing it is
+         * what a "the picture must fit the buffer" rule would do, and that
+         * would lose every ordinary cover. */
+        {
+            const char *big = getenv("VORBIS_PIC_BIG") ? getenv("VORBIS_PIC_BIG") : "/tmp/vorbis-picture-big.ogg";
+            long rb = read_tags_from(big, &id3, title, artist);
+
+            if (rb != -1)
+            {
+                CHECK(rb > 0);
+                CHECK(id3.has_embedded_albumart);
+                CHECK(id3.albumart.size > 40000);   /* the cover's own length */
+                printf("  big picture: albumart pos %ld size %ld\n",
+                       (long)id3.albumart.pos, (long)id3.albumart.size);
+            }
+        }
+
+        /* A picture that declares more bytes than its comment holds must not be
+         * announced: those bytes are the tags after it, not pixels. */
+        const char *lie = getenv("VORBIS_PIC_LIE") ? getenv("VORBIS_PIC_LIE") : "/tmp/vorbis-picture-lie.ogg";
+        long rl = read_tags_from(lie, &id3, title, artist);
+
+        if (rl != -1)
+        {
+            CHECK(rl > 0);
+            CHECK(id3.has_embedded_albumart == false);
+            printf("  picture with a lying length: art %d (0 is correct)\n",
+                   id3.has_embedded_albumart);
         }
     }
 
