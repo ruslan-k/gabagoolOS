@@ -2975,6 +2975,7 @@ static void np_slider_style(lv_obj_t *s, int w)
 
 static int volume_pct(void);
 static int volume_from_pct(int pct);
+static int volume_from_pct(int pct);
 static void statusbar_update(void);
 static int np_vol_seen = -100000;         /* the volume the slider last showed or set; none yet */
 static void np_vol_cb(lv_event_t *e)
@@ -4259,11 +4260,23 @@ static void statusbar_show(bool on)
  * DAC's own half-dB grid: a slider left at 33 plays what the 33 beside it
  * says, and reads 33 again. (120 steps share 101 percentages, so a press
  * now and then keeps the number and is still a step louder.) */
+/* Measured on the ring: 100 % holds the source at full scale, 54 % is 34 dB
+ * down and 19 % is 80 dB down - about 0.85 dB a level, so a slider over the
+ * whole range is silent below half way. The slider therefore travels the top
+ * 45 % of the range (0 dB at 100, about -38 dB at 0) and the readout inverts
+ * exactly that. */
 static int volume_pct(void)
 {
     int mn = sound_min(SOUND_VOLUME), mx = sound_max(SOUND_VOLUME);
     int v = global_status.volume < mn ? mn : global_status.volume > mx ? mx : global_status.volume;
-    return mx > mn ? ((v - mn) * 100 + (mx - mn) / 2) / (mx - mn) : 0;
+    int lo = 0, hi = 100;
+    if (mx <= mn) return 0;
+    while (lo < hi)
+    {
+        int mid = (lo + hi + 1) / 2;
+        if (volume_from_pct(mid) <= v) lo = mid; else hi = mid - 1;
+    }
+    return lo;
 }
 static int volume_snap(int v)
 {
@@ -4275,7 +4288,8 @@ static int volume_snap(int v)
 static int volume_from_pct(int pct)
 {
     int mn = sound_min(SOUND_VOLUME), mx = sound_max(SOUND_VOLUME);
-    return volume_snap(mn + ((mx - mn) * pct + 50) / 100);
+    int d = pct < 0 ? 100 : pct > 100 ? 0 : 100 - pct;
+    return volume_snap(mx - ((mx - mn) * d * 45 + 5000) / 10000);
 }
 static void statusbar_build(void)
 {

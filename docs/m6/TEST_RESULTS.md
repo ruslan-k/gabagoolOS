@@ -1468,3 +1468,37 @@ card - `database_*.tcd` in the candidate root survived the card swap, and the
 run scanned `/Music/t7-alac.m4a`, `tdor.mp3` while the loop held the synthetic
 card. Force a rescan (remove `$rb/database_*.tcd` and `$rb/sloppy/library.bin`)
 before claiming a card is the one being played.
+
+## 2026-12-08 - the R1 updater is shut on M6, and the door is tested
+
+`apps/SOURCES` routes `FIIO_M6_LINUX` to `sloppy_ota_m6.c`, a stub: `boot`,
+`scan`, `install`, `swap`, `upload_write`, `upload_end`, `check_online` and
+`download` all refuse, and `sl_ota_status()` reports `SL_OTA_E_NOKEY`. The R1
+updater is not compiled into the M6 build at all.
+
+`tests/run-ota-guard-test.sh` proves both halves: the source routing (the M6
+block selects the stub and not `sloppy_ota.c`) and the artifact (no
+`.rockbox/rockbox.r1` string in the 11 427 036-byte binary). `rc=0` today.
+Status: HOST_VERIFIED + ARTIFACT_VERIFIED.
+
+## 2026-12-08 - why music was silent while the volume slider said 19: the ring says it
+
+Dumped the ring at three volume levels during playback of the synthetic card
+(peak of 4096 bytes of 16-bit stereo, full scale 32768):
+
+| slider | ring peak | dBFS |
+|--------|-----------|------|
+| 100 %  | 2813      | -21.3 |
+| 54 %   | 58        | -55.0 |
+| 19 %   | 3         | -80.8 |
+| 0 %    | 1         | silent |
+
+So the level steps are about 0.85 dB each over roughly 85 dB, and everything
+below half the slider is under -40 dB. That is the "player is silent but the
+UI clicks are audible" report: at 19 % the music was 80 dB down.
+
+Change: `volume_from_pct()`/`volume_pct()` now travel the top 45 % of the
+range (0 dB at 100 %, about -38 dB at 0 %), so a slider at half way is a
+listenable level instead of -40 dB. Measured after: 100 % still gives full
+scale (peak 2910, -21.0 dBFS, the file's own level). The level step itself is
+untouched - key presses still move one Rockbox step.
