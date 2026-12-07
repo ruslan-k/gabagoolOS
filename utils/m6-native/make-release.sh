@@ -35,7 +35,7 @@ cat > "$stage/MANIFEST.txt" <<EOF
 version: $VERSION
 artifact: rockbox.m6
 sha256: $sha
-built_from_commit: $commit
+repo_commit_at_packaging: $commit
 upstream_base: v1.2.9 4521bd0b7e9439dbd2cda40cd0f6051315f2f47c
 upstream_target: v1.5 6b6db49326069b4c8f53fd8b6005b12a90f0dc4c (partially integrated)
 device: FiiO M6 only
