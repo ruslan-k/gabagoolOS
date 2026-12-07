@@ -123,3 +123,17 @@ branch regularly so the two do not drift.
   M6 radio is not present.
 - G10: idle/screen-off power measured on M6 before any suspend work; no
   hardware suspend before a proven wakeup path.
+
+## 2026-12-08 - G2 scoping: what can move, and what cannot yet
+
+Read the whole upstream hunk for "recovery after repeatedly failing track". It
+is not a playback fix one can lift: the failure counter, the note that offers to
+skip, and the car-mode "play by itself again" flag are one piece
+(`sl_trouble_start` in `apps/sloppy/sloppy.c`, `trouble_note_tick` and
+`trouble_skip_cb` in `sloppy_playback.inc`). Porting it means porting car mode's
+restart policy with it - a behaviour change nobody asked for.
+
+Decision: split G2. The portable core is "a track that fails almost immediately
+counts, and after N in a row playback stops and says so", with no car-mode
+involvement and no new UI. That goes in on its own with a host test; the note
+and the car-mode rule stay deferred until the core is proven.

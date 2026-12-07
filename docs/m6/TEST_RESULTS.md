@@ -1387,3 +1387,71 @@ status: flags=1 track=/Music/t2-flac.flac pos=1718 len=5000
 So: `next` walks the queue; `prev` past 3 s returns to the start of the
 current track (the documented behaviour, and the code says so at the call
 site); `prev` again inside 3 s goes to the previous track.
+
+## 2026-12-08 - the digital path carries a real tone
+
+`status` now reports `pcm=<peak>` and `age=<ms>`, and `dump` writes the last
+4096 bytes handed to the ALSA ring. On the synthetic card, all three of
+MP3/FLAC/WAV at volume 66-69 showed `pcm` in the 290-400 range at a live
+`age`, so the writer is not feeding zeros.
+
+The dump, analysed on the host: 1024 frames, peak 205, RMS 144.6, DC -2.4,
+zero crossings giving 667 Hz for a 659 Hz file, identical channels. A real,
+correctly-decoded tone reaches ALSA. Whatever silences the analog output is
+downstream of that ring.
+
+## 2026-12-08 - the camera microphone is not an instrument here
+
+Attempted the obvious objective check: record the player's output with the USB
+camera's microphone (Brio 101, the only capture source on the bench machine)
+while a 659 Hz tone plays for 20 s.
+
+Result: no tone. One-second windows across a 55 s recording, tone from 23 s to
+43 s:
+
+```
+t=22s rms=1056.9  659Hz energy 603729
+t=24s rms=1003.4  659Hz energy 1063509
+t=30s rms= 973.2  659Hz energy   64264
+t=40s rms= 983.0  659Hz energy   50128
+t=44s rms= 963.3  659Hz energy  171797
+```
+
+RMS is flat (+-3 %) across the whole file; the 659 Hz energy wanders by 20x with
+no relation to the tone window. The microphone is recording room noise and
+nothing else.
+
+A control test says the same thing from the other side: playing the same tone on
+the bench machine itself produced no spike either (peak 1322, flat RMS), because
+that machine's only audio sink is HDMI with no speakers - so the control proved
+nothing about the microphone, and the microphone has never been shown to hear
+anything at all in this arrangement.
+
+Consequence: earlier "no tone in the recording" results are **not evidence** of
+analog silence. They are evidence that this capture path hears nothing. The
+question of whether the M6's analog output works stays open until a listener
+or a working recorder is available.
+
+## 2026-12-08 - the digital chain is a faithful copy, and the DAC volume convention is measured
+
+Three things that were assumptions are now measurements.
+
+1. **The ring carries the source, not a quiet version of it.** The synthetic
+   track is 60 s of 1760 Hz; decoding it on the host gives peak 2896, RMS
+   2047.5. Dumping the ring on the device at 3 s and at 20 s of the same
+   playback gives peak 2896, RMS 2041 and 2052. Same bytes, twenty seconds
+   apart, so the writer is neither starving nor drifting.
+
+2. **The DMA really consumes.** `hw_ptr` sampled once a second for 20 s:
+   28672, 77824, 126976, ... 966656 - about 49 000 frames a second, with
+   `appl_ptr` staying one period ahead. State `RUNNING` throughout.
+
+3. **DAC volume: 0 is loud, 255 is mute** - the driver's comment, measured. With
+   the camera microphone at fixed gain and the same tone: hw volume 0 gave a
+   1760 Hz component 30x its neighbours, hw volume 255 gave x0.6, hw 128 gave
+   x4.7. So the register is attenuation, not gain.
+
+The old "no sound" conclusion had a mundane cause as well: a player started by
+the test harness was still alive (PID 1888, `libc.so ./opt/gabagool/
+rockbox.m6.candidate`) and held `pcmC0D0p`. That is a harness artefact, not a
+launcher defect - the real launcher uses `flock` on its session lock.
