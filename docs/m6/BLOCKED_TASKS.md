@@ -73,6 +73,13 @@ Fixed in the repo as well: `utils/m6-hosted/m6-gaba-gate.sh` (
 `925436c`) is now version-controlled and host-tested
 (`tests/run-m6-gate-test.sh`), where before it existed only on the device.
 
+Proof, not inference: `ps` shows these as `/system/bin/sh` (its NAME column is
+truncated), so counting them in `ps` output finds none. Reading
+`/proc/<pid>/cmdline` per process gives **437** processes whose command line is
+`/system/bin/sh /data/local/tmp/adb_watchdog.sh`. A `ps | grep adb_watchdog`
+shows 0 — that is the trap that hid this, and the same shape as the guard's own
+bug.
+
 Clears when: the device is rebooted and the fixed keep-alive is installed in
 `/data/adb/service.d/`, then load average is verified single-digit at idle.
 Both are writes to the Magisk hook plus a reboot, so they need the operator.
