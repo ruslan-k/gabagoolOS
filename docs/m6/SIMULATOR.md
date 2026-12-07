@@ -130,3 +130,25 @@ Two things cost an hour each and are worth knowing before writing another
 harness against this API: a play issued before the audio path is up is dropped
 with no error (wait ~12 s after `/api/hello`), and a single `/api/play` plays one
 track and stops - the queue (`&m=queue`, then play the first) is what advances.
+
+## What the simulator cannot do yet: navigate
+
+`/api/cmd?c=shot` saves a real screenshot - `Screenshots/gabagoolOS <date>.png`,
+480x800, and the home screen in it renders completely (status bar with the clock
+and battery, the Music banner, six tiles, the APPS & GAMES header).
+
+Navigation does not work. The port's own command file
+(`<rockbox dir>/sloppy/cmd`, `m6_cmd_poll`) is read on the device and is ignored
+in the simulator: the file is never truncated. The player is alive - it writes
+`battery.csv` and `sloppy.log` in the same directory - but its log stops at
+"database: no changes" about 20 s in and nothing periodic happens after that, so
+the loop that would call `m6_cmd_poll` is parked.
+
+Tried and did not help: making the SDL message loop wait with a 100 ms timeout
+and post a wakeup each time (`button_queue_post(SDLK_UNKNOWN, 0)`). The build was
+fine and the command file still went unread, so the wait is not the SDL queue.
+Reverted rather than kept as dead code.
+
+So: the API drives playback, screenshots show any screen the player happens to
+be on, and moving between screens needs a button map for this target or the
+device itself.
