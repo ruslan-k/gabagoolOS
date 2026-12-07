@@ -30,11 +30,40 @@ Two defects only the device could show, both fixed at `06b37a0`:
 - the supplicant control directory was fatal when absent, and Android has no
   `/run`, so no hosted session could start at all.
 
-**Open, next:** the supervisor recorded `display_ready=0 frames=0` for a run
-whose log plainly contains both markers, so the verdict is `CANDIDATE_FAIL` for
-a session that worked. Either the path the child writes and the path the parent
-reads differ, or the read happens before the writes land; the next step is to
-make the parent keep the descriptor it scanned instead of reopening the name.
+First verdict that matched reality, after one more fix (`fa9150a`):
+
+```
+exit=137 deadline=1 display_ready=1 frames=100 verdict=CANDIDATE_PASS
+sha 926a225d45b2dd12efc05d1b78eb241aed5e2ea8...
+```
+
+Earlier records said `display_ready=0 frames=0`, and the log scan was not to
+blame. The player never exits: it opened the PCM, drew and kept playing, so the
+alarm fired, and the old handler called `_exit(4)` from the signal without
+writing a record. The records that looked like failures were from earlier runs
+that died at the card check. The deadline is now an end condition - the handler
+records that it fired and kills the child - and a pass means the panel came up,
+a frame went out, and the session ended either by exit 0 or by our own deadline.
+A player that hangs before drawing still fails.
+
+### Synthetic card (`fa9150a` + this commit)
+
+`tests/make-synth-card.sh` builds a 32 MB vfat image with seven files of known
+frequency, duration and rate (mp3 440 Hz, flac 554, wav 659, aac 880, vorbis
+1046, opus 1318 at 48 kHz, alac 1760) and a `synth.tsv` of what each should be.
+`--card=DIR` binds it instead of the user's card, under the same vfat check and
+the same read-only remount, so a test session cannot even read their music.
+
+On the device: `mount -o loop,ro` needed `/dev/loop*`, which Magisk does not
+create (only `/dev/block/loop*`); symlinks into `/dev` (a tmpfs, so they vanish
+on reboot) were enough. The session then ran with
+`deadline=1 display_ready=1 frames=1300 verdict=CANDIDATE_PASS`, and the log
+shows `thread: codec created`, `pcm: dma_start`, `pcm: START queued=12288` and
+`pcm: source ended` - one track decoded and played to its end.
+
+Not yet proven: one file per format. The log does not name the track, so
+"played a track" is currently "played the first one". Driving `next` needs the
+command file's path inside the sandbox, which is the next step.
 
 ## 2026-12-07 — candidate launcher and soak monitor, after review (`c2e977d`)
 

@@ -1,0 +1,42 @@
+#!/bin/bash
+# A synthetic card: a small vfat image with one file per format, each a sine of
+# known frequency, duration and rate, so a decode can be judged rather than
+# assumed.  Nothing here is user data and the launcher binds it read-only.
+#
+#   make-synth-card.sh [outdir]      -> <outdir>/synth.img and synth.tsv
+set -eu
+out=${1:-/tmp/synth}
+mkdir -p "$out"
+work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
+mkdir -p "$work/Music"
+
+# 5 s, 440 Hz, stereo 44.1 kHz unless the format says otherwise.
+gen() { local name=$1 freq=$2 rate=$3; shift 3
+    ffmpeg -hide_banner -loglevel error -f lavfi \
+        -i "sine=frequency=$freq:sample_rate=$rate:duration=5" \
+        -ac 2 -ar "$rate" "$@" "$work/Music/$name"; }
+
+gen t1-mp3.mp3    440  44100 -c:a libmp3lame -b:a 192k
+gen t2-flac.flac  554  44100 -c:a flac
+gen t3-wav.wav    659  44100 -c:a pcm_s16le
+gen t4-aac.m4a    880  44100 -c:a aac -b:a 192k
+gen t5-vorbis.ogg 1046 44100 -c:a libvorbis -q:a 5
+gen t6-opus.opus  1318 48000 -c:a libopus -b:a 128k
+gen t7-alac.m4a   1760 44100 -c:a alac
+
+# What each file should be, for the test to compare against.
+: > "$out/synth.tsv"
+for f in "$work"/Music/*; do
+    d=$(ffprobe -hide_banner -loglevel error -show_entries format=duration -of csv=p=0 "$f")
+    r=$(ffprobe -hide_banner -loglevel error -select_streams a:0 -show_entries stream=sample_rate,channels -of csv=p=0 "$f")
+    printf '%s\t%.2fs\t%s\n' "$(basename "$f")" "$d" "$r" >> "$out/synth.tsv"
+done
+
+# 32 MB is plenty for ~2 MB of files and keeps the image quick to build.
+rm -f "$out/synth.img"
+mkfs.vfat -C -F 16 "$out/synth.img" 32768 >/dev/null
+mcopy -i "$out/synth.img" -s "$work/Music" ::/ 2>/dev/null || \
+    for f in "$work"/Music/*; do mcopy -i "$out/synth.img" "$f" "::/Music/"; done
+
+echo "synth.img: $(du -h "$out/synth.img" | cut -f1), $(ls "$work/Music" | wc -l) files"
+cat "$out/synth.tsv"

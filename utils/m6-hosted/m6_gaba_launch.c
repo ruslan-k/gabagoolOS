@@ -421,7 +421,7 @@ int main(int argc,char **argv) {
      * under ROOT.  Nothing else changes, so a candidate is checked exactly as
      * the installed player would be. */
     const char *player="opt/gabagool/rockbox.m6";
-    const char *lockcheck=NULL,*verdictcheck=NULL,*fdcheck=NULL;
+    const char *lockcheck=NULL,*verdictcheck=NULL,*fdcheck=NULL,*card_src=NULL;
     long deadline=120;
     int test=0,inject=0,keep=0;
     for(int i=1;i<argc;i++) {
@@ -432,6 +432,7 @@ int main(int argc,char **argv) {
         else if(!strncmp(argv[i],"--lock-check=",13) && argv[i][13])lockcheck=argv[i]+13;
         else if(!strncmp(argv[i],"--verdict-check=",16) && argv[i][16])verdictcheck=argv[i]+16;
         else if(!strncmp(argv[i],"--fd-check=",11) && argv[i][11])fdcheck=argv[i]+11;
+        else if(!strncmp(argv[i],"--card=",7) && argv[i][7])card_src=argv[i]+7;
         else if(!strncmp(argv[i],"--player=",9) && argv[i][9] && !strstr(argv[i]+9,".."))player=argv[i]+9;
         else return 2;
     }
@@ -623,6 +624,14 @@ int main(int argc,char **argv) {
         int bound = 0;
         snprintf(p,sizeof p,ROOT"/data/mnt");directory(p);
         snprintf(p,sizeof p,ROOT"/data/mnt/sd_0");directory(p);
+        /* A synthetic vfat image instead of the user's card: same vfat check,
+         * same read-only remount, but nothing of theirs is even readable. */
+        if(card_src) {
+            struct statfs fs;
+            if(statfs(card_src,&fs)<0||fs.f_type!=0x4d44||mount(card_src,p,NULL,MS_BIND,NULL)<0)
+                fail("bind synthetic card");
+            bound=1;
+        }
         for(unsigned i = 0; i < sizeof src / sizeof *src && !bound; i++) {
             struct statfs fs;
             if(statfs(src[i],&fs)==0 && fs.f_type==0x4d44 &&
