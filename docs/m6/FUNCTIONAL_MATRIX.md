@@ -42,7 +42,7 @@ This file predates the split and means by **VERIFIED** what [TEST_RESULTS.md](TE
 - **NOT_TESTED** — Physical buttons, touch, gestures, lock.
 - **NOT_TESTED** — Screen sleep, dim/wake and brightness.
 - **NOT_TESTED** — Battery percent, charging, low-battery shutdown.
-- **FAILED** — Installed old build's shutdown: screen dark, process spinning at 99.8% of one core. Candidate software first frame and rollback were verified, but physical shutdown remains NOT_TESTED.
+- **HOST_VERIFIED** (was FAILED on the old installed build) — Shutdown no longer spins: `power_off()` is `sync(); _exit(80)` and `system_reboot()` is `backlight_hw_off(); sync(); _exit(81)` in `system-fiio-m6.c`, both handing off to the root supervisor outside the PID namespace. The `while(1)` that burned 99.8% of a core is now reachable only after `system_exception_wait()`, i.e. after a fatal signal that needs the screen left up. `utils/m6-native/tests/test_shutdown.py` 12/12. Physical shutdown on the device is still **NOT_TESTED**.
 - **NOT_TESTED** — Reboot, cold start, early-boot guards, and recovery after physical poweroff.
 - **VERIFIED** — Root-owned 0600 one-shot Linux handoff from p28 selector (boot `6931fa88…`), auto-return to Android after ~180 s, and consumed flag; this does **not** verify player autostart, full reboot/cold start, audio or screen.
 - **BLOCKED** — Current player autostart: missing persistent `/data/m6-deploy/prod` manifest; gate fails closed on physical M6. See [TEST_RESULTS.md](TEST_RESULTS.md).
