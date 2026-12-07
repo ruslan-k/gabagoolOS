@@ -1213,8 +1213,13 @@ soak longer found the reason:
 - a save would have left `config.cfg.lastgood` behind; there is none, so no
   save happens either.
 
-So the ten-minute idle poweroff cannot be turned off from a file in the
-sandbox, and the soak now sends `tap 240,400` down the command channel every
-five minutes - the exact thing the idle timer watches - and says so in its
-notes. Whether settings persist for a real user in a production session is
-now an explicit open question, not an assumption.
+The `tap 240,400` idea did not work either: the tap landed at 600 s, and the
+player powered off at 600.29 s anyway, so an injected tap is not what the idle
+timer counts.
+
+The real cause is in the launcher, not in `settings.c`: a candidate session
+starts with `rm_rf(scratch)` unless `--keep` is passed (`m6_launch.c:508`), so
+a `config.cfg` placed there beforehand is deleted before the player ever reads
+it. `--keep` exists for exactly this. A soak that needs a setting seeds the
+scratch and passes `--keep`; the earlier "settings do not load" reading was
+wrong and is corrected here.
