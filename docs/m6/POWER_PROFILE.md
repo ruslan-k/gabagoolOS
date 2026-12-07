@@ -146,3 +146,20 @@ Finding which one needs the timer list, and `lv_timer_t` is opaque in this
 build: the probe that walked it did not compile (`invalid use of incomplete
 typedef`), and that attempt was dropped. The next step is a private-API or
 `LV_USE_LOG` build, not another guess.
+
+## Threads, dark idle, measured one by one (2026-12-08)
+
+`/proc/<pid>/task/*/stat` over 20 s with the panel dark and nothing playing,
+after naming our own threads (`m6ui`, `m6pcm` in `/proc/<tid>/comm`):
+
+- `m6ui` (UI loop): 165 user + 62 system ticks = 11.4 % - the biggest single
+  consumer, and the loop is what does it.
+- a Rockbox thread (`m6ui` by inheritance, tid = main + 1): 0 user + 103
+  system = 5.2 %, parked in `rt_sigtimedwait` (wchan `do_sigtimedwait`). That
+  is the hosted tick: `kernel-unix.c` starts a `SIGEV_THREAD` timer at
+  `1000/HZ`, so it wakes ~100 times a second in system time. Not ours to
+  remove without changing the tick rate for the whole player.
+- `m6pcm` (audio writer): 0 ticks. The 1 ms sleep in its loop looked like the
+  culprit and was changed to 20 ms when idle - then measured: nothing moved,
+  because this thread is not the one in `sigtimedwait`. The change was
+  reverted rather than kept on a story.

@@ -8360,6 +8360,14 @@ static void sl_cmd_tap_release(void)
 /* The host reaches the UI through a file beside the log, on the card the
  * player and the host both see: FIFOs cannot cross the player's own mount
  * namespace, files can. One word a line; the file is truncated once acted on. */
+/* Diagnostic only (M6_NO_TIMERS=periodic,wallpaper,coin): which idle timer
+ * keeps the loop at 86 passes a second in the dark.  Not a product switch. */
+bool sl_timer_off(const char *name)
+{
+    const char *list = getenv("M6_NO_TIMERS");
+    return list && strstr(list, name);
+}
+
 static void m6_cmd_poll(void)
 {
     /* A test channel, not an interface: a file on the card must not be able to
@@ -10120,10 +10128,10 @@ static void sloppy_run(void)
          * verdict before deciding the card needs a first scan. */
         if (lib_state == SL_LIB_LOADING)
             banner_show();
-        lv_timer_create(periodic, 250, NULL);
-        lv_timer_create(wallpaper_tick, 33, NULL);   /* ~30 fps live wallpaper */
+        if (!sl_timer_off("periodic")) lv_timer_create(periodic, 250, NULL);
+        if (!sl_timer_off("wallpaper")) lv_timer_create(wallpaper_tick, 33, NULL);   /* ~30 fps live wallpaper */
         lv_timer_create(qp_warmup, 1200, NULL);
-        lv_timer_create(coin_warm, 100, NULL);       /* Flip a Coin's faces, while idle */
+        if (!sl_timer_off("coin")) lv_timer_create(coin_warm, 100, NULL);       /* Flip a Coin's faces, while idle */
         lv_timer_create(up_boot_scan, 8000, NULL);   /* an update at the card's top, once the start has settled */
     }
     else tone_apply_all();               /* back from Classic, whose menus set the EQ and tone their own way */
