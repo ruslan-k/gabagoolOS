@@ -116,9 +116,12 @@ static void art_pause(void) { if (art_thread_id) yield(); }
  * thumbnails are a centre square of it), keeping aspect */
 static uint16_t *stb_fit565(const unsigned char *rgb, int w, int h, int fit, int *ow, int *oh)
 {
-    int short_side = w < h ? w : h;
-    int dw = short_side > fit ? (int)((long)w * fit / short_side) : w;
-    int dh = short_side > fit ? (int)((long)h * fit / short_side) : h;
+    /* Fit inside fit x fit, not "short side = fit".  Scaling by the short
+     * side alone leaves the long side unbounded: a 16666x240 cover (allowed by
+     * the w*h gate) asked for 7.6 MB of pixels to draw 240 px of art. */
+    int long_side = w > h ? w : h;
+    int dw = long_side > fit ? (int)((long)w * fit / long_side) : w;
+    int dh = long_side > fit ? (int)((long)h * fit / long_side) : h;
     if (dw < 1) dw = 1;
     if (dh < 1) dh = 1;
     uint16_t *out = malloc((size_t)dw * dh * 2);
