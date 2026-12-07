@@ -1234,3 +1234,17 @@ player at all - it is a test channel and the goal says so.
 Now the launcher sets `M6_CANDIDATE=1` for a candidate session, `M6_CMD=1`
 marks a debug run, and anything else ignores the file. Same artifact, one
 `getenv` at the top of the poll.
+
+## 2026-12-08 - the first gate was not a gate (chatgpt-use review)
+
+The first cut of the command-channel gate checked `getenv(...) != NULL`, and
+chatgpt-use rejected it: the launcher never cleared the variables it did not
+set, so a production launch that inherited `M6_CANDIDATE` or `M6_CMD` - or an
+empty one, or `0` - would have enabled the channel; and a failed `setenv` in a
+candidate session would have left the tests silently without a channel.
+
+Applied as asked: the launcher `unsetenv`s both marks and, in a candidate
+session, fails the launch if it cannot set `M6_CANDIDATE=1`; the player
+accepts only the exact value `1`. Positive device check is in the soak
+section; the production-path negative check stays open until a production
+install gate exists, and it is written down as such rather than assumed.
