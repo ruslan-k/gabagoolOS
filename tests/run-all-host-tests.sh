@@ -9,6 +9,7 @@ skipped=0
 for t in \
     tests/run-art-suites.sh \
     tests/run-ogg-library-test.sh \
+    tests/run-ota-guard-test.sh \
     utils/m6-hosted/tests/run-launcher-args-test.sh \
     tests/run-soak-monitor-test.sh \
     tests/run-m6-gate-test.sh \

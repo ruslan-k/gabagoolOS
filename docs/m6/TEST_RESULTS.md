@@ -1027,3 +1027,17 @@ inside `su -c` is eaten by the outer shell, so log parsing stays on the host.
 
 Passed on the M6 with a 60 s FLAC card: `burst: 4 -> 9, 5 sent`,
 `transport-test: ok`. Host suite and simulator rebuild: rc=0.
+
+### 2026-12-07 — R1 updater is absent from the M6 build
+
+`apps/SOURCES` already routes `FIIO_M6_LINUX && !SIMULATOR` to the
+`sloppy_ota_m6.c` stub (install false, upload 403, status NOKIE), while the
+simulator keeps the R1 updater.  Verified on the artifacts themselves:
+
+* `m6-arm-active/rockbox.m6`: 0 hits for `rockbox.r1`, `PLAN %s`,
+  `.rockbox/update/`;
+* `sim-build/rockboxui`: 1 / 1 / 16 hits, as expected for the R1 path.
+
+`tests/run-ota-guard-test.sh` now asserts both halves and is part of
+`run-all-host-tests.sh`; it fails if the M6 source routing ever picks the R1
+updater back up or if the ARM artifact grows any R1 OTA marker.
