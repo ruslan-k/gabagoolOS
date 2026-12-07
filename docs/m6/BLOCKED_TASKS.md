@@ -55,17 +55,25 @@ but that file's own command line is `/system/bin/sh
 The test was always true and a new watchdog started every 60 s: 415 orphaned
 `/system/bin/sh` processes, all reparented to a dead PID, all idle in `poll`.
 
-Consequence for the harness: `m6-gaba-gate.sh` walks `/proc/*/fd` and calls
-`readlink` per descriptor. On this device a `fork` costs ~0.25 s and
-`ls -l <fd>` ~0.6 s over `su`, so the gate cannot finish — measured: still
-running after 180 s, and `ps`-based sampling no longer completes either.
+Consequence for the harness: `m6-gaba-gate.sh` walked `/proc/*/fd` with a
+`readlink` per descriptor. A `fork` costs ~0.25 s here (SELinux source-type
+checks), so with ~570 processes and 10k+ descriptors the gate cannot finish —
+measured: still running after 180 s, and `ps`-based sampling no longer completes
+either. That scan now runs one `ls -l <pid>/fd` per process (`925436c`), and the
+gate also refuses to start when load is above 8, so a device in this state is
+rejected instead of measured. It is still untested on the device, because the
+device in this state cannot run anything to completion.
 
 Fixed in the repo: `utils/m6-hosted/adb_watchdog.service.sh` matches the
 watchdog's own tmp path and counts, and `tests/run-adb-watchdog-guard-test.sh`
 proves the new pattern answers 0/1/0 correctly and that the old one matched the
 guard itself.
 
-Clears when: the device is rebooted and the fixed script is installed in
+Fixed in the repo as well: `utils/m6-hosted/m6-gaba-gate.sh` (
+`925436c`) is now version-controlled and host-tested
+(`tests/run-m6-gate-test.sh`), where before it existed only on the device.
+
+Clears when: the device is rebooted and the fixed keep-alive is installed in
 `/data/adb/service.d/`, then load average is verified single-digit at idle.
 Both are writes to the Magisk hook plus a reboot, so they need the operator.
 
