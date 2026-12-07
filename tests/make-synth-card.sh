@@ -10,19 +10,20 @@ mkdir -p "$out"
 work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
 mkdir -p "$work/Music"
 
-# 5 s, 440 Hz, stereo 44.1 kHz unless the format says otherwise.
-gen() { local name=$1 freq=$2 rate=$3; shift 3
+# Each file gets its own duration so the time playback takes to reach its end
+# names the format: a decoder that produced garbage would not land on it.
+gen() { local name=$1 freq=$2 rate=$3 dur=$4; shift 4
     ffmpeg -hide_banner -loglevel error -f lavfi \
-        -i "sine=frequency=$freq:sample_rate=$rate:duration=5" \
+        -i "sine=frequency=$freq:sample_rate=$rate:duration=$dur" \
         -ac 2 -ar "$rate" "$@" "$work/Music/$name"; }
 
-gen t1-mp3.mp3    440  44100 -c:a libmp3lame -b:a 192k
-gen t2-flac.flac  554  44100 -c:a flac
-gen t3-wav.wav    659  44100 -c:a pcm_s16le
-gen t4-aac.m4a    880  44100 -c:a aac -b:a 192k
-gen t5-vorbis.ogg 1046 44100 -c:a libvorbis -q:a 5
-gen t6-opus.opus  1318 48000 -c:a libopus -b:a 128k
-gen t7-alac.m4a   1760 44100 -c:a alac
+gen t1-mp3.mp3    440  44100 12 -c:a libmp3lame -b:a 192k
+gen t2-flac.flac  554  44100 16 -c:a flac
+gen t3-wav.wav    659  44100 20 -c:a pcm_s16le
+gen t4-aac.m4a    880  44100 24 -c:a aac -b:a 192k
+gen t5-vorbis.ogg 1046 44100 28 -c:a libvorbis -q:a 5
+gen t6-opus.opus  1318 48000 32 -c:a libopus -b:a 128k
+gen t7-alac.m4a   1760 44100 36 -c:a alac
 
 # What each file should be, for the test to compare against.
 : > "$out/synth.tsv"

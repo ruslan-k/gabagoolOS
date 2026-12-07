@@ -62,32 +62,30 @@ shows `thread: codec created`, `pcm: dma_start`, `pcm: START queued=12288` and
 `pcm: source ended` - one track decoded and played to its end.
 
 
-### Per-format playback: open, play, but not attributable (`471ea5f` + this)
+### Per-format playback: not verifiable this way (`547c9de` + this)
 
-`--card` now takes one file per image, so a session plays exactly the format on
-the card. Seven sessions, one per image:
+Seven single-format images exist and every session reaches the PCM. The next
+question was whether the file is really played, and the answer is no - not in
+this environment, and the earlier wording in this file ("played a source to its
+end") was wrong.
 
-```
-t1-mp3    rc=0 codec=1 ended=1   t5-vorbis rc=0 codec=1 ended=1
-t2-flac   rc=0 codec=1 ended=1   t6-opus   rc=0 codec=1 ended=1
-t3-wav    rc=0 codec=1 ended=1   t7-alac   rc=0 codec=1 ended=1
-t4-aac    rc=0 codec=1 ended=1
-```
+`source ended` is not tied to the track at all. Files of 12, 16 and 20 seconds,
+and a 200 KB block of random bytes named `.mp3`, all report it at about 3.6 s
+(36, 36, 37, 49 tenths). The log shows why: `START queued=12288` is about 70 ms
+of 44.1 kHz stereo, the buffer drains and the source reports its end. The
+session drew frames and produced no audio stream.
 
-All seven reach the PCM and play a source to its end with no error lines. That
-is a playback lifecycle, and it is **not** evidence of decoding: the negative
-control - an image whose one `t1-mp3.mp3` is 200 KB of random bytes - produces
-the same `codec=1 ended=1`, and takes *longer* (5.1 s against 3.6 s for the real
-file), so neither the counters nor the timing separate a decode from garbage.
-`codec created` is the codec thread starting, not a named codec, and the log
-carries no track path, no codec name and no playback position.
+Sending `toggle` through the command file does start a second stream
+(`START queued` count goes to 2), but the second `source ended` then arrives at
+36.4 s for the 12 s file and 36.6 s for the 32 s one - again a constant, not the
+file's length. So neither the counters, the timing, nor the PCM rate separate
+one format from another: every run resamples to 44100 and the rate field says
+44100 for all of them.
 
-So: `DEVICE_VERIFIED` = "opened, played, ended, no errors, sandbox intact".
-`NOT_TESTED` = "the samples were correct". Making it attributable needs one log
-line per track start carrying path and codec type - which the soak monitor wants
-anyway, since it has no track-change signal either. The hook is `dma_start` in
-`firmware/target/hosted/fiio/fiio_m6/pcm-m6.c:492`, where the current track is
-reachable; it costs a reboot-free image rebuild, not a code change on the device.
+Status: `NOT_TESTED` for playback and decoding, and the reason is recorded here
+so the same three measurements are not repeated. What the device does prove is
+the sandbox: panel, frames, codecs installed, card read-only, scratch-backed
+database, no residue.
 
 Also learned: `next` and `toggle` through the command file do work (the file is
 read and truncated), but against a stopped player they only move the selection,
