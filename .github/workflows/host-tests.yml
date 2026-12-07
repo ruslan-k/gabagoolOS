@@ -1,6 +1,10 @@
 name: host-tests
 
-on: [push, pull_request]
+on:
+  push:
+    # main carries documentation without tests/; a workflow there can only fail
+    branches-ignore: [main]
+  pull_request:
 
 jobs:
   host:
