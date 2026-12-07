@@ -882,3 +882,16 @@ should with the page closing.
 Not covered by this run: the other six formats on the device, XRUN counting,
 damaged-file negative control, and whether a human hears the right thing
 (PHYSICAL_AUDIO_VERIFIED stays with the user).
+
+### 2026-12-07 — command channel still drives playback after the 128-byte buffer
+
+M6, candidate `d62e4b0b…`, card with an MP3 beside an Ogg:
+
+* `play 0` → `play 1 tracks from 0: /Music/t-mp3.mp3`;
+* `shot` → `Screenshots/gabagoolOS 2026-12-07 at 16.14.54.png`, 29219 bytes;
+* the picture shows Now Playing with **t-mp3**, `MP3 33 kbps · 1/1`, `0:01 / 0:03`
+  and the pause glyph (playing).
+
+DEVICE_VERIFIED for the command channel itself (`play`, `shot`); the Ogg beside
+the MP3 in the same folder is still absent from the library (see
+KNOWN_ISSUES).
