@@ -1510,3 +1510,41 @@ commands, `vol=59`; killed the process, started a fresh one - `vol=59` again.
 So the settings file is read back on the next start in the candidate root.
 Status: DEVICE_VERIFIED for the candidate path. The production session (no
 `--keep`, its own root) still has its own copy of this test to do.
+
+## 2026-12-08 - the amplifier is not the missing piece; one control reads backwards
+
+Played the 1760 Hz track at 43 % and 24 % with the camera microphone running
+for 40 s each: the tone is caught at the onset and then not at all, while the
+ring keeps its peak at 2 800-2 900 and `hw_ptr` keeps moving. Same result as
+before, now at a listenable slider position, so this is not the volume curve.
+
+Sampled the ES9018 every two seconds for 24 s of playback: `0x07` 0x80 (play,
+no mute), `0x0f`/`0x10` 0x0f, `0x11` 0xff - nothing changes at the moment the
+sound stops.
+
+One thing does look wrong: `DAC_AMP_POWER__` (tinymix 59) reads `Off >On` for
+the whole of playback and plain `On` once playback has stopped. The amp is
+therefore reporting itself off exactly while it should be driving headphones.
+Next step is to pin that down: read the control before, during and after
+playback with both `tinymix 59` and `amixer -c 0 cget`, and if the driver really
+gates the amp on play, that is the bug.
+
+## 2026-12-08 - the crash screen is ours, and it now says where
+
+`Segmentation fault / addr 00000a66 / hold power to restart` is
+`system-fiio-m6.c`'s SIGSEGV handler, not Android. `0x00000a66` is the faulting
+address, so the access was a byte or a halfword 2 662 bytes into a null pointer -
+a field of a big struct reached through a null pointer, not a call.
+
+The handler now also prints and appends `pc` and `lr` to
+`<root>/sloppy/crash.log`, so the next crash names the instruction instead of a
+screen nobody can photograph (`2b18dcbfdd49`).
+
+Not reproduced: three minutes of `shot`/`wifi`/`bluetooth`/`status`/`next`/
+`prev`/`toggle` while playing left `dmesg`'s crash count unchanged at 2 and no
+`crash.log` appeared.
+
+Separately, the kernel prints `samsung-i2s: Unable to configure i2s gpio as
+default` from our own thread at every playback start - the I2S pins failing to
+switch to the audio function. Worth following for the sound that stops after a
+few seconds.
