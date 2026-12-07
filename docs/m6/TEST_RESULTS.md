@@ -61,9 +61,38 @@ on reboot) were enough. The session then ran with
 shows `thread: codec created`, `pcm: dma_start`, `pcm: START queued=12288` and
 `pcm: source ended` - one track decoded and played to its end.
 
-Not yet proven: one file per format. The log does not name the track, so
-"played a track" is currently "played the first one". Driving `next` needs the
-command file's path inside the sandbox, which is the next step.
+
+### Per-format playback: open, play, but not attributable (`471ea5f` + this)
+
+`--card` now takes one file per image, so a session plays exactly the format on
+the card. Seven sessions, one per image:
+
+```
+t1-mp3    rc=0 codec=1 ended=1   t5-vorbis rc=0 codec=1 ended=1
+t2-flac   rc=0 codec=1 ended=1   t6-opus   rc=0 codec=1 ended=1
+t3-wav    rc=0 codec=1 ended=1   t7-alac   rc=0 codec=1 ended=1
+t4-aac    rc=0 codec=1 ended=1
+```
+
+All seven reach the PCM and play a source to its end with no error lines. That
+is a playback lifecycle, and it is **not** evidence of decoding: the negative
+control - an image whose one `t1-mp3.mp3` is 200 KB of random bytes - produces
+the same `codec=1 ended=1`, and takes *longer* (5.1 s against 3.6 s for the real
+file), so neither the counters nor the timing separate a decode from garbage.
+`codec created` is the codec thread starting, not a named codec, and the log
+carries no track path, no codec name and no playback position.
+
+So: `DEVICE_VERIFIED` = "opened, played, ended, no errors, sandbox intact".
+`NOT_TESTED` = "the samples were correct". Making it attributable needs one log
+line per track start carrying path and codec type - which the soak monitor wants
+anyway, since it has no track-change signal either. The hook is `dma_start` in
+`firmware/target/hosted/fiio/fiio_m6/pcm-m6.c:492`, where the current track is
+reachable; it costs a reboot-free image rebuild, not a code change on the device.
+
+Also learned: `next` and `toggle` through the command file do work (the file is
+read and truncated), but against a stopped player they only move the selection,
+so driving a playthrough that way needs a state machine the player does not
+expose. One file per card is the reliable form.
 
 ## 2026-12-07 — candidate launcher and soak monitor, after review (`c2e977d`)
 

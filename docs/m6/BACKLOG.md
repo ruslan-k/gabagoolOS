@@ -8,6 +8,16 @@ Rule: a source change may be committed with `HOST_VERIFIED`. It is called
 `DEVICE_VERIFIED` only with evidence from the device — and a build, a first
 frame or a successful ALSA write is not that evidence.
 
+
+## P0 — track identity in the log
+
+`pcm-m6.c` logs `dma_start` once per track but not which track, so no test can
+attribute a decode to a format, and `soak-monitor.sh` has no track-change
+signal. Add path and codec type to that line, rebuild the image, and re-run the
+seven single-format cards - the negative control must then differ from the real
+files. Unblocks: per-format playback (currently `NOT_TESTED`), soak track
+progress.
+
 ## P0 — device safety, boot, playback, data
 
 | ID | Task | Status | Evidence / next step |

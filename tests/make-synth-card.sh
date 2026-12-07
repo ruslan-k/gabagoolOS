@@ -41,5 +41,19 @@ mmd -i "$out/synth.img" ::/.gabagoolos-m6
 mcopy -i "$out/synth.img" -s "$work/Music" ::/ 2>/dev/null || \
     for f in "$work"/Music/*; do mcopy -i "$out/synth.img" "$f" "::/Music/"; done
 
+# One image per format as well: a card with a single track plays that track by
+# itself, which is how a decode gets attributed to a format without driving the
+# UI.  4 MB each is enough for one 5 s file.
+mkdir -p "$out/each"
+for f in "$work"/Music/*; do
+    img="$out/each/$(basename "${f%.*}").img"
+    rm -f "$img"
+    mkfs.vfat -C "$img" 4096 >/dev/null
+    mmd -i "$img" ::/.gabagoolos-m6
+    mmd -i "$img" ::/Music
+    mcopy -i "$img" "$f" "::/Music/"
+done
+
 echo "synth.img: $(du -h "$out/synth.img" | cut -f1), $(ls "$work/Music" | wc -l) files"
+echo "each/: $(ls "$out/each" | wc -l) single-format images"
 cat "$out/synth.tsv"
