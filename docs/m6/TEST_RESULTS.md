@@ -1528,3 +1528,23 @@ therefore reporting itself off exactly while it should be driving headphones.
 Next step is to pin that down: read the control before, during and after
 playback with both `tinymix 59` and `amixer -c 0 cget`, and if the driver really
 gates the amp on play, that is the bug.
+
+## 2026-12-08 - the crash screen is ours, and it now says where
+
+`Segmentation fault / addr 00000a66 / hold power to restart` is
+`system-fiio-m6.c`'s SIGSEGV handler, not Android. `0x00000a66` is the faulting
+address, so the access was a byte or a halfword 2 662 bytes into a null pointer -
+a field of a big struct reached through a null pointer, not a call.
+
+The handler now also prints and appends `pc` and `lr` to
+`<root>/sloppy/crash.log`, so the next crash names the instruction instead of a
+screen nobody can photograph (`2b18dcbfdd49`).
+
+Not reproduced: three minutes of `shot`/`wifi`/`bluetooth`/`status`/`next`/
+`prev`/`toggle` while playing left `dmesg`'s crash count unchanged at 2 and no
+`crash.log` appeared.
+
+Separately, the kernel prints `samsung-i2s: Unable to configure i2s gpio as
+default` from our own thread at every playback start - the I2S pins failing to
+switch to the audio function. Worth following for the sound that stops after a
+few seconds.
