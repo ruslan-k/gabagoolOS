@@ -40,6 +40,39 @@ The deploy, guard and boot-gate changes are committed and host-tested, but not
 installed. Installing them means the production path, which is exactly what
 P0-1 exists to avoid until it has been proven.
 
+## P0-0 the device is not measurable: leaked adb watchdogs — BLOCKED_EXTERNAL
+
+Found 2026-12-07, before any test run. The M6 sat at load average 210-248 on a
+4-core part with 7.5 h uptime, and `/proc/stat` showed ~100 % in *system* time
+with idle unchanged. Every test number taken in that state is meaningless.
+
+Cause: `/data/adb/service.d/adb_watchdog.sh` guards itself with
+
+    ! /system/bin/ps | /system/bin/grep -q "[a]db_watchdog.sh"
+
+but that file's own command line is `/system/bin/sh
+/data/adb/service.d/adb_watchdog.sh`, so the pattern matches the guard itself.
+The test was always true and a new watchdog started every 60 s: 415 orphaned
+`/system/bin/sh` processes, all reparented to a dead PID, all idle in `poll`.
+
+Consequence for the harness: `m6-gaba-gate.sh` walks `/proc/*/fd` and calls
+`readlink` per descriptor. On this device a `fork` costs ~0.25 s and
+`ls -l <fd>` ~0.6 s over `su`, so the gate cannot finish — measured: still
+running after 180 s, and `ps`-based sampling no longer completes either.
+
+Fixed in the repo: `utils/m6-hosted/adb_watchdog.service.sh` matches the
+watchdog's own tmp path and counts, and `tests/run-adb-watchdog-guard-test.sh`
+proves the new pattern answers 0/1/0 correctly and that the old one matched the
+guard itself.
+
+Clears when: the device is rebooted and the fixed script is installed in
+`/data/adb/service.d/`, then load average is verified single-digit at idle.
+Both are writes to the Magisk hook plus a reboot, so they need the operator.
+
+Also worth checking while there: whether anything else on this host polls via
+`com.android.commands.content` — the log showed a steady stream of those VM
+starts, which is not normal for an idle player.
+
 ## Device access status
 
 The M6 requires a physical button press to leave Android / select the Linux

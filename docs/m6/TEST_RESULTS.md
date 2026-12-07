@@ -1,5 +1,19 @@
 # M6 test results
 
+## 2026-12-07 — device unusable, so no device measurements
+
+`BLOCKED_EXTERNAL`. The M6 is on ADB (`init.svc.bootanim=stopped`, boot_id
+`c74cdeeb-…`, unchanged all session) but not usable for testing:
+
+- load average 210-248, `/proc/stat` ~100 % system time with idle flat;
+- 415 orphaned `/system/bin/sh` processes from a self-matching keep-alive guard
+  (see BLOCKED_TASKS P0-0);
+- `/proc` walks and `su`-forked commands take minutes; `m6-gaba-gate.sh` did not
+  finish in 180 s.
+
+No playback, UI, latency, memory or power numbers were taken on the device in
+this state, and none are reported. Host tests are unaffected.
+
 ## 2026-12-07 — Ogg cover length and offset (`244827f`)
 
 `HOST_VERIFIED`, Linux host, gcc, no device run.
