@@ -21,7 +21,21 @@ was deployed, and the same loop writes `battery.csv` (its counter is "counted by
 the main loop"), which says the loop does run. Verify the binary first, then
 believe the log.
 
-Rejected for now: "the block is not the loop the sandbox runs".
+Rejected, with evidence: "the block is not the loop the sandbox runs" - no. The
+start was moved into `periodic()`, the `lv_timer` callback that demonstrably runs
+(it writes `battery.csv` and the log every tick), rebuilt with the move verified
+by `grep` on the binary, and a session still left no socket on 4400 and no
+`remote:` line. The call site is not the problem.
+
+What is left to check, in order: whether `sl_log` is open at that moment (it
+opens lazily; the tick that starts the remote may run before the log exists, so
+a failure could be invisible), then instrument `rm_set()` itself - it returns
+before `sl_net_remote_start()` if `sl_net_remote_on()` is already true, and the
+toast it shows on failure is not logged.
+
+The move to `periodic()` was reverted: it did not help and it changes when a
+socket is opened on a real device. Only the errno logging in
+`sl_net_remote_start()` was kept.
 
 So the next attempt is not "fix the bind": it is to start the remote from the
 timer that does run (an `lv_timer` calling `rm_set(1)` once), where both the
