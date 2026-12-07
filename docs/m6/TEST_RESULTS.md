@@ -704,3 +704,23 @@ so skipping past it leaves nothing playing and the title reads "Unknown song".
 
 NOT tested this way: seek, shuffle, repeat, gapless, resume. The synthetic files
 are three seconds long, which is shorter than a reliable measurement window.
+## Seek, on a thirty-second file
+
+The three-second synthetic files are shorter than any seek test needs, so two
+thirty-second files were generated with `ffmpeg` (`t-long-flac.flac`,
+`t-long-mp3.mp3`, 440 and 660 Hz). The tagcache did not see them until its
+database was removed and the player rescanned - "database: no changes" hides a
+new file, which is its own small trap.
+
+```
+play t=7 (t-long-flac):  pos=1393
+seek?ms=20000:           pos=21362
+seek?ms=2000:            pos=3366
+```
+
+HOST_VERIFIED for seek. The parameter is `ms` (`/api/seek?ms=`), not `p` - and
+`/api/vol?v=` for volume, though `c=up`/`c=down` work too.
+
+Note on the numbers: the position advances about 0.72 s per second of wall clock
+in this headless run, so it is not a realtime reference - a seek is proven by the
+jump, not by the rate.
