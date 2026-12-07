@@ -1248,3 +1248,23 @@ session, fails the launch if it cannot set `M6_CANDIDATE=1`; the player
 accepts only the exact value `1`. Positive device check is in the soak
 section; the production-path negative check stays open until a production
 install gate exists, and it is written down as such rather than assumed.
+
+## 2026-12-08 - one hour of idle, and the monitor that called it a failure
+
+Run: candidate `f4c94e38...`, `--keep` with `idle poweroff: 0` seeded, synthetic
+FAT card, no playback, unit on USB at 100 %. Started 1796661291, last sample
+1796664909: 119 samples at 30 s = 59.5 minutes, ended by the monitor, not by
+the player - `power: off` never appeared in the log.
+
+- RSS 10 124 kB and VmHWM 10 760 kB, flat from the first sample to the last
+- threads 4, fds 15, unchanged
+- CPU 11 % of one core, unchanged while the panel was dark
+- SoC 25 C, battery 4193-4194 mV (charging, so the current reading is useless)
+- no XRUN lines, PCM closed throughout
+
+The monitor ended with `ABORT PCM never running (state 'closed') for 3600 s`.
+That is the monitor being wrong, not the run: an idle soak has no PCM to
+advance. `SOAK_MODE=idle` now skips the progress rule and keeps every fault and
+thermal/battery abort; `SOAK_MODE=playback` (the default) still aborts on a
+closed or frozen PCM. Both are covered in `run-soak-monitor-test.sh`, including
+the same closed-PCM file under both modes.

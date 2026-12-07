@@ -15,6 +15,7 @@ chk() { if [ "$2" = "$3" ]; then echo "  ok   $1"; else echo "  FAIL $1: got '$2
 
 run_case() {   # $1 dir, $2 samples, $3 no-progress window
     SOAK_BASE="$1" SOAK_PCM="$1/pcm" SOAK_INTERVAL=1 SOAK_NO_PROGRESS="${3:-4}" \
+        SOAK_MODE="${4:-playback}" \
         SOAK_BATTERY="$1/battery" SOAK_THERMAL="$1/thermal" \
         sh "$mon" "$2"
 }
@@ -130,5 +131,26 @@ out=$(run_case "$d" 2 9 2>&1)
 chk "second monitor refuses to start" "$(echo "$out" | grep -c 'already running as')" "1"
 kill $first $player 2>/dev/null; wait $first 2>/dev/null; wait $player 2>/dev/null; rm -rf "$d"
 
+# ---------------------------------------------------------------------- idle
+# A player that is up and not playing is what an idle soak measures.  The
+# first hour-long idle run was recorded as an abort for exactly this reason.
+d=$(mktemp -d); mkdir -p "$d/logs"
+printf 'state: closed\n' > "$d/pcm"
+sleep 30 & player=$!
+echo "$player" > "$d/soak.pid"
+out=$(run_case "$d" 4 2 idle 2>&1); rc=$?
+chk "idle soak finished" "$(echo "$out" | grep -c '^DONE')" "1"
+chk "idle soak exit 0" "$rc" "0"
+chk "idle soak wrote its rows" "$(($(wc -l < "$d/logs/soak.csv") - 1))" "4"
+kill $player 2>/dev/null; wait $player 2>/dev/null; rm -rf "$d"
+
+# ------------------------------------------- the same file, playback mode
+d=$(mktemp -d); mkdir -p "$d/logs"
+printf 'state: closed\n' > "$d/pcm"
+sleep 30 & player=$!
+echo "$player" > "$d/soak.pid"
+out=$(run_case "$d" 10 2 playback 2>&1); rc=$?
+chk "playback soak still aborts on a closed PCM" "$(echo "$out" | grep -c 'PCM never running')" "1"
+kill $player 2>/dev/null; wait $player 2>/dev/null; rm -rf "$d"
+
 [ "$fail" = 0 ] && echo "all ok" || echo "FAILURES"
-exit "$fail"
