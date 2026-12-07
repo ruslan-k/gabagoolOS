@@ -1268,3 +1268,17 @@ advance. `SOAK_MODE=idle` now skips the progress rule and keeps every fault and
 thermal/battery abort; `SOAK_MODE=playback` (the default) still aborts on a
 closed or frozen PCM. Both are covered in `run-soak-monitor-test.sh`, including
 the same closed-PCM file under both modes.
+
+## 2026-12-08 - the channel gate, on the device
+
+Launcher `l6` sha1 `9186527b...`, player `b7db37f0...` (11 427 036 bytes).
+
+- Started with `M6_CMD=1` exported in the launching shell. The player's own
+  `/proc/<pid>/environ` afterwards holds `M6_CANDIDATE=1` and no `M6_CMD` - the
+  launcher clears what it did not set, as the review asked.
+- `status` written to the command file ran: `status: flags=0 track= pos=0
+  len=0`, then `cmd: status`, and the file went back to 0 bytes.
+- The negative case - the production path - is not tested here: a production
+  launch is `--player=opt/gabagool/rockbox.m6`, and pretending to be production
+  would mean touching the installed binary. It stays open until a production
+  install gate exists, instead of being argued from the candidate run.
