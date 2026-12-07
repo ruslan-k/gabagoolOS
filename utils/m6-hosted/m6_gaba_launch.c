@@ -36,6 +36,12 @@ static void stop_child(int sig) {
     if(child_pid>0)kill(child_pid,SIGKILL);
     errno=saved_errno;
 }
+/* A hung candidate must not hold the session open for ever. */
+static void on_alarm(int sig) {
+    (void)sig;
+    if(child_pid>0)kill(child_pid,SIGKILL);
+    _exit(4);
+}
 static void watch_child(pid_t p) {
     child_pid=p;
     struct sigaction sa={.sa_handler=stop_child};
@@ -116,6 +122,7 @@ static int sha256_file(const char *file, char out[65]) {
         for(;off+64<=n;off+=64) block(buf+off);
         if(off<n){ memcpy(tail,buf+off,n-off); have=n-off; }
     }
+    if(ferror(f)){fclose(f);return -1;}   /* a short read is not a hash of the file */
     fclose(f);
     unsigned long long bits=total*8;
     tail[have++]=0x80;
@@ -348,11 +355,13 @@ int main(int argc,char **argv) {
      * the installed player would be. */
     const char *player="opt/gabagool/rockbox.m6";
     const char *lockcheck=NULL,*verdictcheck=NULL;
+    long deadline=120;
     int test=0,inject=0,keep=0;
     for(int i=1;i<argc;i++) {
         if(!strcmp(argv[i],"--self-test"))test=1;
         else if(!strcmp(argv[i],"--keep-card"))inject=1;
         else if(!strcmp(argv[i],"--keep"))keep=1;
+        else if(!strncmp(argv[i],"--timeout=",10) && atoi(argv[i]+10)>0)deadline=atoi(argv[i]+10);
         else if(!strncmp(argv[i],"--lock-check=",13) && argv[i][13])lockcheck=argv[i]+13;
         else if(!strncmp(argv[i],"--verdict-check=",16) && argv[i][16])verdictcheck=argv[i]+16;
         else if(!strncmp(argv[i],"--player=",9) && argv[i][9] && !strstr(argv[i]+9,".."))player=argv[i]+9;
@@ -377,7 +386,10 @@ int main(int argc,char **argv) {
     char lockpath[512],scratch[512],logpath[512],record[512];
     path_join(lockpath,sizeof lockpath,base,"m6-session.lock");
     path_join(scratch,sizeof scratch,base,"m6-candidate-data");
-    path_join(logpath,sizeof logpath,scratch,"run.log");
+    /* Outside the sandbox: the candidate owns the writable directory it is
+     * chrooted into, so a log there could be replaced or turned into a FIFO
+     * after it was written.  Here it cannot reach the path at all. */
+    path_join(logpath,sizeof logpath,base,"m6-session-log");
     path_join(record,sizeof record,base,"m6-candidate-session.log");
 
     struct stat expected;
@@ -401,8 +413,15 @@ int main(int argc,char **argv) {
     if(candidate) {
         /* The previous run's data is wiped only while the lock is ours, so a
          * live session's files are never touched. */
-        if(!keep)rm_rf(scratch);
+        struct stat st;
+        if(lstat(scratch,&st)==0) {
+            /* --keep kept whatever was there; a symlink would send every write
+             * below somewhere else entirely. */
+            if(!S_ISDIR(st.st_mode)){errno=ENOTDIR;fail("candidate scratch is not a directory");}
+            if(!keep)rm_rf(scratch);
+        }
         if(mkdir(scratch,0775)<0 && errno!=EEXIST)fail("candidate scratch");
+        if(lstat(scratch,&st)<0||!S_ISDIR(st.st_mode))fail("candidate scratch after mkdir");
         if(chown(scratch,0,1023)<0)fail("candidate scratch owner");
         /* The artifact's identity, not a path someone may overwrite later. */
         if(sha256_file(player_path,candidate_sha256)<0)fail("candidate sha256");
@@ -417,6 +436,10 @@ int main(int argc,char **argv) {
     if(p>0) {
         close(ready[1]);
         watch_child(p);
+        struct sigaction al={.sa_handler=on_alarm};
+        sigemptyset(&al.sa_mask);
+        if(sigaction(SIGALRM,&al,NULL)<0)fail("alarm handler");
+        alarm((unsigned)deadline);
         if(sigprocmask(SIG_UNBLOCK,&blocked,NULL)<0)fail("unblock signals");
         char marker;ssize_t n;
         do n=read(ready[0],&marker,1);while(n<0 && errno==EINTR);
@@ -425,6 +448,7 @@ int main(int argc,char **argv) {
          * running; kill it and still reap it, so the status is never 0. */
         if(n<0)kill(p,SIGKILL);
         int rc=wait_child(p);
+        alarm(0);
         if(candidate) {
             int up=0,frames=0;
             int pass = candidate_verdict(rc,logpath,&up,&frames);
@@ -537,6 +561,16 @@ int main(int argc,char **argv) {
            mount(NULL,p,NULL,MS_BIND|MS_REMOUNT|MS_RDONLY|MS_NOSUID|MS_NODEV,0) < 0)
             fail("card read-only");
     }
+    if(candidate) {
+        /* Dropping capabilities removes CAP_DAC_OVERRIDE, but the player is
+         * still uid 0 and the installed binary is root-owned with the write
+         * bit set: ordinary permission, not a capability.  Without this a
+         * candidate bug overwrites the production player.  The scratch, the
+         * card, /sys and /proc are separate mounts and keep their own flags. */
+        if(mount(ROOT,ROOT,NULL,MS_BIND,NULL)<0)fail("root bind");
+        if(mount(NULL,ROOT,NULL,MS_BIND|MS_REMOUNT|MS_RDONLY|MS_NOSUID|MS_NODEV,0)<0)
+            fail("root read-only");
+    }
     if(chroot(ROOT)<0 || chdir("/")<0)fail("chroot");
     /* Android mounts the SD as 0770 media_rw: keep only that group before capset. */
     gid_t media_rw=1023;
@@ -586,6 +620,11 @@ int main(int argc,char **argv) {
         /* The kernel-side musl via the ld-musl-armhf.so.1 symlink dies inside
          * _start (SEGV_ACCERR) on this firmware; loading the same libc
          * explicitly with a relative program path works. */
+        /* Only the two backlight descriptors and stderr cross into the exec:
+         * an inherited writable descriptor is a way out of the sandbox that
+         * no mount flag covers. */
+        for(int fd=3;fd<256;fd++)
+            if(fd!=M6_BRIGHTNESS_FD&&fd!=M6_POWER_FD&&fd!=STDERR_FILENO)close(fd);
         char relative[PATH_MAX];
         snprintf(relative,sizeof relative,"./%s",player);
         execl("/lib/libc.so","libc.so",relative,(char *)NULL);
