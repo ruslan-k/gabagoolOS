@@ -232,3 +232,30 @@ audiohw-m6.c is therefore UNVERIFIED, not proven - a person with the unit in
 their ears is needed for one A/B (15 vs 200 vs 0).
 
 PHYSICAL_AUDIO_VERIFIED stays open; DEVICE_PLAYBACK_VERIFIED is unchanged.
+
+### 2026-12-07 — no analog output even at full codec volume
+
+Headphones confirmed plugged (`/sys/class/switch/h2w/state = 1`) and held
+against the Brio microphone.  With `play 0` on the 60 s 554 Hz FLAC:
+
+* PCM `RUNNING`, `hw_ptr` climbing (102400 -> 1904640);
+* codec registers read back over debugfs: `0x0f`/`0x10` = `00 00` (max volume,
+  0 = loud, 0xff = mute), so the DAC is not muted and not attenuated;
+* driver log shows `es9018_mute mute=0` plus `SNDRV_PCM_TRIGGER_START`;
+* 20 x `volup` (software volume) changed nothing;
+* recordings at 15/100/200/0/255, both channels set, show room noise
+  (peaks 190-365 Hz) but 554 Hz at 0.6-3.3x noise - no tone.
+
+Trap found on the way: `tinymix "Master Playback Volume" 200 200` answers
+`invalid value for index 1` and applies only the left channel, leaving the
+right at `0xff` (mute).  The working syntax is `200,200`.  Every earlier
+"volume sweep" that used two space-separated values was therefore half-muted.
+
+State restored: `Master Playback Volume 15,15`, mixer levels 0, AP1/CP1 Off.
+
+Conclusion: the digital path is proven up to the codec, and the codec reports
+full volume with mute off, yet the analog output is silent.  This is now the
+only open audio item and it is hardware/driver level, not ALSA routing.
+Next diagnostic if it is picked up again: boot the stock Android side and
+diff the same ES9018 register file while it plays, which shows what the
+vendor driver sets that Rockbox does not.
