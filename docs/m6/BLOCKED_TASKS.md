@@ -28,12 +28,27 @@ exit 2; a valid candidate path gets past parsing). Process supervision was not
 rewritten: `m6_gaba_launch` already does it and `launcher_lifecycle_test` already
 proves it (80/81 propagate, SIGTERM to a stuck child yields 137 with ESRCH).
 
-Still needed before a first candidate run, per review: a `flock()` shared with
-production so two sessions cannot race; `HOME`/`TMPDIR` pointing at a scratch
-directory instead of `/usr/data` (the line is `setenv("HOME","/usr/data",1)`);
-the card bound read-only; and a session record with candidate SHA-256, session
-id and exit status that emits `CANDIDATE_PASS`, never an ACCEPTED/RESTORED
-production state.
+All four review requirements are now in the launcher:
+
+- isolation (`00d87df`): a non-default `--player` binds
+  `/data/m6-candidate-data` over `/usr/data`, so settings, caches and any
+  library database stay out of the user's configuration;
+- exclusion (`00d87df`): `mkdir("/data/m6-candidate-run")` is the lock — `flock`
+  is unusable here (Android's sh gets EBADF), and `mkdir` with EEXIST would let
+  the loser through. The parent removes it after `wait_child`, so a child killed
+  by a signal cannot leave it behind;
+- record (`bbc5e66`): one line per session in `/data/m6-candidate-session.log`,
+  `<sha256> player=<path> exit=<rc> verdict=CANDIDATE_PASS|CANDIDATE_FAIL`.
+  SHA-256 is computed in the launcher; checked against `sha256sum` on 0/1/55/56/
+  64-byte and 100 KB inputs;
+- read-only card (`7e1ce7f`): a candidate's card mount is remounted
+  `MS_RDONLY`.
+
+What is left before the first physical run is no longer code: a candidate build
+has to be placed under the device root, and the device has to be reachable
+(load 275 at last contact, needs a reboot the operator has to perform).
+Nothing here writes a production marker, so a session cannot look like an
+ACCEPTED state.
 
 Clears when: either
 1. the session uses `m6-gaba-launch`'s own supervision (it already forks,
