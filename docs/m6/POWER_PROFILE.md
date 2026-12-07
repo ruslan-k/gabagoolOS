@@ -1,0 +1,89 @@
+# Power profiling on the FiiO M6
+
+Status: **profiler and method in place, no baseline yet.** The unit has been
+on USB at 100 % since the audio work, so no honest discharge numbers exist.
+
+## Telemetry that is actually there
+
+| Node | Unit | Notes |
+|------|------|-------|
+| `power_supply/sec-fuelgauge/voltage_avg` | mV (4194) | preferred voltage |
+| `power_supply/battery/voltage_now` | uV (4194000) | fallback, same value |
+| `power_supply/battery/current_avg` | uA | reads 0 while charging/full |
+| `power_supply/battery/current_now` | uA | fallback |
+| `power_supply/battery/capacity` | % | coarse, never the only evidence |
+| `power_supply/battery/temp` | 0.1 °C | battery |
+| `thermal/thermal_zone1/temp` | m°C (35000) | SoC zone `therm_zone0` |
+| `cpu0/cpufreq/scaling_cur_freq` | kHz | cluster 0 only; the Exynos 7270 has four cores, `cpu4` does not exist |
+| `graphics/fb0/blank` | 0/1 | reads back empty through the sandbox shell, see gaps |
+| `backlight/pwm_backlight/brightness` | raw | empty until the panel is on |
+| `net/wlan0/operstate` | text | `up` / `down` |
+| `rfkill/rfkill0/state` | 0/1 | Bluetooth |
+
+Absent nodes stay **empty** in the CSV. A `0` means a measured zero.
+`sec-fuelgauge/energy_now` and `power` exist but return nothing on this
+kernel, so energy is integrated from voltage × current instead.
+
+## Profiler
+
+`utils/m6-hosted/power-profile.sh LABEL [SECONDS] [INTERVAL]` runs on the
+device, appends to `/data/local/tmp/power-<label>.csv` (override with
+`POWER_OUT`), one row per interval, integer sleeps only. It prints its own
+CPU cost at the end (`self N.NN% CPU over Ns`; 0.0 % measured over 4-5 s).
+
+Columns: `ts,run,label,tag,artifact,volt_mv,curr_ma,pwr_mw,cap_pct,`
+`batt_temp_c,cpu_temp_c,cpu0_mhz,cpu4_mhz,load1,scr_state,scr_bright,wifi,bt,`
+`player_pid,player_rss_kb,player_fds,player_thr,pcm_state,hw_ptr`.
+
+Run it as root through the usual `su -c`, for example:
+
+```
+POWER_RUN=$(git rev-parse --short HEAD) \
+POWER_ARTIFACT=$(sha256sum rockbox.m6.candidate | cut -d' ' -f1) \
+POWER_TAG=playback-screen-on \
+sh /data/local/tmp/pp.sh playback 900 5
+```
+
+`tests/run-power-profile-test.sh` builds a fake sysfs tree and asserts the
+unit conversions (uA→mA, uV→mV), the sign of a charging current, the mW
+arithmetic, and that missing nodes stay empty. It runs in
+`tests/run-all-host-tests.sh`.
+
+## Method for real numbers
+
+1. Same charge band (start each run at the same %, e.g. 80→70), same room
+   temperature, same brightness, same output route and volume, same files,
+   same Wi-Fi/BT state, same governor.
+2. Warm up 2-3 minutes, then measure 5-15 minutes steady state; repeat each
+   important scenario at least three times.
+3. Never measure on USB. ADB over Wi-Fi is allowed only if the Wi-Fi cost is
+   identical between the two scenarios being compared and is documented.
+4. Scenarios: system idle; player idle screen on; player idle screen off;
+   local playback screen on; local playback screen off; per-codec playback;
+   library scan; album-art decode; scrolling.
+5. Report average power, incremental power against the matching baseline,
+   total energy, and energy per operation for short jobs. Do not sum
+   incremental numbers across subsystems.
+
+## Gaps and proxy metrics
+
+- Screen state and brightness read back empty under the sandbox shell even
+  for uid 0 (`[ -r ]` is false for sysfs there, and `cat` of
+  `fb0/blank` has returned empty intermittently). Until a native reader is
+  added, screen state is a documented proxy from the test scenario, not a
+  measurement.
+- `cpu4` is not a real core on this SoC; the column stays empty and must not
+  be read as "cluster offline".
+- Fuelgauge current is 0 while charging; never record a charging run as a
+  discharge baseline.
+- Suspend does not exist on M6 yet; screen-off numbers are with the CPU
+  running, so they are an upper bound.
+
+## Baseline table
+
+| Date | Artifact | Scenario | Avg mW | Notes |
+|------|----------|----------|--------|-------|
+| — | — | — | — | pending a real discharge run |
+
+Nothing is claimed for the upstream R1 sleep-mode figures; they were measured
+on different hardware.
