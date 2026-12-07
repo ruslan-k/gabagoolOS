@@ -9,7 +9,7 @@ set -eu
 test_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 repo=$(CDPATH= cd -- "$test_dir/../../.." && pwd)
 work=$(mktemp -d "${TMPDIR:-/tmp}/sloppy-meta.XXXXXX")
-[ -n "$KEEP_WORK" ] || trap 'rm -rf "$work"' EXIT HUP INT TERM
+[ -n "${KEEP_WORK:-}" ] || trap 'rm -rf "$work"' EXIT HUP INT TERM
 mkdir -p "$work/bin" "$work/build" "$work/seeds" "$work/gen"
 # Xcode's ASan runtime: the Command Line Tools' hangs before main on macOS 27
 [ -d /Applications/Xcode.app ] && export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
@@ -37,7 +37,8 @@ B="$work/build"
 # A failed configure looks like "objs: cannot find apps/" further down, which
 # reads as a broken script rather than a missing dependency. Say it plainly.
 (cd "$B" && "$repo/tools/configure" --target=hibyr1 --type=d >configure.log 2>&1 \
- && make -j8 >make.log 2>&1) || { echo "configure/make failed, see $B/configure.log"; exit 1; }
+ && cp "$repo/lib/skin_parser/tag_table.c" "$repo/lib/skin_parser/tag_table.h" "$B/" \
+ && make -j8 >make.log 2>&1) || { echo "configure/make failed, see $B/configure.log and $B/make.log"; exit 1; }
 [ -f "$B/lib/libfixedpoint.a" ] || { echo "no $B/lib/libfixedpoint.a after build"; exit 1; }
 $CC $san -O1 -w -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=0 -std=gnu99 \
     -DROCKBOX -DMEMORYSIZE=12 -DHIBY_R1 -DTARGET_ID=124 '-DTARGET_NAME="hibyr1"' -DAPPLICATION -D__PCTOOL__ -DDBTOOL -DDEBUG \
