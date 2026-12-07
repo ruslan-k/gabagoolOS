@@ -724,3 +724,18 @@ HOST_VERIFIED for seek. The parameter is `ms` (`/api/seek?ms=`), not `p` - and
 Note on the numbers: the position advances about 0.72 s per second of wall clock
 in this headless run, so it is not a realtime reference - a seek is proven by the
 jump, not by the rate.
+
+### Shuffle and repeat, same instrument
+
+```
+shuffle: false -> true -> false -> true     (c=shuffle, read from /api/now)
+repeat:  0 -> 1 -> 2 -> 0                   (c=repeat; 1 = all, 2 = one)
+```
+
+HOST_VERIFIED. `/api/now` reports both (`"shuffle":true,"repeat":2`), so the
+state is read back rather than assumed from the tap.
+
+Still NOT tested: gapless and resume. Gapless needs two files whose boundary is
+seamless and an audio capture to prove there is no gap - the player's own `pos`
+cannot show a 30 ms silence. Resume needs a real restart of the player, which in
+the simulator means a fresh process and the same card.
