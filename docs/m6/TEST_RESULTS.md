@@ -1431,3 +1431,27 @@ Consequence: earlier "no tone in the recording" results are **not evidence** of
 analog silence. They are evidence that this capture path hears nothing. The
 question of whether the M6's analog output works stays open until a listener
 or a working recorder is available.
+
+## 2026-12-08 - the digital chain is a faithful copy, and the DAC volume convention is measured
+
+Three things that were assumptions are now measurements.
+
+1. **The ring carries the source, not a quiet version of it.** The synthetic
+   track is 60 s of 1760 Hz; decoding it on the host gives peak 2896, RMS
+   2047.5. Dumping the ring on the device at 3 s and at 20 s of the same
+   playback gives peak 2896, RMS 2041 and 2052. Same bytes, twenty seconds
+   apart, so the writer is neither starving nor drifting.
+
+2. **The DMA really consumes.** `hw_ptr` sampled once a second for 20 s:
+   28672, 77824, 126976, ... 966656 - about 49 000 frames a second, with
+   `appl_ptr` staying one period ahead. State `RUNNING` throughout.
+
+3. **DAC volume: 0 is loud, 255 is mute** - the driver's comment, measured. With
+   the camera microphone at fixed gain and the same tone: hw volume 0 gave a
+   1760 Hz component 30x its neighbours, hw volume 255 gave x0.6, hw 128 gave
+   x4.7. So the register is attenuation, not gain.
+
+The old "no sound" conclusion had a mundane cause as well: a player started by
+the test harness was still alive (PID 1888, `libc.so ./opt/gabagool/
+rockbox.m6.candidate`) and held `pcmC0D0p`. That is a harness artefact, not a
+launcher defect - the real launcher uses `flock` on its session lock.
