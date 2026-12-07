@@ -15,6 +15,7 @@ chk() { if [ "$2" = "$3" ]; then echo "  ok   $1"; else echo "  FAIL $1: got '$2
 
 run_case() {   # $1 dir, $2 samples, $3 no-progress window
     SOAK_BASE="$1" SOAK_PCM="$1/pcm" SOAK_INTERVAL=1 SOAK_NO_PROGRESS="${3:-4}" \
+        SOAK_BATTERY="$1/battery" SOAK_THERMAL="$1/thermal" \
         sh "$mon" "$2"
 }
 
@@ -90,6 +91,44 @@ echo "$player" > "$d/soak.pid"
 out=$(run_case "$d" 10 2 2>&1)
 chk "no PCM at all aborts" "$(echo "$out" | grep -c 'PCM never running')" "1"
 kill $player 2>/dev/null; wait $player 2>/dev/null; rm -rf "$d"
+
+# --------------------------------------------------- thermal and battery aborts
+d=$(mktemp -d); mkdir -p "$d/logs" "$d/battery"
+echo 80000 > "$d/thermal"; echo 50 > "$d/battery/capacity"
+printf 'state: RUNNING\ntstamp      : 1.0\n' > "$d/pcm"
+sleep 20 & player=$!
+echo "$player" > "$d/soak.pid"
+out=$(run_case "$d" 6 9 2>&1)
+chk "thermal abort fires" "$(echo "$out" | grep -c 'soc')" "1"
+kill $player 2>/dev/null; wait $player 2>/dev/null; rm -rf "$d"
+
+d=$(mktemp -d); mkdir -p "$d/logs" "$d/battery"
+echo 5 > "$d/battery/capacity"
+printf 'state: RUNNING\ntstamp      : 1.0\n' > "$d/pcm"
+sleep 20 & player=$!
+echo "$player" > "$d/soak.pid"
+out=$(run_case "$d" 6 9 2>&1)
+chk "battery abort fires" "$(echo "$out" | grep -c 'battery 5%')" "1"
+kill $player 2>/dev/null; wait $player 2>/dev/null; rm -rf "$d"
+
+# --------------------------------------------------- a second monitor is refused
+d=$(mktemp -d); mkdir -p "$d/logs"
+(
+    i=0
+    while [ "$i" -lt 40 ]; do
+        i=$((i + 1))
+        echo "M6_PRESENT frames=$((i * 5))" >> "$d/logs/soak.log"
+        printf 'state: RUNNING\ntstamp      : %s.0\n' "$i" > "$d/pcm"
+        sleep 0.3
+    done
+) & player=$!
+echo "$player" > "$d/soak.pid"
+SOAK_BASE="$d" SOAK_PCM="$d/pcm" SOAK_INTERVAL=1 SOAK_BATTERY="$d/battery" SOAK_THERMAL="$d/thermal" \
+    sh "$mon" 8 > "$d/first.out" 2>&1 & first=$!
+sleep 1
+out=$(run_case "$d" 2 9 2>&1)
+chk "second monitor refuses to start" "$(echo "$out" | grep -c 'already running as')" "1"
+kill $first $player 2>/dev/null; wait $first 2>/dev/null; wait $player 2>/dev/null; rm -rf "$d"
 
 [ "$fail" = 0 ] && echo "all ok" || echo "FAILURES"
 exit "$fail"

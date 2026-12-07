@@ -1041,3 +1041,25 @@ simulator keeps the R1 updater.  Verified on the artifacts themselves:
 `tests/run-ota-guard-test.sh` now asserts both halves and is part of
 `run-all-host-tests.sh`; it fails if the M6 source routing ever picks the R1
 updater back up or if the ARM artifact grows any R1 OTA marker.
+
+### 2026-12-07 - soak monitor: atomic lock, real CLK_TCK, thermal/battery aborts
+
+`soak-monitor.sh` now claims its single-instance lock with `mkdir` (two
+monitors started together cannot both win), computes CPU from utime+stime
+over the measured elapsed time with the kernel's CLK_TCK (getconf is absent on
+the M6, so 100 is the verified fallback: a busy loop for 6 s moved 601 ticks),
+treats `hw_ptr` as the progress signal ahead of tstamp and frames, leaves
+missing frames telemetry empty instead of 0, and aborts on battery <= 10 %,
+battery >= 45 C or SoC >= 75 C.
+
+Two Android shell facts this depended on, both measured on the device:
+
+* `${12}` is `$1` followed by a literal `2` - positional parameters past nine
+  need `shift`;
+* `tail -1` and `head -1` are silently wrong in toybox (they print the whole
+  input and exit 0); only `tail -n 1` / `head -n 1` work.
+
+Tests: `run-soak-monitor-test.sh` gained thermal and battery abort cases and a
+second-monitor case; all pass. Device smoke with a fake player and a fake PCM
+node wrote header + 4 clean rows, frames and hw_ptr populated, CPU 0 % for a
+sleeping player.
