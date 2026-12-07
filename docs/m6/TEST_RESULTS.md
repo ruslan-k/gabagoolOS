@@ -1502,3 +1502,11 @@ range (0 dB at 100 %, about -38 dB at 0 %), so a slider at half way is a
 listenable level instead of -40 dB. Measured after: 100 % still gives full
 scale (peak 2910, -21.0 dBFS, the file's own level). The level step itself is
 untouched - key presses still move one Rockbox step.
+
+## 2026-12-08 - settings survive a restart, and the volume change does too
+
+Two runs of the candidate in a row: first reported `vol=99`, then 30 `voldown`
+commands, `vol=59`; killed the process, started a fresh one - `vol=59` again.
+So the settings file is read back on the next start in the candidate root.
+Status: DEVICE_VERIFIED for the candidate path. The production session (no
+`--keep`, its own root) still has its own copy of this test to do.
