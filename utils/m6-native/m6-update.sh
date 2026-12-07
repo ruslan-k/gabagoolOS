@@ -125,7 +125,12 @@ bak_sha=$(remote_sha1 "$BAK")
 say "backup: $BAK, sha1 verified"
 
 devroot "cp -p $TMP $NEW" || die "staging copy failed"
-devroot "chmod 755 $NEW" || die "could not make the staged binary executable"
+# The launcher refuses a player it does not own: pushed files belong to the
+# adb shell user, so the mode and the owner are set here, not inherited.
+devroot "chown 0:0 $NEW" || { devroot "rm -f $NEW $TMP" || true; die "could not make the staged binary root-owned"; }
+devroot "chmod 755 $NEW" || { devroot "rm -f $NEW $TMP" || true; die "could not make the staged binary executable"; }
+owner_mode=$(devroot "stat -c %u:%a $NEW" | tr -d ' \r')
+[ "$owner_mode" = "0:755" ] || { devroot "rm -f $NEW $TMP" || true; die "staged binary is '$owner_mode', expected '0:755'"; }
 staged_sha=$(remote_sha1 "$NEW")
 [ "$staged_sha" = "$local_sha1" ] || { devroot "rm -f $NEW $TMP" || true; die "staged copy has sha1 '$staged_sha', expected $local_sha1"; }
 devroot "sync" || die "pre-commit sync failed; nothing was replaced"
@@ -137,6 +142,8 @@ devroot "sync" || recovery "replacement flushed badly; target state unknown. Bac
 
 done_sha=$(remote_sha1 "$TARGET")
 ok_sha1 "$done_sha" || recovery "could not read the target back; not guessing a rollback. Backup at $BAK"
+done_mode=$(devroot "stat -c %u:%a $TARGET" | tr -d ' \r')
+[ "$done_mode" = "0:755" ] || say "warning: $TARGET is '$done_mode', the launcher wants '0:755'"
 if [ "$done_sha" = "$local_sha1" ]; then
     devroot "rm -f $TMP" || true
     say "INSTALLED: $TARGET, sha1 verified $done_sha"

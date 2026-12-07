@@ -52,6 +52,13 @@ case $1 in
           fi ;;
       esac
     fi
+    case $inner in
+      "chown 0:0 "*)
+        [ -e "$FAKE/chown_fails" ] && { echo "chown: Operation not permitted" >&2; exit 1; }
+        echo yes > "$FAKE/owned"; echo "chown" >> "$FAKE/calls"; exit 0 ;;
+      "stat -c %u:%a "*)
+        if [ -e "$FAKE/owned" ]; then echo "0:755"; else echo "1000:755"; fi; exit 0 ;;
+    esac
     mapped=$(printf %s "$inner" | sed "s| /| $FAKE/fs/|g; s|^/|$FAKE/fs/|")
     sh -c "$mapped"
     ;;
@@ -150,6 +157,21 @@ chk "backup holds the old bytes" "$(cat "$tmp/fs/data/local/br/opt/gabagool/$bak
 chk "backup sha1 matches what was replaced" "$(sha1sum "$tmp/fs/data/local/br/opt/gabagool/$bakf" | cut -d' ' -f1)" "$old_sha"
 chk "no staging left behind" "$(ls "$tmp/fs/data/local/br/opt/gabagool" | grep -c '\.new-')" "0"
 chk "no temp left on the device" "$(ls "$tmp/fs/data/local/tmp" | grep -c 'm6-update-')" "0"
+
+
+# 11: the owner/mode the launcher requires is set, and a chown failure aborts
+rm -f "$tmp/owned" "$tmp/calls" "$tmp"/fs/data/local/br/opt/gabagool/rockbox.m6.bak-*
+printf 'old-player' > "$P"; chmod 755 "$P"; rm -f "$tmp/owned"
+touch "$tmp/chown_fails"
+out=$(run "$tmp" $(args "$tmp") --apply)
+chk "chown failure refused" "$?" "1"
+chk "chown failure left the old binary" "$(cat "$P")" "old-player"
+chk "chown failure left no staging" "$(ls "$tmp/fs/data/local/br/opt/gabagool" | grep -c '\.new-')" "0"
+rm -f "$tmp/chown_fails"
+out=$(run "$tmp" $(args "$tmp") --apply)
+chk "chown was called on the staged file" "$(grep -c chown "$tmp/calls" 2>/dev/null)" "1"
+chk "install with chown exits 0" "$?" "0"
+chk "installed bytes correct after chown path" "$(cat "$P")" "new-player-bytes"
 
 rm -rf "$tmp"
 [ "$fail" = 0 ] && echo "all ok" || echo "FAILURES"

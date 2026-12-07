@@ -8368,6 +8368,10 @@ bool sl_timer_off(const char *name)
     return list && strstr(list, name);
 }
 
+/* What the idle loop saw last, for the test channel's status line: a rate
+ * measured without the probe's own writes, which change the thing measured. */
+static unsigned m6_last_wait;
+
 static void m6_cmd_poll(void)
 {
     /* A test channel, not an interface: a file on the card must not be able to
@@ -8470,9 +8474,11 @@ static void m6_cmd_poll(void)
         /* One line in the log instead of scraping the UI: the test needs the
          * track, the position and the decoder flags, not a picture. */
         struct mp3entry *id3 = audio_current_track();
-        sl_log("status: flags=%x track=%s pos=%lu len=%lu",
+        sl_log("status: flags=%x track=%s pos=%lu len=%lu loops=%lu wait=%u dark=%d",
                audio_status(), id3 ? id3->path : "-",
-               id3 ? id3->elapsed : 0UL, id3 ? id3->length : 0UL);
+               id3 ? id3->elapsed : 0UL, id3 ? id3->length : 0UL,
+               (unsigned long)bl_loops, (unsigned)m6_last_wait,
+               sl_power.mode == SL_POWER_DARK);
     }
     else if (!strncmp(w, "tap ", 4))
     {
@@ -10347,6 +10353,7 @@ static void sloppy_run(void)
         bool deep = !busy && !wallpaper_screen_dark && lib_state == SL_LIB_READY && !art_pending &&
                     touch_idle(now);
         bl_loops++;
+        m6_last_wait = wait;
         if (wallpaper_screen_dark) touch_dark_poll();
         /* With the touch reader stopped, a timer still due within two
          * frames is a page drawing its own animation (a canvas, a ticker):
