@@ -1,5 +1,25 @@
 # M6 test results
 
+## 2026-12-07 — attach ordering (`23a0215`)
+
+`SOURCE_VERIFIED`; no device run (M6 at load 212, P0-0).
+
+Review of `0ae241c` found two faults, both confirmed by reading the code:
+
+- `sl_art_apply_scaled_async()` returns "queued", but `album_big_cover()`
+  deleted the note under the box immediately. A job that then failed left the
+  box blank.
+- a slow job let `album_big_poll()` draw the full-size picture without removing
+  the thumbnail, so the two stacked.
+
+Fixed where the picture lands: `sc_poll()` clears non-image children at attach,
+and `album_big_poll()` deletes the thumbnail it replaces. `sc_poll()` is shared,
+so every async caller gets the same guarantee.
+
+Not covered: no test exercises the attach ordering — `art_scaled_test.c` would
+be the place, and it cannot run here (needs `../build-support/compile-sloppy.log`).
+That is the open gap for this change.
+
 ## 2026-12-07 — big cover off the UI thread (`0ae241c`)
 
 `SOURCE_VERIFIED` on the device path, `HOST_VERIFIED` for the pieces that can
