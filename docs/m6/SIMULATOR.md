@@ -89,3 +89,18 @@ The limit of the measurement: the player resets `pos` to 0 when a track ends and
 a 0.5 s poll cannot see the last sample, so the check asks for 80% of the length
 rather than the end. A codec that decoded two thirds of a file and then failed
 would pass it.
+
+## Headless
+
+The window is optional and, on a machine someone is using, unwanted:
+
+```sh
+SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy ./rockboxui --root <root>
+```
+
+Playback is unaffected - a 3 s FLAC through the remote API reports
+`playing:true` and `pos` 743 -> 1439 -> 2182 -> 2879 ms - and nothing appears on
+screen. With a real window on this host, two players can end up alive at once
+(each `pkill` missed the other), the second cannot bind 4400, and the API then
+describes the wrong process: `playing:false, pos:0` while the other one plays.
+Kill and verify zero before starting; that mistake cost an hour.
