@@ -205,3 +205,41 @@ Dark idle is now ~11 % of a core (6 % UI + 5 % the hosted tick), down from
 ~16.4 %. Playback after the change, same build, from the synthetic card:
 `play 0` -> `flags=1 track=/Music/t1-mp3.mp3 pos=1699 len=5041`, then
 `pos=3762`, then the track ended normally.
+
+## Suspend: offered by the kernel, not taken yet (2026-12-08)
+
+Read-only survey (nothing enabled, nothing written):
+
+- `/sys/power/state` = `freeze mem` - both states exist. There is no `pm_test`,
+  no `mem_sleep`; the suspend path is the Android one (`wake_lock`,
+  `wake_unlock`, `blocking_cpd`, `autosleep=off`).
+- Wake sources that could bring it back: `s2mpw01-power-keys` and `gpio_keys`
+  both have `power/wakeup = enabled`; the touchscreen does not. `s2mp-rtc`
+  exposes `wakealarm`, and `/proc/interrupts` has a live `s2mpw01 rtc-alarm1`
+  line - the timer interrupt exists, it just has never been asked to wake
+  anything.
+- Recovery assets: `/dev/watchdog` and `/dev/watchdog0` exist, and
+  `/sys/fs/pstore` holds `console-ramoops`, `dmesg-ramoops-0`,
+  `pmsg-ramoops-0` from the last boot - so a failed resume would leave a trace.
+- `suspend_stats` reports zero failures of every kind, i.e. Android has never
+  tried and failed here; there is no history to learn from.
+
+Independent review (chatgpt-use) of a proposed 60 s RTC-wake suspend said: do
+not write `mem` on the only device. Reasons, all of which check out against the
+survey above:
+
+- direct `echo mem` bypasses Android's suspend-blocker sequence
+  (`wakeup_count` read, write back, then `mem`), and Android can abort or
+  immediately re-suspend;
+- the vendor kernel's RTC wake routing is unproven on this board, so the alarm
+  is not a guaranteed deadline;
+- no demonstrated stock suspend/resume baseline exists, so a failure could not
+  be told apart from a regression we caused;
+- DECON and ES9018 resume paths are unverified, and audio resume failure has
+  already been a live class of bug here.
+
+Verdict: **BLOCKED_EXTERNAL** for hardware suspend, and the energy work stays in
+the CPU/wakeup domain until a stock suspend baseline exists. The staged path, if
+it is ever taken, is: stock Android sleep with the player stopped (prove
+suspend/resume in the kernel log), RTC alarm while awake (prove the IRQ delta),
+Android-managed timed wake, `freeze`, and only then `mem`.
