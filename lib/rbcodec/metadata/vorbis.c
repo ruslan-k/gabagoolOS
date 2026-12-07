@@ -62,9 +62,9 @@ static bool file_read_page_header(struct ogg_file* file)
         return false;
     }
         
-    if (memcmp("OggS", buffer, 4))
+    if (memcmp("OggS", buffer, 4) || buffer[4] != 0)
     {
-        return false;
+        return false;               /* not Ogg, or a stream version this parser does not know */
     }
 
     /* Skip pattern (4), version (1), flags (1), granule position (8),
