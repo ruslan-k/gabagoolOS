@@ -122,3 +122,27 @@ That rules out "LVGL redraws a hidden screen" as the explanation and points at
 per-pass work in the main loop instead. The next run starts the same artifact
 with `M6_PROBE_LOG=1`, which makes the loop print its own per-section
 timings (`LAP(1)` power, `LAP(2)` LVGL, `LAP(3)` art); no rebuild needed.
+
+## Measured: dark idle costs 16 % of a core, and one clamp did not help
+
+Two artifacts, same sandbox, same synthetic card, panel dark (`backlight=1`),
+PCM closed, window 80-100 s after launch, CPU from `/proc/<pid>/stat`:
+
+- `b7db37f0...` (no clamp): utime 235, stime 93 ticks of 100 Hz over 20 s
+  -> 11.8 % user + 4.7 % system = 16.4 %
+- `c2d64b99...` (a one-line clamp: `if (deep && ticks < 1) ticks = 1;`):
+  utime 240, stime 88 -> 16.4 %
+
+No difference, so the clamp was reverted rather than kept as decoration. The
+probe run explains why: with `deep 1, anims 0` the loop still measures
+`wait` 1-5 ms and runs ~86 passes/s; with the clamp it sleeps 10 ms per pass
+and still runs the same number of passes, because the deadline is what drives
+it. So some LVGL timer is due every few milliseconds in the dark - 30 fps
+wallpaper tick, the 40 ms appearance and Bluetooth refreshes, the 90 ms power
+redraw and the 250 ms periodic are the candidates, and none of them alone is
+1-5 ms.
+
+Finding which one needs the timer list, and `lv_timer_t` is opaque in this
+build: the probe that walked it did not compile (`invalid use of incomplete
+typedef`), and that attempt was dropped. The next step is a private-API or
+`LV_USE_LOG` build, not another guess.
