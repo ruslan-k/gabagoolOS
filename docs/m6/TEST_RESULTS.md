@@ -1346,3 +1346,18 @@ Host tests cover the failing-`chown` branch (33 checks).
 
 Lesson recorded where it belongs: a sha1 read-back proves the bytes, not that
 the file can be executed by the loader that owns the rules.
+
+## 2026-12-08 - playback still works with the coin gate
+
+Same candidate build that carries the dark gate: synthetic card on loop5,
+`play 0` over the test channel, three status reads two seconds apart -
+
+```
+[24.82] cmd: play 0
+[26.78] status: flags=1 track=/Music/t1-mp3.mp3 pos=1699 len=5041 loops=2928 wait=3 dark=0
+[28.80] status: flags=1 track=/Music/t1-mp3.mp3 pos=3762 len=5041 loops=3088 wait=3 dark=0
+[30.82] status: flags=0 track= pos=0 len=0
+```
+
+Position advances, the track ends on its own, and the screen-on path (where the
+coin warm-up still runs) is unaffected.
