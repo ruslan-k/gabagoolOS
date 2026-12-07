@@ -38,6 +38,7 @@ frame or a successful ALSA write is not that evidence.
 | P1-10 | Art worker lifetime, join and cleanup | `HOST_VERIFIED` | Real and fixed (`e952138`): when a picture worker finished but nobody polled it, `sl_pic_start()` freed the pixels and reset the state without joining, so the thread's stack was never released. glibc reuses the `pthread_t`, so the thread count stays at 1 and 40 iterations show nothing — over 1500 the old code takes RSS from 2.7 MB to 21 MB. `run-pic-reuse-test.sh` drives the real start/poll pair; RED on the old code, flat now. Also removed the `abandoned` field, which was never set. Still open: no cancel path at all — `sloppy_files.inc` refuses a second start with `SL_PIC_BUSY` rather than cancelling the first, so leaving the screen mid-decode means waiting it out (bounded by the 12 Mpx / memory gate). |
 
 | P1-11 | Shutdown/reboot handoff without a busy loop | `TODO` | Capless player exits 80/81 → supervisor → power; needs a device run. |
+| P1-12 | `art_scaled_test.c` cannot run: no simulator build here | `BLOCKED_EXTERNAL` (local) | The test includes `sloppy_art.c` whole, so it needs `config.h` from a configured build plus `../build-support/build-sim`. Neither exists here: no `config.h` for any target, no `build-support/` at all. Fails the same way on unmodified HEAD, so an environment gap, not a regression - but it is why `23a0215` and `a1e422a` ship untested. Unblocks with `tools/configure` for a simulator target plus a build. |
 
 ## P2 — functionality, UX, documentation
 
