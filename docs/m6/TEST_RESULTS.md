@@ -662,3 +662,23 @@ rounds, not dropouts: a sample taken just after a track ends sees
 `playing:false` before the next begins. What this does not prove is that the
 audio was continuous or correct - only that the player never stalled while it
 said it was playing, and that nothing grew.
+## Candidate artefact identity, checked on the device
+
+`/data/m6-candidate-session.log` after a session whose candidate was built from
+`97abfb2`:
+
+```
+c4978ff15360f25015163570c75fed9d1ff0d2d75e58daf6d6c7b24632823065 player=opt/gabagool/rockbox.m6.candidate ...
+```
+
+and `sha256sum` of that build on the host is
+`c4978ff15360f25015163570c75fed9d1ff0d2d75e58daf6d6c7b24632823065`. Same bytes,
+so the supervisor records the artefact it actually ran, not a neighbour.
+
+That matters because an earlier record carried `926a225d...` - the *production*
+player's hash - under the same `player=...candidate` name. That was not a
+launcher defect: the file at that path was then a copy of the production binary,
+because the pushes into the root-owned directory had not landed. The hash told
+the truth about the bytes even when the name did not.
+
+DEVICE_VERIFIED.
