@@ -1,0 +1,29 @@
+#!/bin/bash
+# Every host test in one place, so "the suite passes" means one command.
+# Suites that skip (no ffmpeg, no sanitizer runtime) report 77 and are counted
+# as skipped, never as a pass.
+set -u
+cd "$(dirname "$0")/.."
+fail=0
+for t in \
+    tests/run-art-suites.sh \
+    utils/m6-hosted/tests/run-launcher-args-test.sh \
+    tests/run-soak-monitor-test.sh \
+    tests/run-m6-gate-test.sh \
+    tests/run-adb-watchdog-guard-test.sh \
+    tests/run-adb-watchdog-lock-test.sh
+do
+    printf '%-46s ' "$(basename "$t")"
+    out=$(bash "$t" 2>&1); rc=$?
+    case $rc in
+        0)  echo ok ;;
+        77) echo SKIP ;;
+        *)  echo "FAIL (rc=$rc)"; fail=1
+            printf '%s\n' "$out" | grep -E "FAIL|failure" | head -5 | sed 's/^/      /' ;;
+    esac
+done
+python3 -m unittest discover -s utils/m6-native/tests -p 'test_*.py' >/dev/null 2>&1 \
+    && echo "m6-native/tests (unittest)                          ok" \
+    || { echo "m6-native/tests (unittest)                          FAIL"; fail=1; }
+[ "$fail" = 0 ] && echo "all host tests pass" || echo "FAILURES"
+exit "$fail"
