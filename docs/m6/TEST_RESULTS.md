@@ -1282,3 +1282,23 @@ Launcher `l6` sha1 `9186527b...`, player `b7db37f0...` (11 427 036 bytes).
   launch is `--player=opt/gabagool/rockbox.m6`, and pretending to be production
   would mean touching the installed binary. It stays open until a production
   install gate exists, instead of being argued from the candidate run.
+
+## 2026-12-08 - the binary replacement has a tool, and a fake device to prove it
+
+`utils/m6-native/m6-update.sh`: one binary, one tree, dry run by default; it
+refuses a wrong model/board, a wrong sha256, a missing target, too little free
+space, and a flat battery that is not charging. Install order is push -> verify
+sha1 -> back up -> verify the backup's sha1 -> rename -> read the sha1 back;
+a read-back that matches neither the old nor the new binary restores the backup
+and fails.
+
+Host: `tests/run-m6-update-test.sh` drives it against a fake `adb` with a fake
+device tree (15 checks: dry run, bad sha, wrong model, missing target, flat
+battery, charging override, happy path, backup bytes and backup sha1). It is in
+`run-all-host-tests.sh`, so CI runs it.
+
+Device: candidate tree, `alpha.2 -> alpha.1 -> alpha.2`, each step read-back
+verified, backups `rockbox.m6.candidate.bak-1796668378` (alpha.2 bytes) and
+`.bak-1796668398` (alpha.1 bytes) left in place. The production path was not
+touched - the tool takes `--root`, and pretending to be production is not a
+test.
