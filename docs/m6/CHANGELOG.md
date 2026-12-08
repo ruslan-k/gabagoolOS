@@ -4,6 +4,32 @@ M6 versions are their own scheme: `v<upstream>-m6-alpha.N`, then `-beta.N`,
 `-rc.N`, and only a fully verified build loses the suffix. A pre-release says
 what is unverified in its own notes; this file records what changed.
 
+## v1.2.9-m6-alpha.5 - 2026-12-08
+
+Pre-release. See `MANIFEST.txt` in the package for the exact source commit and
+player sha256.
+
+Changed:
+- Hide apps and games, ported from upstream 1.5: `apps.txt` keeps the existing
+  order, then a `-` line, then the hidden ids. An older reader stops at `-`, so
+  it still reads a valid order. In "Arrange apps and games", the eye button or
+  a row tap hides an app; a hidden app is drawn dimmed there and skipped on the
+  home screen. The host test covers the old and new file formats, round-trip,
+  duplicates, out-of-range ids and a too-small buffer; the simulator test hides
+  Files, restarts, and shows it still hidden. The UI path is HOST_VERIFIED, not
+  DEVICE_VERIFIED.
+- Test command channel: a take is truncated before it is unlinked, and an
+  empty or undeletable take no longer blocks the next command. One tap used to
+  be replayed many times, which also made the hide toggle appear to do nothing.
+  `run-cmd-channel-test.sh` proves one command runs once and a two-line burst
+  runs twice.
+- Test infrastructure: simulator tests wait for the generated library instead
+  of assuming a fixed scan time, tolerate a slow runner in the art-scaled wait,
+  and stop a simulator that ignores TERM.
+
+Analog output, physical mute, the M6 installer/recovery path and a full
+playback soak remain unverified; this stays a pre-release.
+
 ## v1.2.9-m6-alpha.4 - 2026-12-08
 
 Pre-release. See `MANIFEST.txt` in the package for the exact source commit and
