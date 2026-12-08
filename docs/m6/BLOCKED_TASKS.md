@@ -142,10 +142,15 @@ Linux mode, which needs a physical button press.
 
 ## Device access status
 
-The M6 requires a physical button press to leave Android / select the Linux
-boot. Work that needs Linux-mode SSH (SSH on `127.0.0.1:32222`) cannot start
-unattended. Work that needs only host builds and simulator runs is unaffected,
-and that is where the backlog below continues.
+The M6 selects Linux with a marker file, not a button menu: arm
+`/cache/compasos/boot-once` (or the persistent default) and power-cycle the
+device; the p28 selector reads it. A one-shot boot returns to Android after
+180 s. Work that needs an interactive Linux session cannot start unattended
+without arming that marker first, and the production gate still refuses an
+uncommitted player (see TEST_RESULTS, 2026-12-08). Work that needs only host
+builds and simulator runs is unaffected, and that is where the backlog below
+continues.
+
 ## P1-12 art_scaled_test.c — the harness eats a build log from another machine
 
 `apps/sloppy/tests/run-art-scaled-test.sh` does not compile anything itself: it
