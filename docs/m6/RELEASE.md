@@ -1,17 +1,19 @@
-# Cutting a pre-release
+# Cutting a stable release
 
 ```sh
 export PATH=<buildroot>/output/host/bin:$PATH
 make -C m6-arm-active -j8
+M6_STABLE_GATE=verified \
 utils/m6-native/make-release.sh --player ../m6-arm-active/rockbox.m6 \
-    --version v1.2.9-m6-alpha.1
+    --version v1.2.9-m6
 ```
 
-The script refuses a dirty tree (the identity would be wrong) and refuses a
-name that is not a pre-release. It writes `dist/<version>/` with the player,
-`SHA256SUMS` and a manifest carrying the artifact hash, the repository commit
-at packaging time, the upstream base and target, and the pre-release status.
+The script refuses a dirty tree, every `-alpha`/`-beta`/`-rc` name, and a
+stable name unless `M6_STABLE_GATE=verified` is set by the caller. It writes
+`dist/<version>/` with the player, `SHA256SUMS` and a manifest carrying the
+artifact hash, the repository commit at packaging time, the upstream base and
+target, and the release status.
 
-Nothing here proves the artifact runs: a Stable name needs the hardware,
-installation and recovery gates from `docs/m6/` first, and the analog audio
-output is still unverified.
+Nothing here proves the artifact runs: `M6_STABLE_GATE=verified` is only the
+caller's assertion that the hardware, installation, update/rollback and
+regression gates in `docs/m6/` passed. Do not set it for an untested build.

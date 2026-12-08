@@ -1,7 +1,7 @@
 #!/bin/sh
 # make-release.sh's identity: manifest, checksum and tarball agree; a dirty
-# tree and a "stable" name are refused. Runs in a throwaway git repository so
-# the real checkout can be dirty.
+# tree, a pre-release name and a stable name without the gate assertion are
+# refused. Runs in a throwaway git repository so the real checkout can be dirty.
 set -eu
 repo=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 work=$(mktemp -d "${TMPDIR:-/tmp}/m6-release.XXXXXX")
@@ -17,27 +17,30 @@ printf 'dist*\n' > "$work/.gitignore"
     git config user.name test
     git add .
     git commit -qm init
-    utils/m6-native/make-release.sh --player player --version v1.2.9-m6-alpha.9 --out dist >/dev/null
+    M6_STABLE_GATE=verified utils/m6-native/make-release.sh --player player --version v1.2.9-m6 --out dist >/dev/null
 )
-stage="$work/dist/v1.2.9-m6-alpha.9"
+stage="$work/dist/v1.2.9-m6"
 [ -f "$stage/rockbox.m6" ] && [ -f "$stage/MANIFEST.txt" ] && [ -f "$stage/SHA256SUMS" ] || { echo "FAIL: release files missing"; exit 1; }
 sha=$(sha256sum "$stage/rockbox.m6" | cut -d' ' -f1)
 grep -qx "sha256: $sha" "$stage/MANIFEST.txt" || { echo "FAIL: manifest sha does not match"; exit 1; }
 grep -qx "repo_commit_at_packaging: $(git -C "$work" rev-parse HEAD)" "$stage/MANIFEST.txt" || { echo "FAIL: manifest commit does not match"; exit 1; }
 grep -q "upstream_target: v1.5 6b6db49326069b4c8f53fd8b6005b12a90f0dc4c" "$stage/MANIFEST.txt" || { echo "FAIL: upstream identity missing"; exit 1; }
 (cd "$stage" && sha256sum -c SHA256SUMS >/dev/null) || { echo "FAIL: SHA256SUMS does not verify"; exit 1; }
-tar -tzf "$work/dist/v1.2.9-m6-alpha.9.tar.gz" | grep -qx "v1.2.9-m6-alpha.9/rockbox.m6" || { echo "FAIL: tarball lacks the player"; exit 1; }
+tar -tzf "$work/dist/v1.2.9-m6.tar.gz" | grep -qx "v1.2.9-m6/rockbox.m6" || { echo "FAIL: tarball lacks the player"; exit 1; }
 
-if (cd "$work" && utils/m6-native/make-release.sh --player player --version v1.2.9-m6-alpha.9 --out dist2 >/dev/null 2>&1); then
+if (cd "$work" && M6_STABLE_GATE=verified utils/m6-native/make-release.sh --player player --version v1.2.9-m6 --out dist2 >/dev/null 2>&1); then
     : # a clean tree is allowed to package again
 else
     echo "FAIL: a clean tree could not package"; exit 1
 fi
 printf 'dirty\n' >> "$work/player"
-if (cd "$work" && utils/m6-native/make-release.sh --player player --version v1.2.9-m6-alpha.9 --out dist3 >/dev/null 2>&1); then
+if (cd "$work" && M6_STABLE_GATE=verified utils/m6-native/make-release.sh --player player --version v1.2.9-m6 --out dist3 >/dev/null 2>&1); then
     echo "FAIL: a dirty tree was packaged"; exit 1
 fi
 if (cd "$work" && utils/m6-native/make-release.sh --player player --version v1.2.9-m6 --out dist4 >/dev/null 2>&1); then
-    echo "FAIL: a stable name was accepted"; exit 1
+    echo "FAIL: a stable name was accepted without the gate"; exit 1
 fi
-echo "PASS: release manifest, checksum, tarball, dirty-tree and stable-name checks"
+if (cd "$work" && M6_STABLE_GATE=verified utils/m6-native/make-release.sh --player player --version v1.2.9-m6-alpha.9 --out dist5 >/dev/null 2>&1); then
+    echo "FAIL: a pre-release name was accepted"; exit 1
+fi
+echo "PASS: release manifest, checksum, tarball, dirty-tree, gate and pre-release checks"
