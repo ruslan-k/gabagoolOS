@@ -34,6 +34,10 @@
 #include "kernel.h"
 #include "panic.h"
 
+#ifndef SYS_clock_gettime
+#define SYS_clock_gettime 263   /* arm EABI time32; some musl headers hide it */
+#endif
+
 /* This kernel logs an entire register dump for each unsupported time64 syscall.
  * shortcut: ARM time32 ends in 2038; use a time64-capable kernel before then. */
 _Static_assert(sizeof(long) == 4 && sizeof(time_t) == 8 &&

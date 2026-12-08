@@ -1813,3 +1813,17 @@ upstream target, `SHA256SUMS`, the tarball member and that a dirty tree and a
 stable version name are refused. It avoids the real checkout so it also runs
 when that checkout has uncommitted work. HOST_VERIFIED; it does not prove an
 ARM binary boots.
+
+## 2026-12-08 - the ARM player now builds from a clean checkout in CI
+
+`tools/configure --target=fiiom6linux --type=n` plus the Bootlin
+`armv7-eabihf--musl--stable-2024.02-1` toolchain (GCC 12.3) builds
+`rockbox.m6` from a clean tree. Two runs produced the same 11,451,624-byte
+binary, SHA-256 `da10447f2e789d83ac86878249fce356890d51e83bba68a4fe7e03aebfea15fe`;
+`file` says ARM EABI5, and the R1 updater guard strings are absent.
+
+One portability fix was needed: Bootlin's musl headers hide the time32
+`SYS_clock_gettime`, so `pcm-m6.c` defines it as 263, the M6 kernel's actual
+clock syscall. The new `cross` CI job performs this build and runs the guard.
+This is SOURCE/HOST verified only; the clean binary has not been booted on the
+M6.
