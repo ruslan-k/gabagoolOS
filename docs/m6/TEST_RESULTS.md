@@ -1913,4 +1913,7 @@ also found and fixed a real test-channel defect: `m6_cmd_file()` now
 truncates the take before unlinking it, and `m6_cmd_poll()` no longer returns
 while an empty or undeletable take exists, so one command is not replayed many
 times. A two-second click at the row produced one `cmd: tap` line and one
-state change, not three. The UI path is not yet `DEVICE_VERIFIED`.
+state change, not three. `tests/run-cmd-channel-test.sh` now starts its own
+simulator and proves one `status` command runs once and a two-line burst runs
+twice; it is part of `run-all-host-tests.sh`. The UI path is not yet
+`DEVICE_VERIFIED`.
