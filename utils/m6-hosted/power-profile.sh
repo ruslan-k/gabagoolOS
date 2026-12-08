@@ -178,9 +178,12 @@ while :; do
     cpu=$(cpu_cs || echo ''); prof_ms=
     if [ -n "$cpu" ] && [ -n "$cpu0" ]; then prof_ms=$(( (cpu - cpu0) * 10 )); fi
 
-    # Energy drawn from the battery: only a discharge sample counts, and the
-    # gauge's negative current is turned into a positive consumption.
-    if [ "$valid" = 1 ] && [ "$dt" -gt 0 ]; then
+    # Energy drawn from the battery: only a discharge sample counts.  The
+    # status node, not ac/online, says whether the cell is draining: this
+    # kernel reports ac/online=0 while USB is charging.
+    discharge=0
+    [ "$bstat" = "Discharging" ] && discharge=1
+    if [ "$valid" = 1 ] && [ "$discharge" = 1 ] && [ "$dt" -gt 0 ]; then
         a=$pwr_uw
         [ "$a" -lt 0 ] && a=$((-a))
         [ "$a" -gt 0 ] && [ "$pwr_uw" -lt 0 ] && e_uj=$((e_uj + a * dt))

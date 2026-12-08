@@ -75,7 +75,10 @@ arithmetic, and that missing nodes stay empty. It runs in
 - `cpu4` is not a real core on this SoC; the column stays empty and must not
   be read as "cluster offline".
 - Fuelgauge current is 0 while charging; never record a charging run as a
-  discharge baseline.
+  discharge baseline. `ac/online` also reads 0 while USB is charging on this
+  kernel, so the profiler gates accumulated energy on
+  `battery/status=Discharging`, not on `ac/online`. A row can still have a
+  valid mW sample while charging; it adds no mWh.
 - Suspend does not exist on M6 yet; screen-off numbers are with the CPU
   running, so they are an upper bound.
 
