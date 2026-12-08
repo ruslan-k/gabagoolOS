@@ -127,7 +127,7 @@ progress.
 |----|------|--------|
 | P3-1 | Compiler flags: LTO, dead-code elimination, NEON | `TODO` — only with measurements |
 | P3-2 | Scroll/frame pacing tuning | `TODO` — needs baseline numbers |
-| P3-3 | The three suites needing ffmpeg or a sanitizer runtime skip silently as passes | `HOST_VERIFIED` | `d0fcb3a`: they exit 77 and `tests/run-art-suites.sh` reports SKIP separately from ok, exiting 77 when anything skipped. Fifteen-a-minute check that a skipped suite is not counted as passing. |
+| P3-3 | The three suites needing ffmpeg or a sanitizer runtime skip silently as passes | `CLEARED 2026-12-08` | They exit 77 and the suite reports SKIP separately; CI now builds the simulator and installs ffmpeg, and a skip fails the job. Run `48009535714` is green with no skips. |
 | P3-4 | `stb_start()` leaks its buffer when the bytes are not an image | `NOT_A_DEFECT` | Every `return` after the `malloc` at sloppy_art.c:242 has a `free` on the way out (lines 257, 266, 269, 280) — the `if (!ok)` at 268 catches both the stb rejection and the memory refusal. Checked by enumerating every exit of the function, not by reading one branch. The leak-shaped path looked real because `ok = ok && stbi_info...` reads as if only one outcome reaches the free below it. |
 
 ## P0 - analog audio: compare the codec register file with stock Android
@@ -175,14 +175,14 @@ next session. That is the sandbox doing its job, not a player defect. What is
 still unproven is persistence in a *production* session, where the store is
 the card and nothing wipes it.
 
-## The art tests need three things, not one
+## CLEARED - art tests build in CI from the simulator
 
-`run-art-*-test.sh` skip with "no compile-sloppy.log", which reads as if the
-log were the only missing piece. It also wants `clang` on PATH (hardcoded,
-not `${CC:-cc}`) and a configured simulator tree for `build-sim` headers.
-Both scripts now say so in the skip line. Removing the dependency properly
-means building the simulator in CI and taking the flags from `make -n`, not
-from a saved log; until then the skip is honest but the coverage is absent.
+`run-art-*-test.sh` no longer need `compile-sloppy.log` or a hardcoded
+`clang`: `art-test-flags.sh` uses `${CC:-cc}` and the current `sim-build`. The
+GitHub workflow builds that simulator in a sibling directory (Ubuntu 22.04,
+SDL2), then runs the whole suite with no skip tolerance. Run `48009535714` is
+green: simulator build, regression suite, documentation links. A skip still
+exits 77 and fails the job, so a green workflow cannot hide absent coverage.
 
 ## Idle CPU: 86 passes a second in the dark, timer not identified
 
