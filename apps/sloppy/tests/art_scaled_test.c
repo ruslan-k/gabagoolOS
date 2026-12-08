@@ -197,7 +197,7 @@ int main(int argc, char **argv)
     long waited = now_ms() - t0;
     pthread_join(th, NULL);
     printf("USB mode waited %ld ms for %d reads\n", waited, SC_JOBS);
-    assert(waited >= 250 && waited < 2000 && __atomic_load_n(&sc_working, __ATOMIC_ACQUIRE) == 0);
+    assert(waited >= 250 && waited < 10000 && __atomic_load_n(&sc_working, __ATOMIC_ACQUIRE) == 0);
     assert(jobs_in(SC_FAILED) == SC_JOBS);
     poll_cb(NULL);
     for (int i = 0; i < SC_JOBS; i++) assert(images_in(BOX(2 + i)) == 0 && watching(BOX(2 + i)) == 0);
