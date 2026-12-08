@@ -223,6 +223,10 @@ struct sound_settings_info
 #include "es9018.h"
 #elif defined(HAVE_ES9218)
 #include "es9218.h"
+#elif defined(HAVE_FIIO_M6_CODEC)
+/* Before the generic SDL branch: a simulator built for this target must use
+ * the same volume range and mute-at-the-bottom the device uses. */
+#include "fiiom6_codec.h"
 #elif (CONFIG_PLATFORM & PLATFORM_ANDROID)
 #include "android_codec.h"
 #elif ((CONFIG_PLATFORM & (PLATFORM_SDL | PLATFORM_CTRU)) | defined(RG_NANO))
@@ -239,8 +243,6 @@ struct sound_settings_info
 #include "xduoolinux_codec.h"
 #elif defined(HAVE_FIIO_LINUX_CODEC)
 #include "fiiolinux_codec.h"
-#elif defined(HAVE_FIIO_M6_CODEC)
-#include "fiiom6_codec.h"
 #elif defined(HAVE_EROSQ_LINUX_CODEC)
 #include "erosqlinux_codec.h"
 #elif defined(HAVE_TLV320AIC3104)

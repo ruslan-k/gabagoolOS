@@ -144,6 +144,12 @@ while [ "$sample" -lt "$MAX_SAMPLES" ]; do
     frames=""; fault=""
     if [ -f "$LOG" ]; then
         size=$(wc -c < "$LOG" 2>/dev/null | tr -d ' ')
+        # A rotated or truncated log is shorter than where we were reading: start
+        # again from the top instead of ignoring everything until it grows back
+        # past the old offset, which would drop this run's faults on the floor.
+        if [ -n "$size" ] && [ "$size" -lt "$log_off" ]; then
+            log_off=0
+        fi
         if [ -n "$size" ] && [ "$size" -ge "$log_off" ]; then
             new=$(tail -c +$((log_off + 1)) "$LOG" 2>/dev/null)
             frames=$(printf '%s\n' "$new" | sed -n 's/.*M6_PRESENT frames=\([0-9]*\).*/\1/p' | tail -n 1)

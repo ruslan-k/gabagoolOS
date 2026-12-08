@@ -70,6 +70,35 @@ out=$(run_case "$d" 3 4 2>&1); rc=$?
 chk "old XRUN does not abort a new run" "$(echo "$out" | grep -c '^DONE')" "1"
 kill $player 2>/dev/null; wait $player 2>/dev/null; rm -rf "$d"
 
+# ------------------------------------------------------------ log rotated
+# A log rotated mid-run must not swallow this run's faults. The old file is big
+# (so the remembered offset is big); the new one only ever holds the fault and
+# never outgrows that offset, which is exactly the case a plain offset reading
+# gets wrong.
+d=$(mktemp -d); mkdir -p "$d/logs"
+i=0
+while [ "$i" -lt 60 ]; do
+    echo "M6_PRESENT frames=$((1000 + i))" >> "$d/logs/soak.log"
+    i=$((i + 1))
+done
+(
+    i=0
+    while [ "$i" -lt 30 ]; do
+        i=$((i + 1))
+        if [ "$i" -eq 3 ]; then
+            mv "$d/logs/soak.log" "$d/logs/soak.log.1"
+            : > "$d/logs/soak.log"
+        fi
+        [ "$i" -ge 4 ] && echo "XRUN at hw_ptr 900" >> "$d/logs/soak.log"
+        printf 'state: RUNNING\ntstamp      : %s.0\ndelay       : 100\n' "$i" > "$d/pcm"
+        sleep 0.3
+    done
+) & player=$!
+echo "$player" > "$d/soak.pid"
+out=$(run_case "$d" 6 4 2>&1); rc=$?
+chk "fault written after rotation still aborts" "$(echo "$out" | grep -c 'XRUN')" "1"
+kill $player 2>/dev/null; wait $player 2>/dev/null; rm -rf "$d"
+
 # ------------------------------------------------------------- pid recycled
 d=$(mktemp -d); mkdir -p "$d/logs"
 printf 'state: RUNNING\ntstamp      : 1.0\n' > "$d/pcm"

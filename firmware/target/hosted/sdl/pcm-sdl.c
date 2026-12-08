@@ -476,3 +476,19 @@ void pcm_play_dma_init(void)
 void pcm_play_dma_postinit(void)
 {
 }
+
+/* The M6 target can read the PCM ring and dump it; the simulator has no such
+ * device, so it answers "not available" rather than leaving the two symbols
+ * undefined and breaking the simulator link. */
+int m6_pcm_peak_get(int *age_ms)
+{
+    if (age_ms)
+        *age_ms = -1;
+    return 0;
+}
+
+int m6_pcm_dump(const char *path)
+{
+    (void)path;
+    return -1;
+}

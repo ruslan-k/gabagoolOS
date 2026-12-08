@@ -5,9 +5,17 @@
 #include "pcm-alsa.h"
 #include "pcm_sw_volume.h"
 #include "pcm_m6_mixer.h"
+#include "sound.h"
 
-static int left = -250, right = -250;
+static int left = -250, right = -250;   /* below the M6 minimum: silent until set */
 static bool muted = false;
+
+/* The bottom of this target's range is a real mute, like ibasso/jz4740:
+ * pcm_sw_volume treats PCM_MUTE_LEVEL as silence and any larger value as a
+ * level.  The minimum is -74 dB on the M6, not -740 (that is the ibasso
+ * 0.1 dB scale); comparing against the setting's own minimum keeps this
+ * true if the codec range ever changes. */
+static int sw_vol(int v) { return v <= sound_min(SOUND_VOLUME) ? PCM_MUTE_LEVEL : v; }
 
 void audiohw_preinit(void)
 {
@@ -31,7 +39,7 @@ void audiohw_postinit(void)
 {
     /* The ALSA mutex is ready only after preinit. audio_thread enters with
      * pcm_mute asserted, so a muted start here would stay silent forever. */
-    pcm_set_master_volume(left, right);
+    pcm_set_master_volume(sw_vol(left), sw_vol(right));
     m6_mixer_apply(stock_route, sizeof stock_route / sizeof stock_route[0]);
 }
 
@@ -40,10 +48,11 @@ void audiohw_set_frequency(int fsel) { (void)fsel; }
 
 void audiohw_set_volume(int l, int r)
 {
-    left = l < -740 ? -740 : l > 0 ? 0 : l;
-    right = r < -740 ? -740 : r > 0 ? 0 : r;
+    int mn = sound_min(SOUND_VOLUME), mx = sound_max(SOUND_VOLUME);
+    left = l < mn ? mn : l > mx ? mx : l;
+    right = r < mn ? mn : r > mx ? mx : r;
     if (!muted)
-        pcm_set_master_volume(left, right);
+        pcm_set_master_volume(sw_vol(left), sw_vol(right));
 }
 
 void audiohw_mute(int on)
@@ -52,5 +61,5 @@ void audiohw_mute(int on)
     if (muted)
         pcm_set_master_volume(PCM_MUTE_LEVEL, PCM_MUTE_LEVEL);
     else
-        pcm_set_master_volume(left, right);
+        pcm_set_master_volume(sw_vol(left), sw_vol(right));
 }

@@ -1,6 +1,8 @@
 #!/bin/sh
-# power-profile.sh must produce a stable CSV from sysfs alone, and must leave
-# a field empty (not zero) when its node is missing.  Runs against a fake tree.
+# power-profile.sh must produce a stable CSV from sysfs alone, must leave a
+# field empty (not zero) when its node is missing, and must use the node's
+# fixed unit rather than guessing it from the number's size.  Runs against a
+# fake tree.
 set -e
 cd "$(dirname "$0")/.."
 script=utils/m6-hosted/power-profile.sh
@@ -9,12 +11,16 @@ trap 'rm -rf "$work"' EXIT
 
 R=$work/root
 mkdir -p "$R/sys/class/power_supply/battery" "$R/sys/class/power_supply/sec-fuelgauge" \
+         "$R/sys/class/power_supply/ac" \
          "$R/sys/devices/system/cpu/cpu0/cpufreq" "$R/sys/devices/system/cpu/cpu4/cpufreq" \
-         "$R/sys/class/thermal/thermal_zone1" "$R/sys/class/graphics/fb0" "$R/proc"
+         "$R/sys/class/thermal/thermal_zone1" "$R/sys/class/graphics/fb0" "$R/proc" \
+         "$R/sys/class/net/wlan0" "$R/sys/class/rfkill/rfkill0"
 echo 4196000 > "$R/sys/class/power_supply/battery/voltage_now"
 echo "-123000" > "$R/sys/class/power_supply/battery/current_avg"
 echo 78        > "$R/sys/class/power_supply/battery/capacity"
 echo 252       > "$R/sys/class/power_supply/battery/temp"
+echo Full      > "$R/sys/class/power_supply/battery/status"
+echo 0         > "$R/sys/class/power_supply/ac/online"
 echo 4196      > "$R/sys/class/power_supply/sec-fuelgauge/voltage_avg"
 echo 34000     > "$R/sys/class/thermal/thermal_zone1/temp"
 echo 1008000   > "$R/sys/devices/system/cpu/cpu0/cpufreq/scaling_cur_freq"
@@ -22,25 +28,72 @@ echo 1800000   > "$R/sys/devices/system/cpu/cpu4/cpufreq/scaling_cur_freq"
 echo 0         > "$R/sys/class/graphics/fb0/blank"
 echo "0.42 0.30 0.25 1/120 12345" > "$R/proc/loadavg"
 
-POWER_ROOT=$R POWER_OUT=$work/p.csv POWER_DUR=3 POWER_IV=1 POWER_RUN=t1 \
-    sh "$script" idle 3 1 > "$work/log" 2>&1
+field() { echo "$1" | cut -d, -f"$2"; }
 
-[ "$(head -1 "$work/p.csv" | cut -d, -f1)" = ts ] || { echo "power-profile-test: FAIL header" >&2; exit 1; }
-rows=$(($(wc -l < "$work/p.csv") - 1))
+# one run: writes $1, leaves its log in $2
+run() {
+    POWER_ROOT=$R POWER_OUT=$1 POWER_RUN=t1 sh "$script" idle "$3" 1 > "$2" 2>&1
+}
+
+# 1. the established case: large negative current, both voltage nodes
+OUT=$work/p1.csv
+run "$OUT" "$work/log1" 5
+[ "$(head -1 "$OUT" | cut -d, -f1)" = ts ] || { echo "power-profile-test: FAIL header" >&2; exit 1; }
+rows=$(($(wc -l < "$OUT") - 1))
 [ "$rows" -ge 2 ] || { echo "power-profile-test: FAIL rows=$rows" >&2; exit 1; }
-
-# Row fields: 1 ts, 2 run, 3 label, 4 tag, 5 artifact, 6 volt, 7 curr, 8 pwr
-row=$(sed -n 2p "$work/p.csv")
-[ "$(echo "$row" | cut -d, -f6)" = 4196 ] || { echo "power-profile-test: FAIL volt: $row" >&2; exit 1; }
-[ "$(echo "$row" | cut -d, -f7)" = -123 ] || { echo "power-profile-test: FAIL current (uA to mA): $row" >&2; exit 1; }
-[ "$(echo "$row" | cut -d, -f8)" = -516 ] || { echo "power-profile-test: FAIL power mW: $row" >&2; exit 1; }
-[ "$(echo "$row" | cut -d, -f9)" = 78 ]  || { echo "power-profile-test: FAIL capacity: $row" >&2; exit 1; }
+row=$(sed -n 2p "$OUT")
+last=$(tail -n 1 "$OUT")
+[ "$(field "$row" 6)" = 4196 ] || { echo "power-profile-test: FAIL volt: $row" >&2; exit 1; }
+[ "$(field "$row" 7)" = -123 ] || { echo "power-profile-test: FAIL current (uA to mA): $row" >&2; exit 1; }
+[ "$(field "$row" 8)" = -516 ] || { echo "power-profile-test: FAIL power mW: $row" >&2; exit 1; }
+[ "$(field "$row" 9)" = 78 ]   || { echo "power-profile-test: FAIL capacity: $row" >&2; exit 1; }
+[ "$(field "$row" 25)" = 4196000 ] || { echo "power-profile-test: FAIL raw uV: $row" >&2; exit 1; }
+[ "$(field "$row" 26)" = -123000 ] || { echo "power-profile-test: FAIL raw uA: $row" >&2; exit 1; }
+[ "$(field "$row" 28)" = 0 ] || { echo "power-profile-test: FAIL ac_online: $row" >&2; exit 1; }
+[ "$(field "$row" 29)" = Full ] || { echo "power-profile-test: FAIL battery status: $row" >&2; exit 1; }
+[ "$(field "$row" 30)" = 1 ] || { echo "power-profile-test: FAIL validity: $row" >&2; exit 1; }
+# accumulated discharge energy is a positive mWh figure, however many samples
+# the scheduler managed in the window
+energy=$(field "$last" 31)
+awk -v e="$energy" 'BEGIN{exit !(e+0 > 0)}' \
+    || { echo "power-profile-test: FAIL energy: $last" >&2; exit 1; }
 
 # Absent nodes (no rss, no pcm, no wifi/bt) must be empty, not 0.
-f19=$(echo "$row" | cut -d, -f19)
-f23=$(echo "$row" | cut -d, -f23)
-[ -z "$f19" ] || { echo "power-profile-test: FAIL player pid should be empty: $row" >&2; exit 1; }
-[ -z "$f23" ] || { echo "power-profile-test: FAIL pcm state should be empty: $row" >&2; exit 1; }
+[ -z "$(field "$row" 19)" ] || { echo "power-profile-test: FAIL player pid should be empty: $row" >&2; exit 1; }
+[ -z "$(field "$row" 23)" ] || { echo "power-profile-test: FAIL pcm state should be empty: $row" >&2; exit 1; }
 
-grep -q "power-profile: self" "$work/log" || { echo "power-profile-test: FAIL no self-overhead line" >&2; exit 1; }
-echo "power-profile-test: ok ($rows rows, units and empty fields)"
+grep -q "power-profile: self" "$work/log1" || { echo "power-profile-test: FAIL no self-overhead line" >&2; exit 1; }
+
+# 2. a small current is 9 mA, not 9000: the old magnitude heuristic failed here
+OUT=$work/p2.csv
+echo 9000 > "$R/sys/class/power_supply/battery/current_avg"
+run "$OUT" "$work/log2" 1
+row=$(sed -n 2p "$OUT")
+[ "$(field "$row" 7)" = 9 ] || { echo "power-profile-test: FAIL 9000 uA: $row" >&2; exit 1; }
+[ "$(field "$row" 8)" = 37 ] || { echo "power-profile-test: FAIL 9 mA power: $row" >&2; exit 1; }
+
+# 3. zero is a measured zero, not an empty field
+OUT=$work/p3.csv
+echo 0 > "$R/sys/class/power_supply/battery/current_avg"
+run "$OUT" "$work/log3" 1
+row=$(sed -n 2p "$OUT")
+[ "$(field "$row" 7)" = 0 ] && [ "$(field "$row" 8)" = 0 ] && [ "$(field "$row" 30)" = 1 ] \
+    || { echo "power-profile-test: FAIL zero current: $row" >&2; exit 1; }
+
+# 4. a small negative current keeps its sign
+OUT=$work/p4.csv
+echo -9000 > "$R/sys/class/power_supply/battery/current_avg"
+run "$OUT" "$work/log4" 1
+row=$(sed -n 2p "$OUT")
+[ "$(field "$row" 7)" = -9 ] && [ "$(field "$row" 8)" = -37 ] \
+    || { echo "power-profile-test: FAIL -9000 uA: $row" >&2; exit 1; }
+
+# 5. no current node at all: empty current and power, validity 0
+OUT=$work/p5.csv
+rm -f "$R/sys/class/power_supply/battery/current_avg" "$R/sys/class/power_supply/battery/current_now"
+run "$OUT" "$work/log5" 1
+row=$(sed -n 2p "$OUT")
+[ -z "$(field "$row" 7)" ] && [ -z "$(field "$row" 8)" ] && [ "$(field "$row" 30)" = 0 ] \
+    || { echo "power-profile-test: FAIL missing current: $row" >&2; exit 1; }
+
+echo "power-profile-test: ok ($rows rows; fixed units, small/zero/negative/missing currents, energy)"

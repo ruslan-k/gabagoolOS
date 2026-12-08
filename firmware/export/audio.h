@@ -56,6 +56,7 @@ void audio_resume(void);
 void audio_next(void);
 void audio_prev(void);
 int audio_status(void);
+unsigned audio_track_error_count(void);
 /* size of the audio buffer */
 size_t audio_buffer_size(void);
 /* size of the buffer available for allocating memory from the audio buffer using core_*()

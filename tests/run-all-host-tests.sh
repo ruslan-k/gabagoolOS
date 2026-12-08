@@ -14,6 +14,8 @@ for t in \
     tests/run-m6-update-test.sh \
     apps/sloppy/tests/run-meta-origyear-test.sh \
     tests/run-power-profile-test.sh \
+    tests/run-volume-mapping-test.sh \
+    tests/run-codec-test.sh \
     utils/m6-hosted/tests/run-launcher-args-test.sh \
     tests/run-soak-monitor-test.sh \
     tests/run-m6-gate-test.sh \

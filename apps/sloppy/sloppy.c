@@ -2975,7 +2975,6 @@ static void np_slider_style(lv_obj_t *s, int w)
 
 static int volume_pct(void);
 static int volume_from_pct(int pct);
-static int volume_from_pct(int pct);
 static void statusbar_update(void);
 static int np_vol_seen = -100000;         /* the volume the slider last showed or set; none yet */
 static void np_vol_cb(lv_event_t *e)
@@ -4256,40 +4255,29 @@ static void statusbar_show(bool on)
     if (on) lv_obj_remove_flag(sb, LV_OBJ_FLAG_HIDDEN);
     else lv_obj_add_flag(sb, LV_OBJ_FLAG_HIDDEN);
 }
-/* Percentages round both ways, and a volume set from one lands on the
- * DAC's own half-dB grid: a slider left at 33 plays what the 33 beside it
- * says, and reads 33 again. (120 steps share 101 percentages, so a press
- * now and then keeps the number and is still a step louder.) */
-/* Measured on the ring: 100 % holds the source at full scale, 54 % is 34 dB
- * down and 19 % is 80 dB down - about 0.85 dB a level, so a slider over the
- * whole range is silent below half way. The slider therefore travels the top
- * 45 % of the range (0 dB at 100, about -38 dB at 0) and the readout inverts
- * exactly that. */
+/* 0 % is the mute stop; 1-100 % travels the whole -74..0 dB range, so 1 %
+ * is about -73 dB (below the noise of anything being played) and 100 % is
+ * the same 0 dB ceiling the old curve had.  The old "top 45 %" curve put
+ * 1 % at -33 dB: audible on sensitive IEMs.
+ *
+ * The M6 attenuator has 75 steps, so a few neighbouring slider positions
+ * share a level; sloppy_volume.h states and tests what round-trip means on
+ * a grid that fine. */
+#include "sloppy_volume.h"
 static int volume_pct(void)
 {
-    int mn = sound_min(SOUND_VOLUME), mx = sound_max(SOUND_VOLUME);
-    int v = global_status.volume < mn ? mn : global_status.volume > mx ? mx : global_status.volume;
-    int lo = 0, hi = 100;
-    if (mx <= mn) return 0;
-    while (lo < hi)
-    {
-        int mid = (lo + hi + 1) / 2;
-        if (volume_from_pct(mid) <= v) lo = mid; else hi = mid - 1;
-    }
-    return lo;
+    return sl_vol_pct(global_status.volume, sound_min(SOUND_VOLUME),
+                      sound_max(SOUND_VOLUME), sound_steps(SOUND_VOLUME));
 }
 static int volume_snap(int v)
 {
-    int mn = sound_min(SOUND_VOLUME), mx = sound_max(SOUND_VOLUME), st = sound_steps(SOUND_VOLUME);
-    if (v <= mn) return mn;
-    if (v >= mx) return mx;
-    return mn + (v - mn + st / 2) / st * st;
+    return sl_vol_snap(v, sound_min(SOUND_VOLUME), sound_max(SOUND_VOLUME),
+                       sound_steps(SOUND_VOLUME));
 }
 static int volume_from_pct(int pct)
 {
-    int mn = sound_min(SOUND_VOLUME), mx = sound_max(SOUND_VOLUME);
-    int d = pct < 0 ? 100 : pct > 100 ? 0 : 100 - pct;
-    return volume_snap(mx - ((mx - mn) * d * 45 + 5000) / 10000);
+    return sl_vol_from_pct(pct, sound_min(SOUND_VOLUME),
+                           sound_max(SOUND_VOLUME), sound_steps(SOUND_VOLUME));
 }
 static void statusbar_build(void)
 {
@@ -8386,6 +8374,38 @@ bool sl_timer_off(const char *name)
  * measured without the probe's own writes, which change the thing measured. */
 static unsigned m6_last_wait;
 
+static void m6_cmd_run(char *w);
+
+/* One consumed command file: every complete line is acted on, in order.  The
+ * file is renamed to cmd.take before it is read, so a writer that creates a
+ * new cmd while this one is being processed is never lost, and a burst of
+ * lines is not truncated after the first (the old pread/ftruncate pair did
+ * both).  A take left by a crash is finished on the next pass. */
+static void m6_cmd_file(const char *path)
+{
+    int fd = open(path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return;
+    static char buf[4096];
+    ssize_t n = read(fd, buf, sizeof buf - 1);
+    close(fd);
+    unlink(path);
+    if (n <= 0) return;
+    if (n == (ssize_t)sizeof buf - 1)
+        sl_log("cmd: file longer than %d bytes, tail dropped", (int)sizeof buf - 1);
+    buf[n] = 0;
+    for (char *s = buf; *s; )
+    {
+        while (*s == ' ' || *s == '\t' || *s == '\r') s++;
+        char *nl = strchr(s, '\n');
+        if (nl) *nl = 0;
+        char *e = s + strlen(s);
+        while (e > s && (e[-1] == '\r' || e[-1] == ' ' || e[-1] == '\t')) *--e = 0;
+        if (*s) m6_cmd_run(s);
+        if (!nl) break;
+        s = nl + 1;
+    }
+}
+
 static void m6_cmd_poll(void)
 {
     /* A test channel, not an interface: a file on the card must not be able to
@@ -8405,32 +8425,16 @@ static void m6_cmd_poll(void)
      * not advance, and a clock-based gate starved the file there. */
     static unsigned gate;
     if (gate++ & 7) return;
-    /* Read through an offset instead of truncating blind: a host that writes
-     * while the player is inside pread/ftruncate lost its command (seen on the
-     * M6, 2026-12-07).  The file is only emptied once every byte was acted on,
-     * so a write that lands in between simply waits for the next pass. */
-    static off_t cmd_pos;
-    int fd = open(LOG_DIR "cmd", O_RDWR | O_CLOEXEC);
-    if (fd < 0) { static bool told; if (!told && probe_log_on()) { told = true; sl_log("cmd: open failed, errno %d", errno); } return; }
-    static char w[128];   /* a path, not just a verb; static: the playlist may keep the name */
-    struct stat st;
-    if (fstat(fd, &st) < 0) { close(fd); return; }
-    if (st.st_size < cmd_pos) cmd_pos = 0;      /* the host recreated the file */
-    if (st.st_size == cmd_pos)
-    {
-        if (cmd_pos && ftruncate(fd, 0) == 0) cmd_pos = 0;
-        close(fd);
-        return;
-    }
-    ssize_t n = pread(fd, w, sizeof w - 1, cmd_pos);
-    if (n <= 0) { close(fd); return; }
-    w[n] = 0;
-    char *nl = strchr(w, '\n');
-    if (nl) { *nl = 0; cmd_pos += (nl - w) + 1; }
-    else cmd_pos += n;    /* a host writing without a newline still works */
-    if (cmd_pos >= (off_t)st.st_size && ftruncate(fd, 0) == 0) cmd_pos = 0;
-    close(fd);
-    w[strcspn(w, "\r\n")] = 0;
+    const char *src = LOG_DIR "cmd";
+    const char *take = LOG_DIR "cmd.take";
+    int fd = open(take, O_RDONLY | O_CLOEXEC);
+    if (fd >= 0) { close(fd); m6_cmd_file(take); return; }   /* a take from a crash */
+    if (rename(src, take) != 0) return;
+    m6_cmd_file(take);
+}
+
+static void m6_cmd_run(char *w)
+{
     if (!*w) return;
     if (!strcmp(w, "next")) np_skip(1);
     else if (!strcmp(w, "prev")) np_skip(-1);
@@ -8513,11 +8517,13 @@ static void m6_cmd_poll(void)
              * written for two seconds. */
             extern int m6_pcm_peak_get(int *age_ms);
             int age = -1, peak = m6_pcm_peak_get(&age);
-            sl_log("status: flags=%x track=%s pos=%lu len=%lu loops=%lu wait=%u dark=%d pcm=%d age=%d vol=%d",
+            sl_log("status: flags=%x track=%s pos=%lu len=%lu loops=%lu wait=%u dark=%d pcm=%d age=%d vol=%d vraw=%d vmin=%d vmax=%d vstep=%d",
                    audio_status(), id3 ? id3->path : "-",
                    id3 ? id3->elapsed : 0UL, id3 ? id3->length : 0UL,
                    (unsigned long)bl_loops, (unsigned)m6_last_wait,
-                   sl_power.mode == SL_POWER_DARK, peak, age, volume_pct());
+                   sl_power.mode == SL_POWER_DARK, peak, age, volume_pct(),
+                   global_status.volume, sound_min(SOUND_VOLUME), sound_max(SOUND_VOLUME),
+                   sound_steps(SOUND_VOLUME));
         }
     }
     else if (!strncmp(w, "tap ", 4))
@@ -9559,41 +9565,33 @@ static void sl_audio_watch(void)
 }
 
 /* A track that dies at the very start is what an unplayable file looks like
- * from here: the decoder moves on before any of it was heard. Three in a row
- * and the folder or the card is not playing at all, so stop instead of walking
- * the rest of the queue in silence. Upstream 1.5 counts the same way; its note
- * and its car-mode rule are not ported yet. */
+ * from here: the decoder moves on before any of it was heard.  Three real
+ * decoder/load failures with no three seconds of audio in between and the
+ * folder or the card is not playing at all, so stop instead of walking the
+ * rest of the queue in silence.  Manual skip, seek, stop, a queue change and
+ * a short but valid track do not increment the counter, so none of them can
+ * be mistaken for a broken file. */
 static void sl_bad_track_watch(void)
 {
-    static char prev[MAX_PATH];
+    static unsigned seen_errors;
     static int fails;
-    static bool heard;
     struct mp3entry *id3 = audio_current_track();
+    unsigned errors = audio_track_error_count();
 
-    if (!id3 || !id3->path[0] || !is_playing())
+    if (errors != seen_errors)
+    {
+        unsigned n = errors - seen_errors;
+        seen_errors = errors;
+        fails += n > 3 ? 3 : (int)n;
+    }
+    if (id3 && id3->elapsed > 3000)
+        fails = 0;                  /* it played: the file is not broken */
+    if (!is_playing() || fails < 3)
         return;
 
-    if (strcmp(id3->path, prev) != 0)
-    {
-        if (prev[0] && !heard)
-        {
-            if (++fails >= 3)
-            {
-                sl_log("audio: %d tracks failed at the start, stopping", fails);
-                fails = 0;
-                prev[0] = '\0';
-                heard = false;
-                audio_stop();
-                return;
-            }
-        }
-        else if (prev[0])
-            fails = 0;
-        strlcpy(prev, id3->path, sizeof prev);
-        heard = false;
-    }
-    if (id3->elapsed > 3000)
-        heard = true;
+    sl_log("audio: %d decoder/load errors without 3 s of audio, stopping", fails);
+    fails = 0;
+    audio_stop();
 }
 
 /* the battery log's second half (sloppy_batlog.inc): one getrusage and one

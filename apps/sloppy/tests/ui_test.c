@@ -170,6 +170,8 @@ static int fake_find(const char *path);
 static long fake_size(const char *path);
 static bool fake_equals(const char *path, const char *want);
 int audio_status(void) { return test_status; }
+static unsigned test_audio_errors;
+unsigned audio_track_error_count(void) { return test_audio_errors; }
 struct mp3entry *audio_current_track(void) { return test_status ? &test_track : NULL; }
 static struct mp3entry test_next;
 struct mp3entry *audio_next_track(void) { return test_status ? &test_next : NULL; }
@@ -12152,7 +12154,11 @@ int main(void) {
         {   /* volume: percentages round-trip on the half-dB grid, the top and
              * bottom hold, the button step and holding it, each output's own level */
             int saved_step=global_settings.sloppy_volume_step,saved_vol=global_status.volume,saved_status=test_status;
-            for(int p=0;p<=100;p++){global_status.volume=volume_from_pct(p);assert(volume_pct()==p&&(global_status.volume+700)%5==0);}
+            for(int p=0;p<=100;p++){int v=volume_from_pct(p);global_status.volume=v;int q=volume_pct();assert(q>=p);assert(volume_from_pct(q)==v);}
+            assert(volume_from_pct(0)==sound_min(SOUND_VOLUME));      /* 0 % is the mute stop */
+            assert(volume_from_pct(100)==sound_max(SOUND_VOLUME));    /* the old ceiling, not louder */
+            assert(volume_from_pct(1)<=sound_min(SOUND_VOLUME)+1);    /* silent in practice */
+            for(int p=1;p<=100;p++) assert(volume_from_pct(p)>=volume_from_pct(p-1));
             test_status=AUDIO_STATUS_PLAY;
             global_status.volume=sound_max(SOUND_VOLUME);for(int i=0;i<10;i++)volume_key(1);
             assert(global_status.volume==sound_max(SOUND_VOLUME)&&volume_pct()==100);
@@ -12225,6 +12231,22 @@ int main(void) {
             page_pop();frame(500);
             global_settings.sloppy_volume_step=saved_step;global_status.volume=saved_vol;test_status=saved_status;
             printf("PASS: volume grid, top and bottom, button step and hold, jack, Bluetooth and USB DAC levels.\n");
+        }
+        {   /* bad tracks: only real decoder/load errors count; a manual skip,
+             * a short valid track and a stop do not; the same file retried
+             * counts every time */
+            int saved_stops=audio_stops;unsigned saved_err=test_audio_errors;int saved_status=test_status;
+            audio_stops=0;test_status=AUDIO_STATUS_PLAY;test_track.elapsed=0;
+            test_audio_errors=0;sl_bad_track_watch();assert(audio_stops==0);
+            test_audio_errors=2;sl_bad_track_watch();assert(audio_stops==0);
+            test_track.elapsed=4000;sl_bad_track_watch();assert(audio_stops==0);   /* it played: cleared */
+            test_track.elapsed=0;test_audio_errors=5;sl_bad_track_watch();
+            assert(audio_stops==1);                                               /* three real errors */
+            test_audio_errors=6;test_track.elapsed=4000;sl_bad_track_watch();assert(audio_stops==1);
+            test_track.elapsed=0;test_status=0;test_audio_errors=9;sl_bad_track_watch();
+            assert(audio_stops==1);                                               /* stopped by hand: no stop */
+            audio_stops=saved_stops;test_audio_errors=saved_err;test_status=saved_status;
+            printf("PASS: bad tracks: three real decoder errors stop, short tracks and manual skips do not.\n");
         }
         {   /* hardware: the signal path, the CS43131's filter, dither, a tap on a switch's label */
             sl_bt_known=false;   /* through the jack, whatever earlier tests left routed */
