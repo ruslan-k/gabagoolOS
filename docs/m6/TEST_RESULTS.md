@@ -2025,3 +2025,10 @@ production player was restored (`fbc43810…`), `/etc/m6-brain.sh` was restored,
 and the production supervisor/launcher/player came back. The current player
 still has not been promoted; physical button/touch behaviour and a long soak
 remain unverified.
+
+A second debug session with the current player ran a 300 s queue soak. The
+queue was restarted every 30 s; the player stayed at 4 threads and
+`VmRSS=22604 kB` for all ten samples, with PCM `RUNNING` throughout. This is a
+5-minute soak, not a long-queue or thermal soak. The production triple was
+restored afterwards (`fbc43810…`, `e661581d…`, `88afa9d4…`) and the production
+player was running with PCM `RUNNING`.
