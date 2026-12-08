@@ -57,7 +57,10 @@ for _ in $(seq 1 60); do
 done
 [ -n "$ids" ] || { echo "FAIL: the generated library did not scan"; exit 1; }
 # shellcheck disable=SC2086
-if ! B=$B TOK=$TOK bash "$repo/tests/sim-playback-check.sh" $ids; then
-    tail -20 /tmp/m6-sim-playback.log
+out=$(B=$B TOK=$TOK bash "$repo/tests/sim-playback-check.sh" $ids)
+rc=$?
+printf '%s\n' "$out"
+if [ "$rc" -ne 0 ]; then
+    tail -5 /tmp/m6-sim-playback.log
     exit 1
 fi
