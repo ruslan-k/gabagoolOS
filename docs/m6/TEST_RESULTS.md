@@ -1637,6 +1637,11 @@ multiplies by 10, so an unvalidated `INT_MIN` saved level would overflow.
 applies volume before balance so the zero-initialised prescaler never runs at
 full scale. `audiohw_postinit()` also respects an already asserted mute.
 
+Clean ARM cross-build from `e726967` in a detached worktree:
+`rockbox.m6`, 11 427 036 bytes, SHA-256
+`b64b51b3a533363fce71f4596ca2f63798181e561aab3623ba0e8c625acb8e2e`.
+Host-built and symbol-clean enough to link; not deployed to the device.
+
 ## 2026-12-08 - one-shot Linux boot and the production gate
 
 `DEVICE_VERIFIED` for selector/boot/watchdog; player launch not reached.
