@@ -1983,3 +1983,45 @@ read back is real and showed the Wi-Fi page (`hellyeah`,
 playback showed `VmRSS=14084 kB`, 4 threads and PCM `RUNNING` → `SETUP`; the
 trigger for both was not independently controlled. Physical buttons, touch
 navigation and a long-queue soak remain unverified.
+
+## 2026-12-08 - debug-manifest command channel controls a current player
+
+A separate debug manifest (`/data/m6-deploy/debug`) and a debug-only launcher
+carrying `M6_CMD=1` were used; the production manifest and production gate were
+not touched. The first debug run used the old production `rockbox.m6`, which
+answers only `voldown`; `play` was logged as `cmd: play 0 3` but did not create
+a queue. The current local ARM player (`m6-arm-active/rockbox.m6`, SHA-256
+`a525a66a…`) was then copied over the player path for the debug session only,
+with the original copied to `/run/rockbox.prod`
+(`fbc43810…`) and restored afterwards.
+
+With the current player the command channel reported:
+
+```
+library read finished: 3 songs, 2 albums
+cmd: play 3 from 0 of 3
+play 3 tracks from 0: /Music/Floor1.mp3
+track: /Music/Floor1.mp3
+play: sound within 1091 ms of a list started
+PCM state: RUNNING, owner_pid 17554
+next -> track: /Music/test48k.mp3
+play: sound within 404 ms of next
+next -> track: /Music/test44k.mp3
+play: sound within 332 ms of next
+cmd: voldown
+cmd: voldown
+cmd: volup
+screenshot saved: /Screenshots/gabagoolOS 2026-12-08 at 22.12.55.png
+```
+
+The screenshot read back shows the home screen with volume `95` (100 before
+two down and one up), battery 100%, Wi-Fi connected. `next` advanced through
+the three tracked files and the PCM stayed `RUNNING`; `prev` reached the start
+of the queue and the log ended with `track: -`. This is a controlled
+queue/volume/next/prev result, unlike the earlier evdev injection.
+
+The debug session was stopped and all debug files were removed. The original
+production player was restored (`fbc43810…`), `/etc/m6-brain.sh` was restored,
+and the production supervisor/launcher/player came back. The current player
+still has not been promoted; physical button/touch behaviour and a long soak
+remain unverified.
