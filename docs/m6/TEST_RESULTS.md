@@ -1809,10 +1809,10 @@ HOST_VERIFIED; no device boot was involved.
 
 `tests/run-release-packaging-test.sh` builds a throwaway git repository, runs
 `make-release.sh` on a fake player and verifies the manifest's SHA-256, commit,
-upstream target, `SHA256SUMS`, the tarball member and that a dirty tree and a
-stable version name are refused. It avoids the real checkout so it also runs
-when that checkout has uncommitted work. HOST_VERIFIED; it does not prove an
-ARM binary boots.
+upstream target, `SHA256SUMS`, the tarball member, and that a dirty tree, a
+pre-release name and a stable name without `M6_STABLE_GATE=verified` are
+refused. It avoids the real checkout so it also runs when that checkout has
+uncommitted work. HOST_VERIFIED; it does not prove an ARM binary boots.
 
 ## 2026-12-08 - the ARM player now builds from a clean checkout in CI
 

@@ -160,3 +160,12 @@ test and `run-cmd-channel-test.sh`; CI is green on both the development and
 integration branches. Hide apps is not `DEVICE_VERIFIED`; analog audio,
 physical mute, the installer/recovery path and a full playback soak remain
 unverified, so this is still a pre-release.
+
+## 2026-12-08 - pre-releases withdrawn
+
+The owner's release policy is stable-only. The GitHub alpha releases
+(`v1.2.9-m6-alpha.2` … `alpha.5`) and their tags were deleted; the repository
+now publishes no pre-release. `make-release.sh` accepts only `vX.Y.Z-m6` and
+requires `M6_STABLE_GATE=verified`, so a new alpha/beta cannot be packaged by
+accident. The commit and artifact hashes above remain historical evidence, not
+download links.
