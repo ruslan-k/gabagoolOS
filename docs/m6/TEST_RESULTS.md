@@ -1861,10 +1861,12 @@ inittab line was removed. No analog audio was tested.
 `ac/online` was 0, so `ac/online` cannot decide whether a row is a discharge
 sample. `power-profile.sh` now accumulates mWh only while
 `battery/status=Discharging`; a charging row with a negative current still
-keeps its valid mW sample but adds zero energy. The fake-sysfs test covers
-that case in addition to fixed units, 9 mA, zero, negative, missing current
-and the existing discharge case; `run-power-profile-test.sh` passes. No real
-discharge baseline exists yet; the unit remains on USB.
+keeps its valid mW sample but adds zero energy. A positive current while the
+gauge says `Discharging` is also counted (the status owns the direction, not
+the current sign). The fake-sysfs test covers both discharge signs in addition
+to fixed units, 9 mA, zero, negative, missing current and the existing
+discharge case; `run-power-profile-test.sh` passes. No real discharge baseline
+exists yet; the unit remains on USB.
 
 ## 2026-12-08 - six generated codecs play to the end on the simulator
 
