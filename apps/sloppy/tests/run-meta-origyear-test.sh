@@ -34,5 +34,6 @@ int getid3v2len(int fd) { (void)fd; return 0; }
 EOF
 
 eval "$cc $defs $inc \"$work/stub.c\" lib/rbcodec/metadata/metadata_common.c \
+    firmware/common/strlcpy.c firmware/common/strmemccpy.c \
     apps/sloppy/tests/meta_origyear_test.c -o \"$work/t\""
 "$work/t"
