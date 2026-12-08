@@ -24,7 +24,11 @@ This file predates the split and means by **VERIFIED** what [TEST_RESULTS.md](TE
   (`tests/sim-soak.sh`).
 - **NOT_TESTED** - 48 kHz / rate change.
 - **NOT_TESTED** - line out, DAC gain and the analog route beyond "silent".
-- **NOT_TESTED** - gapless, shuffle, repeat, resume.
+- **HOST_VERIFIED** - transport on a freshly generated card: play, pause,
+  resume, seek, next/prev over a six-track queue, shuffle and repeat cycles
+  (13/13, `tests/run-sim-transport-test.sh`). The device transport above stays
+  `DEVICE_VERIFIED`; this only proves the same verbs on the simulator.
+- **NOT_TESTED** - gapless, crossfade.
 - **NOT_TESTED** - equalizer, DSP, tone and presets.
 
 ### Media
@@ -39,7 +43,10 @@ This file predates the split and means by **VERIFIED** what [TEST_RESULTS.md](TE
   on 1774 damaged inputs under ASan (`d93b898`). On-device cache, scrolling and
   eviction are not tested.
 - **NOT_TESTED** - artist/album/song sorting and search.
-- **NOT_TESTED** - playlists, queue beyond one track, favorites, history.
+- **NOT_TESTED** - playlists, favorites, history.
+- **HOST_VERIFIED** - queue beyond one track: a six-track generated queue and
+  next/prev are exercised by `tests/run-sim-transport-test.sh`; device queue
+  replacement is still not covered.
 - **NOT_TESTED** - audiobooks, podcasts, music servers.
 
 ### Connectivity

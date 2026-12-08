@@ -1866,6 +1866,17 @@ that case in addition to fixed units, 9 mA, zero, negative, missing current
 and the existing discharge case; `run-power-profile-test.sh` passes. No real
 discharge baseline exists yet; the unit remains on USB.
 
+## 2026-12-08 - transport now runs against a freshly generated card
+
+`HOST_VERIFIED`. `tests/run-sim-transport-test.sh` generates six throwaway
+files, creates the pairing token where the simulator actually reads it
+(`<root>/.rockbox/sloppy/remote-phones`), starts its own simulator and runs
+`api-transport-check.sh`: play, pause, resume, seek, next/prev over a queue,
+shuffle and repeat cycles. Result: 13/13, `all transport checks pass`. The check
+is part of `run-all-host-tests.sh`, so the CI host job now exercises a
+user-facing playback path instead of only unit suites. This does not test the
+M6 device, gapless playback, or queue replacement on hardware.
+
 ## 2026-12-08 - dma_start now names the track and codec
 
 `SOURCE_VERIFIED` only. `pcm_play_dma_start()` now logs

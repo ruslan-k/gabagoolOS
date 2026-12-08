@@ -16,8 +16,9 @@ port=4400
 B=http://127.0.0.1:$port
 
 [ -x "$bin" ] || { echo "SKIP: no simulator at $bin"; exit 77; }
-tok=$(cat "$root/.gabagoolos-m6/sloppy/remote-phones" 2>/dev/null | head -1)
-[ -n "$tok" ] || { echo "SKIP: no token in $root/.gabagoolos-m6/sloppy/remote-phones"; exit 77; }
+tok=$(cat "$root/.rockbox/sloppy/remote-phones" 2>/dev/null | head -1)
+[ -n "$tok" ] || tok=$(cat "$root/.gabagoolos-m6/sloppy/remote-phones" 2>/dev/null | head -1)
+[ -n "$tok" ] || { echo "SKIP: no token in $root/.rockbox/sloppy/remote-phones"; exit 77; }
 
 j() { curl -s -m 4 -b "gbtok=$tok" "$B$1"; }
 field() { j /api/now | sed -n "s/.*\"$1\":\([^,}]*\).*/\1/p"; }
@@ -41,6 +42,14 @@ ok() { if [ "$2" = "$3" ]; then echo "ok    $1 ($2)"; else echo "FAIL  $1 (got '
 ne() { if [ "$2" != "$3" ]; then echo "ok    $1 ($2 -> $3)"; else echo "FAIL  $1 (stuck at '$2')"; fail=$((fail+1)); fi; }
 
 ids=$(j "/api/search?q=t-" | grep -o '"t":[0-9]*' | cut -d: -f2)
+# A fresh root builds its database on first start; on a CI runner that can be
+# slower than the audio warm-up above.  Wait for the scan instead of failing
+# the whole transport check on the first empty answer.
+for _ in $(seq 1 60); do
+    [ -n "$ids" ] && break
+    sleep 1
+    ids=$(j "/api/search?q=t-" | grep -o '"t":[0-9]*' | cut -d: -f2)
+done
 if [ -z "$ids" ]; then echo "FAIL  search found no songs (tagcache still scanning?)"; exit 1; fi
 set -- $ids
 long=$(j "/api/search?q=t-long-flac" | grep -o '"t":[0-9]*' | head -1 | cut -d: -f2)
