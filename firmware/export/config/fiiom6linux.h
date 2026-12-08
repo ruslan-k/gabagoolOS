@@ -79,4 +79,7 @@
  * (/proc, /sys, the card) on the first scan; the music lives under $HOME. */
 #define DEFAULT_TAGCACHE_SCAN_PATHS "/Music"
 
+/* Upstream sloppy 1.5 uses the A-B repeat enum unconditionally. */
+#define AB_REPEAT_ENABLE
+
 #endif
