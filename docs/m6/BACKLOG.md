@@ -78,7 +78,11 @@ attribute a decode to a format, and `soak-monitor.sh` has no track-change
 signal. `dma_start` now carries the current `mp3entry` path and numeric codec
 type; the clean ARM build contains the new format string (SHA
 `e99cea5c…`). Unblocks: per-format playback (currently `NOT_TESTED`), soak track
-progress. Device playback with the new line is still `NOT_TESTED`.
+progress. Device playback with the new line is still `NOT_TESTED`. A
+pre-seeded `rb/sloppy/cmd` under `--keep` is not a usable probe: the root-owned
+take cannot be unlinked by the player's uid, so it re-runs the command every
+pass; an inode-dedupe attempt suppressed the command and was reverted. Inject
+the command after startup with a player-writable file instead.
 
 ## P0 — device safety, boot, playback, data
 
