@@ -1930,3 +1930,43 @@ stop, or half of a short track clears the count; a long track past 3 s clears
 it; error-counter restarts are safe. `apps/sloppy/tests/bad_track_test.c` and
 `tests/run-bad-track-test.sh` cover the skip, short-track, stop, repeat and
 counter-restart cases. The behaviour is not yet `DEVICE_VERIFIED`.
+
+## 2026-12-08 - native production gate starts and the player is audible
+
+`DEVICE_VERIFIED` for the native boot path, with one important correction: the
+earlier candidate runs were not this path. The candidate `::once` hook and the
+private Android root were removed; the selector then used
+`/etc/m6-gabagool-default` (mode 0600) and `/etc/m6-bootstrap-verified`.
+
+The production gate had no committed triple, so it held forever
+(`gate: held: no matching committed triple`) and the 180 s watchdog returned
+Android. A `RESTORED` baseline was created from the current live files, with
+`/data/m6-deploy/prod/committed.sha256` listing their SHA-256. This is not an
+`ACCEPTED` candidate and installs no new bytes.
+
+After the next cold boot the gate logged `gate: starting supervisor` and the
+player process was:
+
+```
+libc.so ./opt/gabagool/rockbox.m6
+Uid 0, Gid 1023, VmRSS 23028 kB, Threads 4
+```
+
+The PCM device was open and running:
+
+```
+state: RUNNING
+owner_pid: 1625
+format: S16_LE
+channels: 2
+rate: 44100
+buffer_size: 16384
+```
+
+The owner confirmed audible music; the selector stayed in Linux past its 180 s
+watchdog (uptime > 500 s). `/sys/class/graphics/fb0/{virtual_size,bits_per_pixel}`
+read `480,800` and `32`. Later the PCM moved to `SETUP` with `delay 0`, which is
+consistent with the queue ending, not a decoder failure; a new playback start
+is needed to distinguish idle from a stuck stream. Pause/next/volume/screen
+controls were not exercised because native `adb shell` cannot execute
+`/system/bin/sh`: the stock p42 `/system` mount is `noexec`.
