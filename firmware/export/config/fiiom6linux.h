@@ -34,6 +34,9 @@
 #define HAVE_TAGCACHE
 #define HAVE_SLOPPY_UI
 
+/* A-B repeat: Now Playing's seek bar sets the markers */
+#define AB_REPEAT_ENABLE
+
 #define HAVE_BACKLIGHT
 #define HAVE_LCD_SHUTDOWN
 #define HAVE_BACKLIGHT_BRIGHTNESS
