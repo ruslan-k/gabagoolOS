@@ -40,9 +40,15 @@ export PATH=<buildroot>/output/host/bin:$PATH
 make -C m6-arm-active -j8          # produces m6-arm-active/rockbox.m6
 ```
 
-The result is a single static binary. `strings` on it must show no
+The result is a single dynamic musl binary. `strings` on it must show no
 `rockbox.r1`, no `PLAN %s`, no `.rockbox/update/`: those strings mean the R1
 updater got linked in, and `tests/run-ota-guard-test.sh` fails on purpose.
+
+CI builds the same player from a clean checkout with Bootlin's
+`armv7-eabihf--musl--stable-2024.02-1` (GCC 12.3) and the same commands, so a
+toolchain is not needed on the development host. `pcm-m6.c` defines
+`SYS_clock_gettime` as 263 when a musl header hides the time32 name; the M6
+kernel's clock ABI is still that syscall.
 
 ## What the build needs from the firmware
 
