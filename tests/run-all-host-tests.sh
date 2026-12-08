@@ -12,6 +12,7 @@ for t in \
     tests/run-art-suites.sh \
     apps/sloppy/tests/run-album-shuffle-test.sh \
     tests/run-apps-test.sh \
+    tests/run-cmd-channel-test.sh \
     tests/run-release-packaging-test.sh \
     tests/run-ogg-library-test.sh \
     tests/run-ota-guard-test.sh \
