@@ -1865,3 +1865,12 @@ keeps its valid mW sample but adds zero energy. The fake-sysfs test covers
 that case in addition to fixed units, 9 mA, zero, negative, missing current
 and the existing discharge case; `run-power-profile-test.sh` passes. No real
 discharge baseline exists yet; the unit remains on USB.
+
+## 2026-12-08 - dma_start now names the track and codec
+
+`SOURCE_VERIFIED` only. `pcm_play_dma_start()` now logs
+`track=<mp3entry.path> codec=<codectype>` beside the existing size/rate fields.
+The clean Bootlin ARM build passes and contains the new format string; SHA-256
+`e99cea5c89ec704a68ced7189c73ec6a652e438943fa0da9ec0e649f09e345a6`. This gives
+the soak monitor a track-change signal and lets a format-specific test attribute
+a decode; no device playback was run with this binary yet.
