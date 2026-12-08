@@ -1796,3 +1796,11 @@ ASan+UBSan; the full host suite is green.
 This is the layout core only: `sloppy_shuffle_albums`, the three-state shuffle
 control and the queue/UI wiring are not in the M6 tree yet, so it is
 HOST_VERIFIED and not user-visible.
+
+## 2026-12-08 - transport regression on the current HEAD: 13 of 13
+
+`tests/api-transport-check.sh` passed all thirteen state-readback checks on the
+simulator: play, pause freezing the position, pause reporting stopped, resume
+moving it, volume down/up, next and prev across real tracks, shuffle both ways,
+repeat cycling, and seek. Every check reads `/api/now` after the command.
+HOST_VERIFIED; no device boot was involved.
