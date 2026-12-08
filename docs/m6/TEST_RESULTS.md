@@ -1820,10 +1820,12 @@ ARM binary boots.
 `armv7-eabihf--musl--stable-2024.02-1` toolchain (GCC 12.3) builds
 `rockbox.m6` from a clean tree. Two local runs produced the same 11,451,624-byte
 binary, SHA-256 `da10447f2e789d83ac86878249fce356890d51e83bba68a4fe7e03aebfea15fe`;
-`file` says ARM EABI5, and the R1 updater guard strings are absent. The CI job
-maps checkout and build paths out of `__FILE__`, but its artifacts are still not
-bit-identical across runs: `5eadd812…`, `28c85ef5…`, `59ffcfda…`. Full
-reproducibility is therefore still open; the clean build itself is not.
+`file` says ARM EABI5, and the R1 updater guard strings are absent. CI's artifact
+for the current source is `59ffcfda…`, and a rerun of the same CI run produced
+the same hash, so the CI build is repeatable. A local build of that source
+(`cf519767…`) still differs from CI: `-ffile-prefix-map` removes checkout and
+build paths, but not every environment input. Local/CI bit-reproducibility is
+therefore still open; the build and the CI rerun are not.
 
 One portability fix was needed: Bootlin's musl headers hide the time32
 `SYS_clock_gettime`, so `pcm-m6.c` defines it as 263, the M6 kernel's actual
