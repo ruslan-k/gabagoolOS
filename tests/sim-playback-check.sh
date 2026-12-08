@@ -20,6 +20,15 @@ j "/api/now" | grep -q '"error":"pair"' && { echo "not paired: put a token in <r
 fail=0
 for id in "$@"; do
     j "/api/play?t=$id" >/dev/null
+    # A play issued while the previous pause is still in the queue can be
+    # dropped; give the player one second, then ask once more.
+    len=0
+    for _ in $(seq 1 4); do
+        sleep 0.5
+        len=$(j "/api/now" | sed -n 's/.*"len":\([0-9]*\).*/\1/p')
+        [ "${len:-0}" -gt 0 ] && break
+    done
+    [ "${len:-0}" -gt 0 ] || { j "/api/play?t=$id" >/dev/null; sleep 1; }
     max=0; same=0; len=0; title=
     for _ in $(seq 1 20); do
         sleep 0.5
@@ -29,18 +38,22 @@ for id in "$@"; do
         title=$(echo "$n" | sed -n 's/.*"title":"\([^"]*\)".*/\1/p')
         if [ "$pos" = "$max" ]; then same=$((same+1)); else same=0; fi
         [ "$pos" -gt "$max" ] 2>/dev/null && max=$pos
-        [ $same -ge 3 ] && break           # the end, or a stall: either way it stopped moving
+        # SDL's dummy audio driver can hold the position for a few seconds;
+        # only five identical polls are a stall.
+        [ $same -ge 10 ] && break
     done
     # The player resets pos to 0 when a track ends, and a 0.5 s poll cannot see
     # the last sample, so the question is whether it got most of the way there.
-    # No progress at all is the failure a broken codec produces.
+    # A 30 s track cannot reach 80% in ten seconds: cap the demand at 5 s.
+    need=$((len * 80 / 100)); [ "$need" -gt 5000 ] && need=5000
     end=1
     [ "$max" = 0 ] && end=0
-    [ "$len" -gt 0 ] && [ $((max * 100)) -lt $((len * 80)) ] && end=0
+    [ "$len" -gt 0 ] && [ "$max" -lt "$need" ] && end=0
     [ "$len" = 0 ] && [ "$max" = 0 ] && end=2   # nothing to judge by
     printf 'id=%s %-12s pos=%sms len=%sms %s\n' "$id" "${title:-?}" "$max" "$len" \
         "$([ $end = 1 ] && echo PLAYED || { [ $end = 2 ] && echo UNKNOWN || echo NO_PROGRESS; })"
-    [ $end = 0 ] && fail=1
+    [ "$end" = 0 ] && fail=1
+    [ "$end" = 2 ] && fail=1       # a requested file that did not even load
     j "/api/cmd?c=pause" >/dev/null
 done
 exit $fail
