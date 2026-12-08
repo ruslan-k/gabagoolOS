@@ -7,15 +7,18 @@
 #include "pcm_m6_mixer.h"
 #include "sound.h"
 
-static int left = -250, right = -250;   /* below the M6 minimum: silent until set */
+/* audiohw_set_volume() is called with centibels: sound_set_volume()
+ * multiplies the setting's whole dB by 10 before it gets here.  The M6
+ * codec metadata is -74..0 dB, so the bottom is -740 cb.  pcm_sw_volume
+ * treats PCM_MUTE_LEVEL as silence; without the comparison 0 % would play
+ * at -74 dB. */
+static int left = PCM_MUTE_LEVEL, right = PCM_MUTE_LEVEL;
 static bool muted = false;
 
-/* The bottom of this target's range is a real mute, like ibasso/jz4740:
- * pcm_sw_volume treats PCM_MUTE_LEVEL as silence and any larger value as a
- * level.  The minimum is -74 dB on the M6, not -740 (that is the ibasso
- * 0.1 dB scale); comparing against the setting's own minimum keeps this
- * true if the codec range ever changes. */
-static int sw_vol(int v) { return v <= sound_min(SOUND_VOLUME) ? PCM_MUTE_LEVEL : v; }
+static int sw_vol(int cb)
+{
+    return cb <= sound_min(SOUND_VOLUME) * 10 ? PCM_MUTE_LEVEL : cb;
+}
 
 void audiohw_preinit(void)
 {
@@ -48,7 +51,7 @@ void audiohw_set_frequency(int fsel) { (void)fsel; }
 
 void audiohw_set_volume(int l, int r)
 {
-    int mn = sound_min(SOUND_VOLUME), mx = sound_max(SOUND_VOLUME);
+    int mn = sound_min(SOUND_VOLUME) * 10, mx = sound_max(SOUND_VOLUME) * 10;
     left = l < mn ? mn : l > mx ? mx : l;
     right = r < mn ? mn : r > mx ? mx : r;
     if (!muted)
