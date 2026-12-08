@@ -2083,3 +2083,44 @@ the matching firmware, not a launcher or supplicant change.
 A 10-minute production soak completed during this check: all ten samples
 showed 4 threads, `VmRSS` settled at 21788 kB, and PCM `SETUP` after the queue
 ended at five minutes.
+
+## 2026-12-08 - Correction: Bluetooth works through raw H4; no kernel rebuild
+
+The previous "Bluetooth hard blocker" conclusion was too strong. `scsc_bt`
+does not register an HCI device, but it exposes `/dev/scsc_h4_0` (char 246:0,
+root-only). `/usr/sbin/m6-bt-snapshot --self-test` passed, and its real probe
+opened the char device, completed HCI Reset 0x1001, Read Local Version 0x1009
+and one bounded Classic Inquiry with status 0x00. No kernel Bluetooth core is
+needed for a userspace H4 host stack.
+
+A classic-only BlueKitchen BTstack build now drives that device through a
+custom `btstack_uart_scsc.c` (no termios, partial-write and fragment handling).
+It reached `HCI_STATE_WORKING` on `40:ED:98:11:11:4D`, completed inquiry, and
+paired with a Linux BlueZ sink. A2DP log evidence:
+
+```
+L2CAP_EVENT_CHANNEL_OPENED status 0x0 psm 0x19
+A2DP Source: Connected ...
+A2DP Source: Received SBC codec configuration, sampling frequency 44100
+A2DP Source: Stream established ...
+A2DP Source: Stream started ...
+```
+
+The host created a `bluez_input` stream and captured the TV monitor. Before
+fixing `btstack_audio_generator.c`, the 2-channel phase advance doubled the
+tone (888.9 Hz dominant, 441.0 almost absent). After moving phase advance
+outside the channel loop, the same capture had 654 DFT amplitude at 441 Hz
+versus 4.7 at 888.9 Hz. Wi-Fi stayed associated with 0% loss during the A2DP
+stream, although latency was still in the hundreds of milliseconds.
+
+Reproducible build and source are in `utils/m6-btstack/` (BTstack commit
+`24af56ab84093374973643715688701d93047475`, classic-only config, SCSC UART,
+phase fix, build script checked against a clean `git archive`). This is a
+transport/probe result, not a player feature: the GabagoolOS player does not
+route PCM to A2DP yet. The temporary host A2DP-sink config, pairing and
+discoverable state were removed after the test.
+
+The earlier Wi-Fi latency result remains unchanged: connected and loss-free at
+`N`/`auto`, but 531 ms average and 89 duplicates per 300 pings. Bluetooth and
+Wi-Fi coexistence during A2DP still needs a longer soak before either is called
+stable.
