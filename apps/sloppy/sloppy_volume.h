@@ -6,10 +6,11 @@
  * is physics, not rounding.  What this mapping guarantees:
  *   - 0 % is the bottom (the M6 turns it into a real mute);
  *   - 100 % is the same ceiling the target always had;
- *   - the curve is monotonic and never jumps by more than one setting step
- *     between neighbouring percentages;
+ *   - the curve is monotonic and never jumps by more than one percent of the
+ *     range between neighbouring percentages;
  *   - every reachable raw value round-trips exactly (raw -> pct -> raw), and
- *     pct -> raw -> pct never lands on a *louder* position than was set.
+ *     pct -> raw -> pct never changes the raw level; when two positions share
+ *     a level the displayed position rounds up to the next one.
  * Where the target has at least 101 steps (the host test's fine grid), the
  * last property becomes exact identity for all 101 positions.
  */
@@ -18,10 +19,12 @@
 
 static int sl_vol_snap(int v, int mn, int mx, int st)
 {
+    int s;
     if (v <= mn) return mn;
     if (v >= mx) return mx;
     if (st < 1) st = 1;
-    return mn + (v - mn + st / 2) / st * st;
+    s = mn + (v - mn + st / 2) / st * st;
+    return s > mx ? mx : s;
 }
 
 static int sl_vol_from_pct(int pct, int mn, int mx, int st)

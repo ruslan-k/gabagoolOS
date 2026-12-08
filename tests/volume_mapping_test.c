@@ -54,6 +54,9 @@ int main(void)
     /* a 0.1 dB target: 741 steps, all 101 positions exact */
     check_target("fine", -740, 0, 1, 1);
 
+    /* a range whose top is not on the step grid must not snap above it */
+    assert(sl_vol_from_pct(90, 0, 6, 10) == 6);
+
     /* an old saved raw level keeps its attenuation: only the number moves */
     assert(sl_vol_pct(-33, -74, 0, 1) >= 50 && sl_vol_pct(-33, -74, 0, 1) <= 60);
     /* a saved limit of 50 % is the same limit the slider shows */

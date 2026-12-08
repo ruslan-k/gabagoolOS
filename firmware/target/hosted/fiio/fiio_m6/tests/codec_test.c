@@ -34,32 +34,33 @@ int main(void)
 {
     audiohw_preinit();
     assert(device && !strcmp(device, "hw:0,0") && calls == 0);
-    audiohw_set_volume(-30, -35);
-    assert(calls == 1 && l == -30 && r == -35);
+    audiohw_set_volume(-300, -350);
+    assert(calls == 1 && l == -300 && r == -350);
     audiohw_postinit();
-    assert(calls == 2 && l == -30 && r == -35);
+    assert(calls == 2 && l == -300 && r == -350);
     audiohw_mute(false);
-    assert(l == -30 && r == -35);
-    audiohw_set_volume(-30, -800);
-    assert(l == -30 && r == PCM_MUTE_LEVEL);   /* below -74 clamps to the mute bottom */
+    assert(l == -300 && r == -350);
+    assert(sound_min(SOUND_VOLUME) * 10 == -740);   /* whole dB in, centibels out */
+    audiohw_set_volume(-300, -8000);
+    assert(l == -300 && r == PCM_MUTE_LEVEL);   /* below -740 clamps to the mute bottom */
     /* the bottom of the range is silence: 0 % must not play at -74 dB.  The
-     * stored level stays -74 so unmute restores the clamped value. */
+     * stored level stays -740 so unmute restores the clamped value. */
     audiohw_mute(false);
-    assert(l == -30 && r == PCM_MUTE_LEVEL);
-    audiohw_set_volume(-73, -73);
-    assert(l == -73 && r == -73);
-    audiohw_set_volume(-74, -73);
-    assert(l == PCM_MUTE_LEVEL && r == -73);
-    audiohw_set_volume(-75, -73);
-    assert(l == PCM_MUTE_LEVEL && r == -73);
+    assert(l == -300 && r == PCM_MUTE_LEVEL);
+    audiohw_set_volume(-730, -730);
+    assert(l == -730 && r == -730);
+    audiohw_set_volume(-740, -730);
+    assert(l == PCM_MUTE_LEVEL && r == -730);
+    audiohw_set_volume(-741, -730);
+    assert(l == PCM_MUTE_LEVEL && r == -730);
     audiohw_mute(true);
     assert(l == PCM_MUTE_LEVEL && r == PCM_MUTE_LEVEL);
     audiohw_mute(false);
-    assert(l == PCM_MUTE_LEVEL && r == -73);   /* restores the clamped level */
-    audiohw_set_volume(-73, -73);
+    assert(l == PCM_MUTE_LEVEL && r == -730);   /* restores the clamped level */
+    audiohw_set_volume(-730, -730);
     audiohw_mute(true);
     audiohw_mute(false);
-    assert(l == -73 && r == -73);
+    assert(l == -730 && r == -730);
     audiohw_set_volume(50, 1);
     assert(l == 0 && r == 0);                  /* above 0 clamps to the ceiling */
     return 0;

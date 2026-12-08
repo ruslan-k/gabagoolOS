@@ -1584,30 +1584,44 @@ Now a shorter file resets the offset to zero and the run reads it from the top.
 it, writes only an XRUN into the new file, and asks for the abort: it fails
 (`got '0' want '1'`) against the old script and passes with the fix.
 
-## 2026-12-08 - volume mute was never reached on the M6
+## 2026-12-08 - volume boundary: centibels, and a review catch
 
-`HOST_VERIFIED` for the fix; physical mute/audio still pending.
+`HOST_VERIFIED`; physical mute/audio still pending.
 
-Reviewing `audiohw-m6.c` against `fiiom6_codec.h` found the codec's raw range
-is whole dB (`-74..0`), while the mute test compared against `-740` (the
-ibasso 0.1 dB scale). The comparison could never be true from the player's
-own range, so 0 % was -74 dB, not `PCM_MUTE_LEVEL`. The driver now compares
-against `sound_min(SOUND_VOLUME)` and clamps to the codec's own min/max;
-`audiohw_postinit()` uses the same path, so its pre-setting value is silent.
+The M6 codec metadata is whole dB (`-74..0`), but `audiohw_set_volume()` is
+called in **centibels**: `sound_set_volume()` multiplies the setting by 10
+before it gets there, so the real bottom is `-740` cb. The original
+`<= -740` mute test was correct.
+
+A first attempt compared against `sound_min(SOUND_VOLUME)` without the
+`* 10` and was committed (`f3fcb39`) before independent review; it would
+have muted everything below -7.4 dB. chatgpt-use caught it. The corrected
+driver restores the centibel boundary, caches `PCM_MUTE_LEVEL`, and keeps
+one conversion point (`sound_min(SOUND_VOLUME) * 10`). No release was built
+from the bad commit; the clean ARM build must be redone from this tree.
 
 `tests/run-codec-test.sh` builds the real driver with stubbed ALSA/mixer and
-checks -74 maps to `PCM_MUTE_LEVEL`, -73 stays a level, values below/above
-clamp, and unmute restores the stored level: PASS.
+checks -740 -> `PCM_MUTE_LEVEL`, -730 stays a level, -300 survives, values
+below/above clamp, and unmute restores the stored level: PASS.
 
 The 101-position slider cannot be one-to-one on a 75-step attenuator. The
 pure mapping is now in `apps/sloppy/sloppy_volume.h` and
 `tests/run-volume-mapping-test.sh` proves: 0 % = bottom, 100 % = old
-ceiling, monotonic, no jump over one percent, every reachable raw value
-round-trips exactly (`raw -> pct -> raw`), and all 101 positions are exact
-on a 741-step grid. On the M6 several neighbouring percentages share a dB
-level; the readout canonicalises to the upper one, so the number can move
-by one without a loudness jump. The full host suite passes (`77` skips only
-the Mac-only art harness).
+ceiling, monotonic, no jump over one percent of the range, every reachable
+raw value round-trips exactly (`raw -> pct -> raw`), and all 101 positions
+are exact on a 741-step grid. On the M6 several neighbouring percentages
+share a dB level; the readout canonicalises to the upper one, so the number
+can move by one without a loudness jump. The full host suite passes (`77`
+skips only the Mac-only art harness).
+
+### Open P1 found in the same review (source only)
+
+`apps/settings.c:sound_settings_apply()` applies the saved
+`global_status.volume` without clamping it to `global_settings.volume_limit`.
+The M6 does not define `PLATFORM_HAS_VOLUME_CHANGE`, so that path runs at
+boot; a saved volume above the configured limit could start louder than the
+limit before the UI's `setvol()` clamps. Not fixed yet; needs a targeted
+boot test with synthetic config.
 
 ## 2026-12-08 - one-shot Linux boot and the production gate
 
