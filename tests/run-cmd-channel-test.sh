@@ -16,7 +16,13 @@ cmd=$root/.gabagoolos-m6/sloppy/cmd
 ( cd "$(dirname "$bin")" && exec env SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy \
     M6_CMD=1 "$bin" --root "$root" >/tmp/m6-sim-cmd.log 2>&1 </dev/null ) &
 pid=$!
-cleanup() { kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true; rm -rf "$root"; }
+cleanup() {
+    kill "$pid" 2>/dev/null || true
+    for _ in $(seq 1 20); do kill -0 "$pid" 2>/dev/null || break; sleep 0.1; done
+    kill -9 "$pid" 2>/dev/null || true
+    wait "$pid" 2>/dev/null || true
+    rm -rf "$root"
+}
 trap cleanup EXIT
 
 for _ in $(seq 1 40); do [ -f "$log" ] && break; sleep 1; done
