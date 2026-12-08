@@ -90,9 +90,6 @@
 
 /* SloppyOS touch interface (apps/sloppy) */
 #define HAVE_SLOPPY_UI
-
-/* A-B repeat: Now Playing's seek bar sets the markers */
-#define AB_REPEAT_ENABLE
 #endif
 
 #ifndef CONFIG_BACKLIGHT_FADING

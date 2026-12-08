@@ -46,9 +46,6 @@ void codec_go(void);
 bool codec_pause(void);
 void codec_seek(long time);
 void codec_stop(void);
-#ifdef AB_REPEAT_ENABLE
-void codec_ab_turn(unsigned long time);
-#endif
 #ifdef HAVE_RECORDING
 size_t codec_finish_stream(void);
 #endif
