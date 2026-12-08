@@ -62,8 +62,10 @@ n=$(printf '%s\n' "$ids" | sed '/^$/d' | wc -l)
 [ "$n" -ge 6 ] || { echo "FAIL: only ${n:-0} of 6 tracks scanned"; exit 1; }
 echo "playback: ids=$ids"
 # shellcheck disable=SC2086
+set +e
 out=$(B=$B TOK=$TOK bash "$repo/tests/sim-playback-check.sh" $ids)
 rc=$?
+set -e
 printf '%s\n' "$out"
 if [ "$rc" -ne 0 ]; then
     tail -5 /tmp/m6-sim-playback.log
