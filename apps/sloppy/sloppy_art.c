@@ -384,7 +384,7 @@ static void *pic_worker(void *arg)
 int sl_pic_start(unsigned char *bytes, int len, int max_w, int max_h)
 {
     if (pj_state() == 1) { free(bytes); return SL_PIC_BUSY; }
-    if (pj_state() == 2) { free(pj.px); pj.px = NULL; pj.state = 0; }
+    if (pj_state() == 2) { pthread_join(pj.thread, NULL); free(pj.px); pj.px = NULL; pj.state = 0; }
     int w, h, comp;
     if (!bytes || len <= 0 || !stbi_info_from_memory(bytes, len, &w, &h, &comp) || w <= 0 || h <= 0)
     { free(bytes); return SL_PIC_UNREADABLE; }

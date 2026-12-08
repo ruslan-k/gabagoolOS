@@ -52,6 +52,12 @@ cat > "$tmp/stubs.h" <<'EOF'
 #define yield() sched_yield()
 #include <sched.h>
 static inline void sl_log(const char *f, ...) { (void)f; }
+static int art_mem_test_kb;
+static inline void big_wait(int x) { (void)x; }
+#define BIG_PICTURE 1
+static int art_big;
+#define BIG_FREE 0
+static inline void big_free(void) { __atomic_store_n(&art_big, BIG_FREE, __ATOMIC_RELEASE); }
 EOF
 
 gcc -O1 -std=gnu99 -Wall -Wno-unused-function -Wno-sign-compare \
