@@ -72,7 +72,7 @@ its own commit series with RED/GREEN tests.
 | G4 | Library/metadata correctness (tagcache, rbcodec) | `tagcache.c`, `lib/rbcodec/*` | P1 | DONE - original release year shipped (`9bd3193`), host test passes; rest of the rbcodec diff is the same feature |
 | G5 | Memory/resource optimisations | `apps/sloppy/*` | P1 | PLANNED |
 | G6 | Bluetooth recovery | `sloppy_bluetooth.inc` | P1 | PLANNED |
-| G7 | Star ratings, top rated, shuffle albums, A-B repeat | `sloppy_playback.inc`, `sloppy.c`, `tagcache` | P2 | A-B core REVIEWED NO-GO and reverted; test preserved on `abrepeat-review-d28b749` |
+| G7 | Star ratings, top rated, shuffle albums, A-B repeat | `sloppy_playback.inc`, `sloppy.c`, `tagcache` | P2 | PARTIAL — album-shuffle layout + property test imported and HOST-VERIFIED; UI/queue wiring pending; A-B core REVIEWED NO-GO and reverted, test on `abrepeat-review-d28b749` |
 | G8 | Artist photos, original release year, multi-disc compilations | `sloppy_art.c`, `tagcache.c` | P2 | PLANNED |
 | G9 | Jellyfin/Emby, hide apps and games, Control Centre, gestures, music count, translations | `sloppy_net.c`, `sloppy.c`, `lang/*` | P2 | PLANNED |
 | G10 | Sleep with screen off (battery) | `sloppy_power.inc` | P2 | PLANNED — R1 numbers do not transfer, needs M6 measurement first |

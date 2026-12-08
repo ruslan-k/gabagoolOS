@@ -10,6 +10,7 @@ skipped=0
 [ -x ../sim-build/rockboxui ] && export SIM=../sim-build/rockboxui
 for t in \
     tests/run-art-suites.sh \
+    apps/sloppy/tests/run-album-shuffle-test.sh \
     tests/run-ogg-library-test.sh \
     tests/run-ota-guard-test.sh \
     tests/run-install-preflight-test.sh \

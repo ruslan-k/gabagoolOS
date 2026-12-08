@@ -145,11 +145,13 @@ further than they already have.
 ## P1 - upstream 1.5 groups that are ready without new hardware
 
 G1 harness, G4 metadata, G5 memory and G7 ratings/shuffle are the groups with
-no missing hardware dependency. G3 now has a ported checked-download API and
-host test, but its independent review is **NO-GO** (see `UPSTREAM_SYNC.md`);
-the branch `g3-checked-download-review` is preserved, not merged. G11 audio
-extras wait for the P0 above. Start with G4's `lib/rbcodec` and `tagcache`
-hunks - smallest overlap, testable on the synthetic cards.
+no missing hardware dependency. Album shuffle's layout is now imported and
+property-tested (`sloppy_albumshuf.h`); its UI/queue wiring is still pending.
+G3 now has a ported checked-download API and host test, but its independent
+review is **NO-GO** (see `UPSTREAM_SYNC.md`); the branch
+`g3-checked-download-review` is preserved, not merged. G11 audio extras wait
+for the P0 above. Start with G4's `lib/rbcodec` and `tagcache` hunks - smallest
+overlap, testable on the synthetic cards.
 
 ## CLEARED - art tests use the simulator's flags
 
