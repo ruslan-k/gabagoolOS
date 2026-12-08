@@ -702,7 +702,105 @@ static void h_shots(const char *dir, const char *tag)
         }
     }
 }
+/* ---- the checked song download (sl_net_dl_start_checked): new, continued (206), a Range ignored (200),
+ * already whole (416), a server that cannot prove who it is, stopped half way, plain http */
+static int dlc_mode;                          /* what the fake does */
+static char dlc_last_headers[128];
+static const char dlc_song[] = "0123456789abcdefghijklmnopqrstuvwxyz";
+
+static int dlc_fake(struct sl_net_req *r)
+{
+    snprintf(dlc_last_headers, sizeof dlc_last_headers, "%s", r->headers ? r->headers : "");
+    long long from = 0;
+    if (r->headers) sscanf(r->headers, "Range: bytes=%lld-", &from);
+    if (dlc_mode == 3) { r->cert_bad = true; return -1; }
+    if (dlc_mode == 4) { while (!*r->stop) usleep(1000); return -1; }
+    if (dlc_mode == 2 && from >= (long long)strlen(dlc_song)) { r->status = 416; r->sink(r->ctx, "no", 2); return 416; }
+    if (dlc_mode == 1 && from) { r->status = 206; r->sink(r->ctx, dlc_song + from, strlen(dlc_song) - (size_t)from); return 206; }
+    r->status = 200;                      /* mode 0: whole, Range or not */
+    r->sink(r->ctx, dlc_song, 10);
+    r->sink(r->ctx, dlc_song + 10, strlen(dlc_song) - 10);
+    return 200;
+}
+static int dlc_dl_fake(const char *url, const char *path, long long have) { (void)url; (void)path; (void)have; return 200; }
+
+static char *dlc_slurp(const char *p)
+{
+    static char b[256];
+    FILE *f = fopen(p, "rb");
+    size_t n = f ? fread(b, 1, sizeof b - 1, f) : 0;
+    if (f) fclose(f);
+    b[n] = '\0';
+    return b;
+}
+static void dlc_put(const char *p, const char *s) { FILE *f = fopen(p, "wb"); fputs(s, f); fclose(f); }
+static int dlc_run_dl(struct sl_net_dl *d)
+{
+    int r;
+    for (int i = 0; i < 5000 && !(r = sl_net_dl_poll(d)); i++) usleep(1000);
+    return r;
+}
+
+static void h_dl_checked_tests(void)
+{
+    char path[256];
+    snprintf(path, sizeof path, "%s/dl-checked-%d.part", getenv("TMPDIR") ? getenv("TMPDIR") : "/tmp", (int)getpid());
+    int (*kept_req)(struct sl_net_req *) = sl_net_req_fake;
+    int (*kept_dl)(const char *, const char *, long long) = sl_net_dl_fake;
+    sl_net_req_fake = dlc_fake;
+    sl_net_dl_fake = dlc_dl_fake;
+    struct sl_net_dl d;
+
+    /* a new file: no Range, the whole dlc_song */
+    unlink(path); dlc_mode = 0;
+    assert(sl_net_dl_start_checked(&d, "https://music.example/rest/stream?t=secret", "UA", path));
+    assert(dlc_run_dl(&d) == 200);
+    assert(!strcmp(dlc_slurp(path), dlc_song) && !dlc_last_headers[0]);
+
+    /* a part continued: Range from its end, the rest after it */
+    dlc_put(path, "0123456789"); dlc_mode = 1;
+    assert(sl_net_dl_start_checked(&d, "https://music.example/x", "UA", path));
+    assert(dlc_run_dl(&d) == 206);
+    assert(!strcmp(dlc_slurp(path), dlc_song) && !strcmp(dlc_last_headers, "Range: bytes=10-\r\n"));
+
+    /* a server that ignores the Range: written over, not after */
+    dlc_put(path, "0123456789"); dlc_mode = 0;
+    assert(sl_net_dl_start_checked(&d, "https://music.example/x", "UA", path));
+    assert(dlc_run_dl(&d) == 200);
+    assert(!strcmp(dlc_slurp(path), dlc_song));
+
+    /* a part already whole: 416 is done, its words not written */
+    dlc_put(path, dlc_song); dlc_mode = 2;
+    assert(sl_net_dl_start_checked(&d, "https://music.example/x", "UA", path));
+    assert(dlc_run_dl(&d) == 200);
+    assert(!strcmp(dlc_slurp(path), dlc_song));
+
+    /* a server that cannot prove who it is: a failure, the part untouched */
+    dlc_put(path, "0123"); dlc_mode = 3;
+    assert(sl_net_dl_start_checked(&d, "https://music.example/x", "UA", path));
+    assert(dlc_run_dl(&d) == -1);
+    assert(!strcmp(dlc_slurp(path), "0123"));
+
+    /* stopped half way: ends at once, the part kept */
+    dlc_mode = 4;
+    assert(sl_net_dl_start_checked(&d, "https://music.example/x", "UA", path));
+    usleep(5000);
+    sl_net_dl_stop(&d);
+    assert(d.job == NULL && sl_net_dl_poll(&d) == -1);
+    assert(!strcmp(dlc_slurp(path), "0123"));
+
+    /* plain http: the old downloader (here its fake) */
+    assert(sl_net_dl_start_checked(&d, "http://music.example/x", "UA", path));
+    assert(d.job == NULL && dlc_run_dl(&d) == 200);
+
+    unlink(path);
+    sl_net_req_fake = kept_req;
+    sl_net_dl_fake = kept_dl;
+    printf("PASS: song downloads over HTTPS: new, continued, a Range ignored, already whole, a server that can't prove who it is, stopped half way, plain http by wget.\n");
+}
+
 static void h_tests(void)
 {
     h_pod_tests();
+    h_dl_checked_tests();
 }

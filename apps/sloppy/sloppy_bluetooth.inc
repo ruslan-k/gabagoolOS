@@ -18,6 +18,7 @@
 #define sl_bt_pair_question hiby_bt_pair_question
 #define sl_bt_pair_answer hiby_bt_pair_answer
 #define sl_bt_last_error hiby_bt_last_error
+#define sl_bt_last_why hiby_bt_last_why
 #define sl_bt_last_device hiby_bt_last_device
 #define sl_bt_reconnect hiby_bt_reconnect
 #define sl_bt_sbc_quality hiby_bt_sbc_quality
@@ -101,6 +102,7 @@ static char sl_bt_demo_codec[HIBY_BT_CODEC_NAME_LEN] = "AAC";   /* what the head
 #define SL_BT_DEMO_CODEC 1               /* the harness sets the two above */
 static int sl_bt_demo_codec_n = 2;       /* how many of SBC, AAC, aptX, aptX-HD, LDAC they offer */
 static int sl_bt_demo_fail;              /* HIBY_BT_ERR_*: the next connects fail so */
+static char sl_bt_demo_why[96];          /* why the last one failed, for the log */
 static void sl_bt_status(struct hiby_bt_status *s)
 {
     memset(s, 0, sizeof(*s));
@@ -168,11 +170,18 @@ static void sl_bt_pair_answer(unsigned serial, bool yes, const char *code)
     strlcpy(sl_bt_demo_answer_code, code ? code : "", sizeof sl_bt_demo_answer_code);
 }
 static int sl_bt_last_error(void) { return sl_bt_demo_err; }
+static void sl_bt_last_why(char *out, int size) { strlcpy(out, sl_bt_demo_why, size); }
 static bool sl_bt_last_device(char mac[18]) { strlcpy(mac, sl_bt_demo_last, 18); return mac[0]; }
 static int sl_bt_reconnect(void)
 {
     if (!sl_bt_demo_on || !sl_bt_demo_last[0]) return -1;
-    if (sl_bt_demo_rc_misses > 0) { sl_bt_demo_rc_misses--; sl_bt_demo_err = HIBY_BT_ERR_NOT_FOUND; return 0; }
+    sl_bt_demo_why[0] = '\0';
+    if (sl_bt_demo_rc_misses > 0)
+    {
+        sl_bt_demo_rc_misses--; sl_bt_demo_err = HIBY_BT_ERR_NOT_FOUND;
+        strlcpy(sl_bt_demo_why, "no answer in 5.1 s (off, in the case, out of range or on another device)", sizeof sl_bt_demo_why);
+        return 0;
+    }
     for (int i = 0; i < 3; i++) if (!strcmp(sl_bt_demo_last, sl_bt_demo_devices[i].mac)) sl_bt_demo_index = i;
     sl_bt_demo_err = HIBY_BT_ERR_NONE;
     return 1;
@@ -380,11 +389,21 @@ static int sl_out_first_level(int out)
     }
     return MIN(v, volume_from_pct(sl_out_limit_pct(out)));
 }
+static void snd_out_follow(const char *key);   /* sloppy_settings.inc */
+#if defined(HAVE_HOST_USB_AUDIO) && !defined(SIMULATOR)
+int usb_dac_follow_rate(void);                 /* usb-dac-hiby.c */
+#endif
 static void sl_bt_volume_follow(void)
 {
     static char seen_mac[18];
+#if defined(HAVE_HOST_USB_AUDIO) && !defined(SIMULATOR)
+    int dac_rate = usb_dac_follow_rate();      /* the computer picked a rate */
+    if (dac_rate)
+        sl_log("usb dac: the computer sends %d Hz, playing at that", dac_rate);
+#endif
     const char *mac = sl_bt_routed_mac();
     int out = sl_usb_dac_on() ? SL_OUT_DAC : mac ? SL_OUT_BT : SL_OUT_JACK;
+    snd_out_follow(out == SL_OUT_DAC ? "usb" : out == SL_OUT_BT ? mac : "jack");   /* each output its own sound */
     int was = global_status.sloppy_volume_on_bt;
     if (was < SL_OUT_JACK || was > SL_OUT_DAC) was = SL_OUT_JACK;
     if (out == was)
@@ -474,6 +493,7 @@ struct sl_bt_result {
     int count, codec_count, job, err, rc;
     unsigned gen;
     bool ok;
+    char why[96];                        /* a failed connect: why, for the log (no names) */
 };
 static struct sl_bt_result sl_bt_result;
 static bool sl_bt_job_done;
@@ -515,6 +535,8 @@ static void *sl_bt_worker(void *unused)
     }
     if (result.job == SL_BT_JOB_CONNECT || result.job == SL_BT_JOB_RECONNECT)
         result.err = result.ok ? HIBY_BT_ERR_NONE : sl_bt_last_error();
+    if ((result.job == SL_BT_JOB_CONNECT || result.job == SL_BT_JOB_RECONNECT) && !result.ok)
+        sl_bt_last_why(result.why, sizeof result.why);
     if (result.job != SL_BT_JOB_SCAN && result.job != SL_BT_JOB_SCAN_FINISH)
         sl_bt_status(&result.state);
     if (result.job != SL_BT_JOB_SCAN && result.job != SL_BT_JOB_SCAN_FINISH)
@@ -598,9 +620,11 @@ static uint32_t sl_bt_job_limit(int job)
 {
     /* a power-on may run bt_resume, and if the controller still refuses,
      * restart the whole stack as HiBy does (bt_suspend, then bt_resume):
-     * up to 40 + 15 + 20 + 40 + 15 s, about 50 when it works */
+     * up to 40 + 15 + 20 + 40 + 15 s, about 50 when it works. A reconnect
+     * that finds BlueALSA gone starts it and connects again: up to about
+     * 12 + 6 + 8 + 12 + 6 s */
     return job == SL_BT_JOB_CONNECT ? 180000 : job == SL_BT_JOB_POWER ? 150000 :
-           job == SL_BT_JOB_SBC ? 60000 : 45000;
+           job == SL_BT_JOB_SBC || job == SL_BT_JOB_RECONNECT ? 60000 : 45000;
 }
 static void sl_bt_job_cb(lv_timer_t *timer)
 {
@@ -656,10 +680,11 @@ static void sl_bt_job_cb(lv_timer_t *timer)
     sl_bt_kick_audio();
     /* what the stack said, so a failure toast can be told apart on the card */
     if (result.job != SL_BT_JOB_REFRESH)
-        sl_log("bluetooth: job %d %s; on %d, connected %d, routed %d, %s %s, %d devices",
+        sl_log("bluetooth: job %d %s; on %d, connected %d, routed %d, %s %s, %d devices%s%s",
                result.job, result.ok ? "ok" : "FAILED", result.state.enabled, result.state.connected,
                result.state.routed, result.state.mac[0] ? result.state.mac : "-",
-               result.state.codec[0] ? result.state.codec : "-", result.count);
+               result.state.codec[0] ? result.state.codec : "-", result.count,
+               result.why[0] ? "; " : "", result.why);
     /* A quiet re-check only redraws the page when something changed. */
     bool changed = true;
     if (result.job == SL_BT_JOB_REFRESH && sl_bt_known)
@@ -1452,7 +1477,20 @@ static void sl_bt_rebuild(void)
         sl_bt_state.enabled ? "Ready to connect" : "Turn on to find headphones", sl_bt_state.enabled, NULL);
     sl_bt_switch = power;
     sl_bt_busy_label = lv_obj_get_child(lv_obj_get_parent(power), 1);
-    label_lines(sl_bt_busy_label, 1);
+    /* as many lines as the row was made for (two at the largest text: "Connected and ready to listen"
+     * had lost its end), held there as the words change */
+    lv_obj_update_layout(sl_bt_busy_label);
+    int bt_lh = lv_font_get_line_height(lv_obj_get_style_text_font(sl_bt_busy_label, LV_PART_MAIN));
+    /* on two lines, the last two words go together: at the largest text "listen" sat alone */
+    const char *bt_note = lv_label_get_text(sl_bt_busy_label), *bt_gap = strrchr(bt_note, ' ');
+    if (bt_gap && lv_obj_get_height(sl_bt_busy_label) > bt_lh * 3 / 2)
+    {
+        char bt_kept[160];
+        snprintf(bt_kept, sizeof bt_kept, "%.*s\xC2\xA0%s", (int)(bt_gap - bt_note), bt_note, bt_gap + 1);
+        lv_label_set_text(sl_bt_busy_label, bt_kept);
+        lv_obj_update_layout(sl_bt_busy_label);
+    }
+    label_lines(sl_bt_busy_label, LV_MAX(1, (lv_obj_get_height(sl_bt_busy_label) + bt_lh / 2) / bt_lh));
     if (sl_bt_busy || (!sl_bt_known && !sl_bt_silent)) lv_obj_add_state(power, LV_STATE_DISABLED);
     lv_obj_add_event_cb(power, sl_bt_power_cb, LV_EVENT_VALUE_CHANGED, NULL);
 

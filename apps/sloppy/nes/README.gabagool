@@ -1,0 +1,71 @@
+A copy of Nofrendo as retro-go keeps it, built into the GabagoolOS interface
+so the Arcade plays NES cartridges (.nes) from the card.
+
+Source: https://github.com/ducalex/retro-go, retro-core/components/nofrendo,
+commit da12453ac4b000d971ca0dedac316810965b2b79 (31 March 2025).
+sloppy-dev/port-nes.py makes this copy from it: run with --pristine it
+writes the files as upstream has them (the first commit of this folder),
+without it the same files with the changes below; --names writes
+nes_names.h.
+
+Nofrendo (c) 1998-2000 Matthew Conte, (c) 2000 Neil Stevens, as its file
+headers say, revised in retro-go by the people CREDITS names. Each of
+Nofrendo's own files says it is under version 2 of the GNU Library General
+Public License; the folder ships
+the GNU General Public License version 2 (COPYING), and retro-go's README
+puts everything in the project under it, except two cores not copied here
+(fmsx, handy). The LGPL lets its code be used under the GPL, so this copy is
+GPL v2, the footing the Game Boy core (gnuboy) is on. GPL v2 only: a
+GabagoolOS that carries it could not move to GPL v3 only.
+
+Kept: nofrendo.c/.h, palettes.h, config.h, nes/ and mappers/. Left out: the
+6502 disassembler (nes/dis.c/.h), the Famicom Disk System and NSF players
+(mappers/map020.c, map031.c: the Arcade refuses those files) and
+database.h, retro-go's 400 KB table of games, which fixed the mapper and
+mirroring of badly headed dumps. Without it a cartridge is played as its
+own header says: good dumps play, a badly headed one may not.
+
+Ours: nes_port.h (included first from config.h: the names, the messages,
+the file calls), nes_names.h (every global of the core renamed nf_<name>,
+out of the way of Rockbox's and the Game Boy core's), nes_glue.c and
+nesemu.h (the front end the Arcade page calls), database.h (an empty table).
+
+Changes to upstream's files:
+- Every #include "x.h" is relative to its file (the interface builds every
+  file with the same -I flags, and Rockbox has a config.h of its own).
+- config.h includes nes_port.h; nes/utils.h's non-retro-go branch logs
+  through nf_log() (an error is kept for the Arcade's log, the rest dropped)
+  instead of printf. File calls (fopen and the rest) go through nes_port.h
+  to Rockbox's open(): on the R1 the C library's fopen opens Linux's own /,
+  not the card. Files written go to a .new and are renamed when whole.
+- nes/rom.c: a file shorter than its header says is refused again (upstream
+  had the check's return commented out, and read past the end).
+- nes/apu.c, nes/apu.h: the sound chip in integers. Each channel's place
+  (accum) and the CPU cycles a sample (cycle_rate) are 16.16 fixed point,
+  not float; cycle_rate is worked out once a reset with a 64-bit division;
+  the triangle's write latency and linear length table are integer
+  divisions. Floats cost about 50 cycles an operation on the R1, and these
+  ran for every sample of every channel.
+- nes/cpu.c: two-byte reads from the 6502's memory are made a byte at a
+  time (PAGE_READWORD): a word at an odd address is a trap to the kernel on
+  MIPS. nes/state.c: the same for the saved PC, and the load's buffer is
+  4-byte aligned for its 32-bit reads.
+- nes/state.c: a VRAM or SRAM block longer than the cartridge's RAM is
+  skipped, not read past it.
+- nes/nes.h: nes_t is typedef'd once (twice is C11; GabagoolOS builds as
+  C99).
+- nes/mem.c: its GCC-only -Warray-bounds= pragma is kept from clang.
+- mappers/map019.c: Namco 163's state is a static block, not a malloc
+  never freed.
+- mappers/map004.c: the MMC3 copies (chips 74, 119, 176, 191, 192, 194,
+  195) copy no CHR-ROM a CHR-RAM cartridge hasn't got (upstream copied from
+  NULL), and a realloc that fails keeps the old CHR-RAM, the game drawing
+  from its CHR-ROM. nes_chr_copy_kb() in the glue counts that copy for the
+  Arcade's memory check.
+- mappers/mappers.h: map20 (FDS) and map31 (NSF) are out of the table.
+- nes_port.h turns off the unused-parameter, strict-prototype,
+  sign-compare and fall-through warnings for upstream's files (not the
+  glue's).
+
+Tests: apps/sloppy/tests/run-nes-test.sh (nes_test.c, on the hand-made
+cartridge in nes_testrom.h).

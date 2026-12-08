@@ -255,6 +255,7 @@ static void pls_page(const char *path)
     lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW);
     lv_obj_set_style_pad_column(row, 12, 0);
     lv_obj_set_style_pad_bottom(row, 8, 0);
+    if (sl_ui_rtl()) lv_obj_set_style_base_dir(row, LV_BASE_DIR_RTL, 0);   /* Hebrew and Arabic: Play, the first, on the right */
     lv_obj_t *go = mn_pill(row, LV_SYMBOL_PLAY "  Play", 10, 2 * SL_R_PILL, true, pls_play_cb, (void *)0);
     lv_obj_set_flex_grow(go, 1);
     lv_obj_set_style_transform_pivot_x(go, lv_pct(50), 0);
@@ -696,7 +697,7 @@ static void sl_games_page(void)
     sl_app_row(body, "Chess", "Play the computer or a friend", ACT_CHESS, IC_CHESS, 0x8a6a4a);
     sl_app_row(body, "Clicker", "Count anything, one tap at a time", ACT_CLICKER, IC_CLICKER, 0x4e9e8f);
     sl_app_row(body, "Metronome", "Keep time, 30 to 250 beats a minute", ACT_METRONOME, IC_METRONOME, 0xc4794a);
-    sl_app_row(body, "Arcade", "Game Boy games from your card, and Doom", ACT_ARCADE, IC_CARTRIDGE, 0x7a5bd6);
+    sl_app_row(body, "Arcade", "Game Boy and NES games from your card, and Doom", ACT_ARCADE, IC_CARTRIDGE, 0x7a5bd6);
     sl_app_row(body, "Spectrum", "Full screen, sideways", ACT_SPECTRUM, IC_SPECTRUM, 0x8a4fc9);
     sl_app_row(body, "Visualizer", "Your music, painting the screen", ACT_VISUALIZER, IC_VISUALIZER, 0x4b6fd6);
     sl_app_row(body, "Spacey Lines", "Draw into a spinning tunnel", ACT_SPACEY, IC_SPACEY, 0xb5568a);

@@ -138,6 +138,12 @@ static void song_info_page(int t)
     char b[96];
     lv_obj_t *g = set_group(body, NULL);
     song_info_line(g, sl_tr("Album"), al->title);
+    int stars = rt_get(t);
+    if (stars)
+    {
+        snprintf(b, sizeof b, stars == 1 ? sl_tr("%d star") : sl_tr("%d stars"), stars);
+        song_info_line(g, sl_tr("Rating"), b);
+    }
     if (strcmp(sl_track_artist(t), al->artist)) song_info_line(g, sl_tr("Album artist"), al->artist);
     if (tr->num > 0)
     {
@@ -845,6 +851,7 @@ static void uq_jump_cb(lv_event_t *e)
     if (!uq_snapshot_valid()) { uq_rebuild_soon(); return; }
     int k = (int)(intptr_t)lv_event_get_user_data(e);
     int steps = q_jump_steps(k);
+    if (steps > 0 && global_settings.repeat_mode == REPEAT_AB) np_ab_end(false);   /* a loop would land on its own song */
     if (steps > 0) audio_skip(steps, 0);
     uq_rebuild_soon();
 }
@@ -2055,7 +2062,7 @@ static void eq_graph_draw(lv_event_t *e)
     lv_area_t a;
     lv_obj_get_coords(eq_graph, &a);
     int ox = a.x1, oy = a.y1, x0 = ox + EQ_GX, x1 = ox + EQ_GX + EQ_GW;
-    uint32_t ink = C_TEXT, acc = global_settings.eq_enabled ? C_ACCENT : C_DIM;
+    uint32_t ink = C_TEXT, acc = global_settings.eq_enabled && !global_settings.sloppy_untouched ? C_ACCENT : C_DIM;   /* held: as off */
     for (int db = -EQ_MAX_DB; db <= EQ_MAX_DB; db += 6)     /* the dB grid, 0 dB stronger */
         wallpaper_line(layer, x0, oy + eq_y(db), x1, oy + eq_y(db), ink, db ? 22 : 60, 1);
     for (int d = 100; eq_parametric() && d <= 10000; d *= 10)   /* a profile's bands sit anywhere: the decades */
@@ -2172,7 +2179,7 @@ static void eq_refresh(void)
     for (int k = 0; k < 2; k++)                 /* a pass filter's gain is not there to step */
         if (eq_steps[k])
         {
-            if (eq_parametric() && eq_pass(eq_sel)) lv_obj_add_state(eq_steps[k], LV_STATE_DISABLED);
+            if (global_settings.sloppy_untouched || (eq_parametric() && eq_pass(eq_sel))) lv_obj_add_state(eq_steps[k], LV_STATE_DISABLED);
             else lv_obj_remove_state(eq_steps[k], LV_STATE_DISABLED);
         }
     eq_readout();
@@ -3139,12 +3146,14 @@ static void eq_band_page(lv_event_t *e)
     eq_ty_show_gain();
     page_push(p);
 }
+static void snd_by_output(int on);          /* sloppy_settings.inc */
 static void eq_page(void)
 {
     if (page_bring_back(eq_page_obj)) return;
     lv_obj_t *p, *body = page_new("Equalizer", &p);
     eq_page_obj = p;
     lv_obj_add_event_cb(p, eq_page_deleted, LV_EVENT_DELETE, NULL);
+    lv_obj_t *held = untouched_note(body, "Your EQ is kept and comes back when you turn it off");
     /* it scrolls, so its last row clears the mini player; a drag on the
      * graph moves a band, never the page (no scroll chain from it). The
      * switch leads the page in its own card, as Wi-Fi's and Bluetooth's */
@@ -3243,7 +3252,12 @@ static void eq_page(void)
     /* a pair of headphones' own curve, from AutoEq files on the card */
     lv_obj_t *pg = set_group(body, "AutoEq");
     eq_prof_row = set_link_sub(pg, LV_SYMBOL_AUDIO, 0x4f7fe0, "Headphone profile", "", NULL, card_row_cb, (void *)(intptr_t)0x2001c);
+    set_switch_ex(pg, NULL, 0, "Each output its own sound",
+                  "The jack, the USB DAC and each pair of Bluetooth headphones keep their own EQ and crossfeed. "
+                  "One used for the first time starts from the sound on now.",
+                  global_settings.sloppy_sound_by_output, snd_by_output);
     eq_refresh();
+    untouched_hold_below(body, held);
     page_push(p);
 }
 
@@ -3335,15 +3349,18 @@ static void tone_eq_bands(struct eq_band_setting *t, bool para)
 static void tone_shelves_apply(void)
 {
     int t = tone_value(TN_TEMP);
+    /* Untouched: flat, so sound.c no longer lifts the DAC for a boost */
+    bool held = global_settings.sloppy_untouched;
 #ifdef AUDIOHW_HAVE_BASS
-    int b = global_settings.bass - t;
+    int b = held ? 0 : global_settings.bass - t;
     sound_set(SOUND_BASS, b < sound_min(SOUND_BASS) ? sound_min(SOUND_BASS) : b > sound_max(SOUND_BASS) ? sound_max(SOUND_BASS) : b);
 #endif
 #ifdef AUDIOHW_HAVE_TREBLE
-    int tr = global_settings.treble + t;
+    int tr = held ? 0 : global_settings.treble + t;
     sound_set(SOUND_TREBLE, tr < sound_min(SOUND_TREBLE) ? sound_min(SOUND_TREBLE) : tr > sound_max(SOUND_TREBLE) ? sound_max(SOUND_TREBLE) : tr);
 #endif
     (void)t;
+    (void)held;
 }
 /* everything Tone does, as the player starts and after a change */
 static void tone_apply_all(void)
@@ -3392,12 +3409,13 @@ static void tone_graph_draw(lv_event_t *e)
     struct eq_band_setting t[EQ_NUM_BANDS];
     tone_eq_bands(t, eq_parametric());
     int zero = TONE_Y(0.0f), px = -1, py = 0;
+    uint32_t acc = global_settings.sloppy_untouched ? C_DIM : C_ACCENT;   /* held back: greyed */
     for (int x = x0; x <= x1; x += 3)
     {
         float f = 20.0f * (float)pow(10.0, 3.0f * (x - x0) / (float)gw);
         int y = TONE_Y(tone_response(t, f));
-        if (y != zero) wallpaper_rect(layer, x - 1, y < zero ? y : zero, x + 1, y < zero ? zero : y, C_ACCENT, 46, 0);
-        if (px >= 0) wallpaper_line(layer, px, py, x, y, C_ACCENT, LV_OPA_COVER, 3);
+        if (y != zero) wallpaper_rect(layer, x - 1, y < zero ? y : zero, x + 1, y < zero ? zero : y, acc, 46, 0);
+        if (px >= 0) wallpaper_line(layer, px, py, x, y, acc, LV_OPA_COVER, 3);
         px = x; py = y;
     }
     #undef TONE_Y
@@ -3508,6 +3526,7 @@ static void tone_page(void)
     lv_obj_t *p, *body = page_new("Tone tuning", &p);
     tone_page_obj = p;
     lv_obj_add_event_cb(p, tone_page_deleted, LV_EVENT_DELETE, NULL);
+    lv_obj_t *held = untouched_note(body, "Your tone is kept and comes back when you turn it off");
     lv_obj_t *g = set_group(body, "Shape");
     tone_graph = box(g);
     lv_obj_set_size(tone_graph, lv_pct(100), 150);
@@ -3538,6 +3557,7 @@ static void tone_page(void)
     set_action(g, LV_SYMBOL_REFRESH, 0xf0602f, "Back to flat", NULL, tone_flat_cb, NULL);
     opt_note(body, "Close to the stock MSEB: Temperature, Deep bass and Air. Approximate: Bass texture, Note thickness, "
                    "Vocals and Sibilance. MSEB's Impact has no match here and is left out.");
+    untouched_hold_below(body, held);
     page_push(p);
 }
 
@@ -3829,10 +3849,13 @@ static const char *qp_tile_label(int k, char *b, int n)
 {
     switch (k)
     {
-        case 0: return "Shuffle";
-        case 1: return global_settings.repeat_mode == REPEAT_ONE ? "Repeat one" :
+        case 0: return sl_shuffle_state() == 2 ? "Albums" : "Shuffle";   /* lit for songs; "Shuffle albums" didn't fit the tile */
+        case 1: return global_settings.repeat_mode == REPEAT_AB ? "A-B repeat" :
+                       global_settings.repeat_mode == REPEAT_ONE ? "Repeat one" :
                        global_settings.repeat_mode == REPEAT_ALL ? "Repeat all" : "Repeat";
-        case 2: if (xf_seconds()) { snprintf(b, n, "Fade %d s", xf_seconds()); return b; } return "Crossfade";
+        case 2:   /* Hebrew's and Arabic's word for it is two long ones: the tile's own short one, as the tile's "Fade 6 s" */
+            if (xf_seconds() && !global_settings.sloppy_untouched) { snprintf(b, n, sl_tr("Fade %d s"), xf_seconds()); return b; }
+            return sl_ui_rtl() ? "Fade" : "Crossfade";
         case 3: return "EQ";
         case 4:
             if (sleep_choice == SLEEP_SONG) return "End of song";
@@ -3864,6 +3887,8 @@ static const char *qp_tile_label(int k, char *b, int n)
 }
 static bool qp_tile_on(int k)
 {
+    /* Untouched holds them back: off, though each keeps its setting */
+    if (global_settings.sloppy_untouched && (k == 2 || k == 3 || k == 8 || k == 10)) return false;
     switch (k)
     {
         case 0: return global_settings.playlist_shuffle;
@@ -4017,7 +4042,7 @@ static void qp_refresh(void)
     {
         qp_np_idle = !id3 + (!id3 && global_status.resume_index == -1);
         lv_obj_set_y(qp_np_t, qp_np_idle ? 52 - lv_obj_get_style_height(qp_np_t, 0) / 2 : 22);
-        lv_obj_align(qp_np_pp, LV_ALIGN_RIGHT_MID, qp_np_idle ? -20 : -72, 0);   /* alone: at the card's inset, as the words are */
+        sl_align(qp_np_pp, LV_ALIGN_RIGHT_MID, qp_np_idle ? -20 : -72, 0);   /* alone: at the card's inset, as the words are */
         for (int i = 0; i < 3; i++)
         {
             lv_obj_t *b = qp_np_btn[i];
@@ -4027,6 +4052,8 @@ static void qp_refresh(void)
     }
     label_if_changed(lv_obj_get_child(qp_np_pp, 0), is_playing() ? LV_SYMBOL_PAUSE : LV_SYMBOL_PLAY);
     if (!lv_slider_is_dragged(qp_vol)) lv_slider_set_value(qp_vol, volume_pct(), LV_ANIM_OFF);
+    if (lv_obj_has_state(qp_vol, LV_STATE_DISABLED) != sl_line_out_held())
+        lv_obj_set_state(qp_vol, LV_STATE_DISABLED, sl_line_out_held());   /* Line out: 100, fixed */
     /* set on Display & lock too */
     if (!lv_slider_is_dragged(qp_bright)) lv_slider_set_value(qp_bright, sl_bright_value(), LV_ANIM_OFF);
 }
@@ -4216,12 +4243,18 @@ static void qp_tile_press(lv_event_t *e)
     if (qp_long_consumed) { qp_long_consumed = false; return; }
     int k = (int)(intptr_t)lv_event_get_user_data(e);
     sl_log("quick panel tile %d", k);
+    if (global_settings.sloppy_untouched && (k == 2 || k == 3 || k == 8 || k == 10))
+    {
+        toast("Untouched is on");            /* Settings > Sound lets them back */
+        return;
+    }
     switch (k)
     {
         case 0:
-            sl_set_shuffle(!global_settings.playlist_shuffle);
+            sl_cycle_shuffle();
             break;
         case 1:
+            if (global_settings.repeat_mode == REPEAT_AB) { np_ab_end(false); break; }   /* a loop on: only off */
             global_settings.repeat_mode = global_settings.repeat_mode == REPEAT_OFF ? REPEAT_ALL :
                                           global_settings.repeat_mode == REPEAT_ALL ? REPEAT_ONE : REPEAT_OFF;
             audio_flush_and_reload_tracks();
@@ -4522,13 +4555,14 @@ static void qx_release(int dy, int vy)
     (void)dy;
     qx_animate(vy > 500 ? qx_grow : vy < -500 ? 0 : qx_px > qx_grow / 2 ? qx_grow : 0);
 }
-/* The one pull from the top edge: the panel's edge follows the finger,
- * then catches up with the screen's foot; pulled on from there, it grows.
- * A quick pull to mid-screen opens it folded, as before; growing it is a
- * deliberate pull most of the way down. */
+/* The pull from the top edge: the panel's edge follows the finger, then
+ * catches up with the screen's foot. It opens folded, however far or fast
+ * it is pulled: every control showing is a second swipe's, on the open
+ * panel (qx_grab). One pull used to go on to grow it past 600 px, and a
+ * long first swipe showed all of it when the owner wanted the short panel
+ * ("it shouldnt ever reveal the whole controls, a second swipe does that"). */
 #define QX_PULL_A 240                   /* the edge under the finger this far */
-#define QX_PULL_B 600                   /* fully down here, then growing */
-#define QX_PULL_C (H - 60)              /* fully grown */
+#define QX_PULL_B 600                   /* fully down here */
 static int qp_pull_edge(int dy)
 {
     return dy <= QX_PULL_A ? dy : dy >= QX_PULL_B ? H :
@@ -4537,13 +4571,11 @@ static int qp_pull_edge(int dy)
 static void qp_pull(int dy)
 {
     qp_drag_to(qp_pull_edge(dy));
-    qx_set(dy > QX_PULL_B ? (dy - QX_PULL_B) * qx_grow / (QX_PULL_C - QX_PULL_B) : 0);
 }
 static void qp_pull_release(int dy, int vy, int vy_now)
 {
+    (void)vy_now;
     qp_release(qp_pull_edge(dy), vy);
-    /* where it was let go, not how fast: every pull is a fast one down */
-    if (qx_px) qx_animate(vy_now < -500 || qx_px <= qx_grow / 2 ? 0 : qx_grow);
 }
 static void qx_btn_cb(lv_event_t *e)
 {
@@ -4851,6 +4883,87 @@ static void qp_slider_glass(lv_obj_t *s)
     lv_obj_set_style_shadow_opa(s, 70, LV_PART_KNOB);
     lv_obj_set_style_shadow_color(s, lv_color_black(), LV_PART_KNOB);
 }
+/* ------------------------------------------- after two quick crashes */
+/* The two starts before this one ended within a minute without a clean
+ * shutdown (sl_trouble_start): nothing played by itself, and a note offers
+ * to skip the song that was on. Stopped, a skip moves the saved resume
+ * point on, so that song is never opened; playing, it is Next. */
+static int trouble_index = -1;           /* the saved song in the loaded queue */
+static void trouble_note_clear(void)
+{
+    for (int i = 0; i < nh.n; i++)
+        if (!strcmp(nh.list[i].key, "trouble")) { note_clear(nh.list[i].id); return; }
+}
+static void trouble_keep_cb(lv_event_t *e) { (void)e; page_pop(); }
+static void trouble_skip_cb(lv_event_t *e)
+{
+    (void)e;
+    int st = audio_status(), n = playlist_amount();
+    if (st & AUDIO_STATUS_PLAY) sl_next();
+    else if (trouble_index >= 0 && n > 0)
+    {
+        int next = (trouble_index + 1) % n;
+        global_status.resume_index = next;
+        global_status.resume_crc32 = playlist_get_filename_crc32(NULL, next);
+        global_status.resume_elapsed = 0;
+        global_status.resume_offset = 0;
+        status_save(true);
+    }
+    sl_log("trouble: skipped the %s song (index %d)", (st & AUDIO_STATUS_PLAY) ? "playing" : "saved", trouble_index);
+    sl_trouble_start = false;
+    trouble_note_clear();
+    page_pop();
+    if (!(st & AUDIO_STATUS_PLAY) || (st & AUDIO_STATUS_PAUSE)) toast("Skipped. Play starts the next song.");
+}
+static void trouble_page(void)
+{
+    char name[MAX_PATH];
+    name[0] = '\0';
+    trouble_index = -1;
+    struct mp3entry *id3 = (audio_status() & AUDIO_STATUS_PLAY) ? audio_current_track() : NULL;
+    int n = 0;
+    if (id3) { strlcpy(name, id3->path, sizeof name); n = playlist_amount(); }
+    else if (playlist_amount() > 0 || playlist_resume() != -1)
+    {
+        /* found as Play finds it (playlist_resume_track): by index, then by name */
+        n = playlist_amount();
+        int from = global_status.resume_index > 0 ? global_status.resume_index : 0;
+        for (int i = 0; i < n && trouble_index < 0; i++)
+            if (playlist_get_filename_crc32(NULL, (i + from) % n) == global_status.resume_crc32) trouble_index = (i + from) % n;
+        struct playlist_track_info info;
+        if (trouble_index >= 0 && !playlist_get_track_info(NULL, trouble_index, &info)) strlcpy(name, info.filename, sizeof name);
+    }
+    if (!name[0])
+    {
+        sl_log("trouble: no saved song to skip");
+        trouble_note_clear();
+        toast("Nothing is playing");
+        return;
+    }
+    char *base = strrchr(name, '/'), *dot;
+    base = base ? base + 1 : name;
+    if ((dot = strrchr(base, '.')) && dot != base) *dot = '\0';
+    char what[MAX_PATH + 96];
+    snprintf(what, sizeof what, sl_tr("“%s” was on when the player restarted twice."), base);
+    lv_obj_t *p, *body = page_new("Skip this song?", &p);
+    if (n <= 1)   /* the only song: no next one, and Play would open it again */
+    {
+        lv_obj_t *g = set_group(body, NULL);
+        set_text(g, what, C_TEXT);
+        set_text(g, "It is the only song in the list. To skip it, play something else.", C_SUB);
+    }
+    else set_confirm(body, NULL, what, "Keep it", id3 ? "Keep listening" : "Play starts it where it was", trouble_keep_cb,
+                     "Skip this song", id3 ? "Next song" : "Play starts the next one", trouble_skip_cb, false);
+    page_push(p);
+}
+/* once the start has settled, only when there is a song to skip */
+static void trouble_note_tick(lv_timer_t *t)
+{
+    (void)t;
+    if (!sl_trouble_start || global_status.resume_index == -1) return;
+    notify_ex(NS_MUSIC, NOTE_WARN, NOTE_PRIVATE, NA_TROUBLE, "trouble",
+              "A song may be causing trouble. The player restarted twice. Tap to skip it.");
+}
 /* ------------------------------------------------- the notifications */
 /* Where a notification leads. The panel goes first; a page already open
  * comes back to the top rather than opening twice. */
@@ -4874,6 +4987,7 @@ static void note_open(int where)
             else if (!page_bring_back(sl_bt_page_obj)) sl_bt_page();
             break;
         case NA_UPDATE: if (!page_bring_back(up_page_obj)) update_page(); break;
+        case NA_TROUBLE: trouble_page(); break;
     }
 }
 static void qp_note_clear_cb(lv_event_t *e)
@@ -4902,7 +5016,11 @@ static void qp_notes_count(void)
     int n = note_unread();
     if (n) snprintf(b, sizeof b, "%d %s", n, sl_zune() ? "new" : sl_tr("NEW"));
     else b[0] = '\0';
-    if (strcmp(lv_label_get_text(qp_notes_new), b)) lv_label_set_text(qp_notes_new, b);
+    if (!strcmp(lv_label_get_text(qp_notes_new), b)) return;
+    lv_label_set_text(qp_notes_new, b);
+    if (!sl_ui_rtl()) return;
+    lv_obj_update_layout(qp_notes_new);   /* left of the heading: it grows away from it */
+    lv_obj_align_to(qp_notes_new, lv_obj_get_child(qp_notes_head, 0), LV_ALIGN_OUT_LEFT_MID, -10, 0);
 }
 /* the line over a note's words: where it came from, and when */
 static void qp_note_meta(char *b, size_t n, const struct note *e)
@@ -5103,14 +5221,14 @@ static void qp_build(void)
 
     qp_clock = text(qp_scroll, "", &ss_bold_28, 0xffffff);
     lv_obj_set_style_text_font(qp_clock, &sl_sym_48, 0);
-    lv_obj_set_pos(qp_clock, 10, 18);
+    sl_place(qp_clock, 10, 18);   /* Hebrew and Arabic: the whole panel from the right */
     /* the panel's own words grow with the text size only as far as they
      * fit: bigger, the battery ran into Edit and Power and the heading into
      * the card; the slider names stay as they are, or sit on the knobs */
     qp_date = text(qp_scroll, "", qp_font_fit(3, 70 - 44), C_SUB);
-    lv_obj_align(qp_date, LV_ALIGN_TOP_RIGHT, -10, 44);
+    sl_align(qp_date, LV_ALIGN_TOP_RIGHT, -10, 44);
     qp_head = text(qp_scroll, sl_zune() ? sl_case("Quick access") : "QUICK ACCESS", sl_zune() ? &ss_regular_23 : qp_font_fit(2, 108 - 80), C_SUB);
-    lv_obj_set_pos(qp_head, 10, sl_zune() ? 76 : 80);   /* Zule's big words: their tails clear the card */
+    sl_place(qp_head, 10, sl_zune() ? 76 : 80);   /* Zule's big words: their tails clear the card */
 
     /* Edit and Power, by the heading: only on the grown panel */
     qx_edit = icon_btn(qp_scroll, LV_SYMBOL_EDIT, 36, qx_btn_cb, (void *)0);
@@ -5121,7 +5239,7 @@ static void qp_build(void)
         qp_glass(b);
         lv_obj_set_style_radius(b, sl_zune() ? 0 : SL_R_FULL, 0);
         lv_obj_set_style_text_font(lv_obj_get_child(b, 0), &sl_sym_18, 0);
-        lv_obj_set_pos(b, W - 28 - 36 - (1 - i) * 46, 70);
+        sl_place(b, W - 28 - 36 - (1 - i) * 46, 70);
         lv_obj_set_style_opa(b, LV_OPA_TRANSP, 0);
         lv_obj_add_flag(b, LV_OBJ_FLAG_HIDDEN);
     }
@@ -5144,7 +5262,7 @@ static void qp_build(void)
         int f = qp_fn[k], slot = k % QP_PAGE;
         lv_obj_t *t = box(tp);
         lv_obj_set_size(t, QP_TILE_W, QP_TILE_H);
-        lv_obj_set_pos(t, k / QP_PAGE * QX_PAGE_W + (slot % 4) * QP_TILE_W, 6 + (slot / 4) * QP_TILE_H);
+        lv_obj_set_pos(t, k / QP_PAGE * QX_PAGE_W + (sl_ui_rtl() ? 3 - slot % 4 : slot % 4) * QP_TILE_W, 6 + (slot / 4) * QP_TILE_H);   /* a row read from the right */
         lv_obj_t *cc = box(t);                           /* child 0: circle */
         lv_obj_set_size(cc, 72, 72);
         lv_obj_align(cc, LV_ALIGN_TOP_MID, 0, 6);
@@ -5188,11 +5306,11 @@ static void qp_build(void)
     lv_obj_set_pos(sp, 0, 356);
     qp_glass(sp);
     lv_obj_t *sun = sl_icon(sp, IC_SUN, 28, 0xffffff, 0x000000);
-    lv_obj_set_pos(sun, 18, 24);
-    lv_obj_set_pos(qp_cap[0] = text(sp, sl_zune() ? sl_case("Brightness") : "BRIGHTNESS", sl_fonts[0][0], C_SUB), 70, 8);
+    sl_place(sun, 18, 24);
+    sl_place(qp_cap[0] = text(sp, sl_zune() ? sl_case("Brightness") : "BRIGHTNESS", sl_fonts[0][0], C_SUB), 70, 8);
     qp_bright = lv_slider_create(sp);
     lv_obj_set_size(qp_bright, W - 130, 10);
-    lv_obj_set_pos(qp_bright, 70, 34);
+    sl_place(qp_bright, 70, 34);
     /* below 1, the night veil (sl_night_apply): the same track, a few steps longer */
     lv_slider_set_range(qp_bright, MIN_BRIGHTNESS_SETTING - SL_NIGHT_STEPS, MAX_BRIGHTNESS_SETTING);
     style_slider(qp_bright);
@@ -5201,15 +5319,16 @@ static void qp_build(void)
     lv_obj_add_event_cb(qp_bright, qp_bright_cb, LV_EVENT_VALUE_CHANGED, NULL);
     lv_obj_add_event_cb(qp_bright, qp_bright_cb, LV_EVENT_RELEASED, NULL);
     lv_obj_t *spk = text(sp, LV_SYMBOL_VOLUME_MAX, &sl_sym_24, 0xffffff);
-    lv_obj_set_pos(spk, 20, 92);
-    lv_obj_set_pos(qp_cap[1] = text(sp, sl_zune() ? sl_case("Volume") : "VOLUME", sl_fonts[0][0], C_SUB), 70, 74);
+    sl_place(spk, 20, 92);
+    sl_place(qp_cap[1] = text(sp, sl_zune() ? sl_case("Volume") : "VOLUME", sl_fonts[0][0], C_SUB), 70, 74);
     qp_vol = lv_slider_create(sp);
     lv_obj_set_size(qp_vol, W - 130, 10);
-    lv_obj_set_pos(qp_vol, 70, 100);
+    sl_place(qp_vol, 70, 100);
     lv_slider_set_range(qp_vol, 0, 100);
     style_slider(qp_vol);
     qp_slider_glass(qp_vol);
     lv_obj_add_event_cb(qp_vol, qp_vol_cb, LV_EVENT_VALUE_CHANGED, NULL);
+    lv_obj_set_style_opa(qp_vol, LV_OPA_40, LV_STATE_DISABLED);   /* Line out holds it */
 
     lv_obj_t *np_c = qp_np_card = box(qp_scroll);
     lv_obj_set_size(np_c, W - 28, 104);
@@ -5218,22 +5337,23 @@ static void qp_build(void)
     on_click(np_c, qp_np_cb, (void *)0);
     lv_obj_remove_flag(np_c, LV_OBJ_FLAG_EVENT_BUBBLE);
     qp_np_t = text(np_c, "", &ss_semibold_21, 0xffffff);
-    lv_obj_set_pos(qp_np_t, 20, 22);
+    sl_place(qp_np_t, 20, 22);
     lv_obj_set_width(qp_np_t, W - 240);
     label_lines(qp_np_t, 1);
     qp_np_a = text(np_c, "", &ss_regular_16, C_SUB);
-    lv_obj_set_pos(qp_np_a, 20, 54);
+    sl_place(qp_np_a, 20, 54);
     lv_obj_set_width(qp_np_a, W - 240);
     label_lines(qp_np_a, 1);
     lv_obj_t *nx = icon_btn(np_c, LV_SYMBOL_NEXT, 52, qp_np_cb, (void *)3);
-    lv_obj_align(nx, LV_ALIGN_RIGHT_MID, -12, 0);
+    bool rtl = sl_ui_rtl();   /* the keys at the far edge, in the order they play: previous on the left */
+    lv_obj_align(nx, rtl ? LV_ALIGN_LEFT_MID : LV_ALIGN_RIGHT_MID, rtl ? 140 : -12, 0);
     qp_np_pp = icon_btn(np_c, LV_SYMBOL_PLAY, 60, qp_np_cb, (void *)2);
     lv_obj_set_style_bg_color(qp_np_pp, lv_color_white(), 0);
     lv_obj_set_style_bg_opa(qp_np_pp, LV_OPA_COVER, 0);
     lv_obj_set_style_text_color(lv_obj_get_child(qp_np_pp, 0), lv_color_hex(sl_accent_on(0xffffff, 30)), 0);   /* 3:1 on the white disc */
-    lv_obj_align(qp_np_pp, LV_ALIGN_RIGHT_MID, -72, 0);
+    sl_align(qp_np_pp, LV_ALIGN_RIGHT_MID, -72, 0);
     lv_obj_t *pv = icon_btn(np_c, LV_SYMBOL_PREV, 52, qp_np_cb, (void *)1);
-    lv_obj_align(pv, LV_ALIGN_RIGHT_MID, -140, 0);
+    lv_obj_align(pv, rtl ? LV_ALIGN_LEFT_MID : LV_ALIGN_RIGHT_MID, rtl ? 12 : -140, 0);
     qp_np_btn[0] = pv; qp_np_btn[1] = qp_np_pp; qp_np_btn[2] = nx;
     qp_np_idle = -1;
 
@@ -5259,7 +5379,7 @@ static void qp_build(void)
     lv_obj_remove_flag(qp_pet, LV_OBJ_FLAG_EVENT_BUBBLE);
     lv_obj_t *lcd = box(qp_pet);
     lv_obj_set_size(lcd, 62, 62);
-    lv_obj_align(lcd, LV_ALIGN_LEFT_MID, 12, 0);
+    sl_align(lcd, LV_ALIGN_LEFT_MID, 12, 0);
     lv_obj_set_style_radius(lcd, SL_R_MD, 0);
     lv_obj_set_style_bg_color(lcd, lv_color_hex(PET_LCD), 0);
     lv_obj_set_style_bg_opa(lcd, LV_OPA_COVER, 0);
@@ -5269,27 +5389,27 @@ static void qp_build(void)
     qp_pet_drawn = -1;
     lv_obj_center(qp_pet_canvas);
     lv_obj_t *app = text(qp_pet, sl_zune() ? "sloppy gotchi  ·  now" : "SLOPPY GOTCHI  ·  NOW", &ss_regular_16, C_SUB);
-    lv_obj_set_pos(app, 88, 10);
+    sl_place(app, 88, 10);
     qp_pet_name = text(qp_pet, "", &ss_semibold_21, 0xffffff);
-    lv_obj_set_pos(qp_pet_name, 88, 30);
+    sl_place(qp_pet_name, 88, 30);
     lv_obj_set_width(qp_pet_name, W - 28 - 104);
     label_lines(qp_pet_name, 1);
     qp_pet_line = text(qp_pet, "and misses you", &ss_regular_18, C_SUB);
-    lv_obj_set_pos(qp_pet_line, 88, 56);
+    sl_place(qp_pet_line, 88, 56);
     lv_obj_add_flag(qp_pet, LV_OBJ_FLAG_HIDDEN);
 
     /* a heading with Clear all, the notes, and words for when there are none */
     qp_notes_head = box(qp_notes);
     lv_obj_set_size(qp_notes_head, lv_pct(100), 40);
     lv_obj_t *nt = text(qp_notes_head, sl_zune() ? sl_case("Notifications") : "NOTIFICATIONS", sl_zune() ? &ss_regular_23 : &ss_semibold_18, C_SUB);
-    lv_obj_align(nt, LV_ALIGN_LEFT_MID, 10, 0);
+    sl_align(nt, LV_ALIGN_LEFT_MID, 10, 0);
     qp_notes_new = text(qp_notes_head, "", &ss_semibold_18, C_ACCENT);
-    lv_obj_align_to(qp_notes_new, nt, LV_ALIGN_OUT_RIGHT_MID, 10, 0);
+    lv_obj_align_to(qp_notes_new, nt, sl_ui_rtl() ? LV_ALIGN_OUT_LEFT_MID : LV_ALIGN_OUT_RIGHT_MID, sl_ui_rtl() ? -10 : 10, 0);
     lv_obj_t *clr = box(qp_notes_head);
     lv_obj_set_size(clr, LV_SIZE_CONTENT, 40);
     lv_obj_set_style_pad_hor(clr, 14, 0);
     lv_obj_set_style_radius(clr, sl_zune() ? 0 : SL_R_FULL, 0);
-    lv_obj_align(clr, LV_ALIGN_RIGHT_MID, 0, 0);
+    sl_align(clr, LV_ALIGN_RIGHT_MID, 0, 0);
     qp_glass(clr);
     lv_obj_center(text(clr, "Clear all", &ss_semibold_18, 0xffffff));   /* the theme's ink, as the rest of the panel */
     lv_obj_set_style_bg_color(clr, lv_color_white(), LV_STATE_PRESSED);

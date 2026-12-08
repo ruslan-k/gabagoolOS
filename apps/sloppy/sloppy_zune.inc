@@ -232,6 +232,7 @@ static void zune_home_page(void)
     zn_app(body, "Cover Flow", "Your albums, flipping by", ACT_COVERFLOW);
     ha_load();                             /* the same order as every home's (Arrange apps and games) */
     for (int i = 0; i < HA_N; i++)
+        if (!ha_hidden[ha_order[i]])
         zn_app(body, ha_defs[ha_order[i]].name, ha_defs[ha_order[i]].sub, ha_defs[ha_order[i]].act);
     {
         lv_obj_t *r = zn_row(body, ACT_ARRANGE);

@@ -93,8 +93,10 @@ void audiohw_preinit(void);
 enum { SOUND_VOLUME };
 static inline int sound_min(int s) { (void)s; return -700; }
 static inline int sound_max(int s) { (void)s; return -100; }
-struct test_settings { bool sloppy_gain, sloppy_digital_max; };
+struct test_settings { bool sloppy_gain, sloppy_digital_max; int sloppy_line_out; };
 extern struct test_settings global_settings;
+struct test_status { int sloppy_volume_on_bt; };
+extern struct test_status global_status;
 void alsa_controls_init(const char *name);
 void alsa_controls_close(void);
 void alsa_controls_set_bool(const char *name, bool value);

@@ -148,7 +148,7 @@ static void lag_audio(void)
  * recorded. A skip waits for the new song, or a restart for the clock to
  * go back; until then the old one is still playing. The time is an upper
  * bound: a loop pass and 40 ms of sound late at most. */
-static struct { uint32_t at, changed; unsigned long el, first_el; const char *what; bool skip, first; char path[MAX_PATH]; } heard;
+static struct { uint32_t at, changed, drew_ms, waited_ms; unsigned long el, first_el; const char *what; bool skip, first; char path[MAX_PATH]; } heard;
 /* What the audio thread did since the start was asked for: each message it
  * took and how long its handling held the thread. apps/playback.c tells,
  * from its own thread (Rockbox's threads take turns: no lock). Said only
@@ -193,15 +193,35 @@ static void heard_slow(unsigned long ms)
         if (name) n += snprintf(b + n, sizeof b - n, " +%u %s %u ms,", (unsigned)heard_steps[i].at, name, heard_steps[i].ms);
         else n += snprintf(b + n, sizeof b - n, " +%u #%ld %u ms,", (unsigned)heard_steps[i].at, heard_steps[i].id, heard_steps[i].ms);
     }
-    if (!heard_nsteps) snprintf(b + n, sizeof b - n, " nothing told");
-    else if (n > 0 && b[n - 1] == ',') b[n - 1] = '\0';
+    if (!heard_nsteps) n += snprintf(b + n, sizeof b - n, " nothing told");
+    else if (n > 0 && b[n - 1] == ',') b[--n] = '\0';
+    if (n < (int)sizeof b - 60)
+        snprintf(b + n, sizeof b - n, "; the interface drew %u ms and waited %u ms",
+                 (unsigned)heard.drew_ms, (unsigned)heard.waited_ms);
     sl_log("%s", b);
+}
+/* A start or a skip sounds once the PCM buffer holds half a second of the
+ * new song (apps/pcmbuf.c), and the decoder only runs while this loop
+ * waits. On Now Playing a pass drew for 100 to 350 ms and then only
+ * yielded, so the decoder made about a frame a pass: skips took 5.7 s and
+ * 8.7 s on an R1. While a start waits for its sound, the loop sleeps. */
+static bool heard_waiting(void)
+{
+    int st = audio_status();
+    return heard.at && (st & AUDIO_STATUS_PLAY) && !(st & AUDIO_STATUS_PAUSE);
+}
+static void heard_pass(uint32_t drew_ms, uint32_t waited_ms)
+{
+    if (!heard.at) return;
+    heard.drew_ms += drew_ms;
+    heard.waited_ms += waited_ms;
 }
 static void heard_ask(const char *what, bool skip)
 {
     struct mp3entry *id3 = (audio_status() & AUDIO_STATUS_PLAY) ? audio_current_track() : NULL;
     heard.at = sl_ms();
     heard.changed = 0;
+    heard.drew_ms = heard.waited_ms = 0;
     heard_nsteps = 0;
     heard.what = what;
     heard.skip = skip;

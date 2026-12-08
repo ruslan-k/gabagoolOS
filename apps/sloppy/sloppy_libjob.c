@@ -529,7 +529,7 @@ bool sl_libjob_busy(void)
 /* Podcasts: their worker, files and feed parser, on this unit's helpers */
 #include "sloppy_podjob.inc"
 
-/* A music server (Subsonic, OpenSubsonic, Navidrome): its worker, the cache, the answers' reader */
+/* A music server (Subsonic, OpenSubsonic, Navidrome, Jellyfin, Emby): its worker, the cache, the answers' reader */
 #include "sloppy_subjob.inc"
 
 /* Audiobookshelf: its worker, the books it brings, the place told both ways (its answers through the reader above) */

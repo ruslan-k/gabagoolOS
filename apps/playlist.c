@@ -3307,6 +3307,296 @@ int playlist_randomise(struct playlist_info* playlist, unsigned int seed,
     return result;
 }
 
+#ifdef HAVE_SLOPPY_UI
+/*
+ * the control file written afresh from the playlist as it is now, a part
+ * at a time (playlist_reorder_step): each track an add (or queue) line at
+ * its place, then first_index and the modified flag.  A resume replays
+ * exactly this order, so every line written after it (deletes, moves,
+ * inserts) names places in the order it really has.  The lock is held for
+ * a part only, so the screen is drawn and playback reads the list between
+ * parts (all of it at once held the UI thread for 50,000 file calls on a
+ * 10,000 song list).  seeks holds the new seek offsets until all of it is
+ * written; the indices and the old file are left alone until then.  A
+ * change to the list meanwhile starts it over, a new list drops it.
+ */
+#define PL_REWRITE_PART 200
+static struct
+{
+    bool pending;               /* playlist_reorder asked for one */
+    int fd;                     /* the new file, while it is written */
+    int at;                     /* tracks in it so far */
+    int amount;                 /* the list when it began: */
+    unsigned long created;
+    off_t control_end;
+    uint32_t crc;
+    off_t pos;                  /* the new file's length */
+    int *seeks;
+    char tmpname[sizeof(current_playlist.control_filename) + 8];
+} rw = { .fd = -1 };
+
+static void pl_rewrite_stop(void)
+{
+    if (rw.fd >= 0)
+    {
+        close(rw.fd);
+        remove(rw.tmpname);
+        rw.fd = -1;
+    }
+    free(rw.seeks);
+    rw.seeks = NULL;
+}
+
+/* (again) from the first track, with the playlist as it is now */
+static int pl_rewrite_begin_unlocked(struct playlist_info* playlist)
+{
+    pl_rewrite_stop();
+
+    if (playlist->control_fd < 0 || playlist->amount <= 0)
+        return -1;
+
+    rw.seeks = malloc(playlist->amount * sizeof(*rw.seeks));
+    if (!rw.seeks)
+        return -1;
+
+    snprintf(rw.tmpname, sizeof(rw.tmpname), "%s_temp",
+             playlist->control_filename);
+    rw.fd = open(rw.tmpname, O_CREAT|O_RDWR|O_TRUNC, 0666);
+    if (rw.fd < 0 || fdprintf(rw.fd, "P:%d::\n", PLAYLIST_CONTROL_FILE_VERSION) <= 0)
+        return -2;
+
+    rw.pos = lseek(rw.fd, 0, SEEK_CUR);
+    rw.at = 0;
+    rw.amount = playlist->amount;
+    rw.control_end = filesize(playlist->control_fd);
+    rw.crc = crc_32(playlist->indices,
+                    playlist->amount * sizeof(*playlist->indices), 0xffffffff);
+    return rw.pos < 0 ? -2 : 0;
+}
+
+/* the next part of the tracks, through one buffer */
+static int pl_rewrite_part_unlocked(struct playlist_info* playlist)
+{
+    static char buf[4096];
+    char filename[MAX_PATH];
+    int end = MIN(rw.at + PL_REWRITE_PART, rw.amount);
+    size_t used = 0;
+
+    for (; rw.at < end; rw.at++)
+    {
+        bool queue = playlist->indices[rw.at] & PLAYLIST_QUEUED;
+        off_t seek;
+        int len;
+
+        if (get_track_filename(playlist, rw.at, filename, sizeof(filename)) != 0)
+            return -4;
+
+        if (used + sizeof(filename) + 32 > sizeof(buf))
+        {
+            if (write(rw.fd, buf, used) != (ssize_t)used)
+                return -5;
+            rw.pos += used;
+            used = 0;
+        }
+
+        len = snprintf(buf + used, sizeof(buf) - used, "%c:%d:-1:",
+                       queue ? 'Q' : 'A', rw.at);
+        seek = rw.pos + used + len;
+        if (seek > PLAYLIST_SEEK_MASK)
+            return -6;
+        rw.seeks[rw.at] = seek;
+        used += len;
+        used += snprintf(buf + used, sizeof(buf) - used, "%s\n", filename);
+    }
+
+    if (used && write(rw.fd, buf, used) != (ssize_t)used)
+        return -5;
+    rw.pos += used;
+    return 0;
+}
+
+/* first_index, the flag and the swap: only if the list is as it began */
+static int pl_rewrite_end_unlocked(struct playlist_info* playlist)
+{
+    int i;
+
+    if (playlist->amount != rw.amount ||
+        filesize(playlist->control_fd) != rw.control_end ||
+        crc_32(playlist->indices, playlist->amount * sizeof(*playlist->indices),
+               0xffffffff) != rw.crc)
+        return pl_rewrite_begin_unlocked(playlist);
+
+    if (playlist->first_index > 0 &&
+        fdprintf(rw.fd, "U:%d\n", playlist->first_index) <= 0)
+        return -7;
+
+    if (playlist_modified(playlist) &&
+        fdprintf(rw.fd, "F:%u:%u\n", PLAYLIST_FLAG_MODIFIED, 0) <= 0)
+        return -7;
+
+    if (fsync(rw.fd) < 0)
+        return -8;
+
+    close(rw.fd);
+    rw.fd = -1;
+
+    pl_close_control(playlist);
+    remove(playlist->control_filename);
+    rename(rw.tmpname, playlist->control_filename);
+
+    playlist->control_fd = open(playlist->control_filename, O_RDWR);
+    playlist->control_created = (playlist->control_fd >= 0);
+
+    /* every track now comes from the control file */
+    for (i = 0; i < playlist->amount; i++)
+        playlist->indices[i] = (playlist->indices[i] &
+                                (PLAYLIST_QUEUED|PLAYLIST_SKIPPED)) |
+                               PLAYLIST_INSERT_TYPE_INSERT | rw.seeks[i];
+
+    /* as the new header says: no playlist file or directory behind it */
+    playlist->flags &= ~PLAYLIST_FLAG_DIRPLAY;
+    update_playlist_filename_unlocked(playlist, "", "");
+
+    pl_rewrite_stop();
+    return 0;
+}
+
+/*
+ * the next part of the control file playlist_reorder asked for; the UI
+ * calls it between frames.  true while some of it is left
+ */
+bool playlist_reorder_step(void)
+{
+    struct playlist_info* playlist = &current_playlist;
+    int result;
+
+    if (!rw.pending)
+        return false;
+
+    /* all its tracks in: on the card before it takes the old file's place */
+    if (rw.fd >= 0 && rw.at >= rw.amount && rw.pos >= 0)
+    {
+        result = fsync(rw.fd);
+        rw.pos = -rw.pos - 1;           /* synced */
+        if (result >= 0)
+            return true;
+    }
+
+    playlist_write_lock(playlist);
+
+    if (playlist->created_tick != rw.created || playlist->control_fd < 0)
+        result = -1;                    /* a new list: not this file's */
+    else if (rw.fd < 0)
+        result = pl_rewrite_begin_unlocked(playlist);
+    else if (playlist->amount != rw.amount)
+        result = pl_rewrite_begin_unlocked(playlist);   /* changed: again */
+    else if (rw.at < rw.amount)
+        result = pl_rewrite_part_unlocked(playlist);
+    else
+    {
+        rw.pos = -rw.pos - 1;
+        result = pl_rewrite_end_unlocked(playlist);
+        if (result == 0 && rw.fd < 0)
+            rw.pending = false;         /* done */
+    }
+
+    if (result < 0)
+    {
+        /* the shuffle line playlist_reorder wrote stays */
+        pl_rewrite_stop();
+        rw.pending = false;
+    }
+
+    playlist_write_unlock(playlist);
+    return rw.pending;
+}
+
+/*
+ * lay the currently playing playlist out in the order given: order[k] is
+ * the index of the track to put at k (SloppyOS's album shuffle).  order is
+ * used up.  The current track keeps playing; first_index becomes first, or
+ * stays as it is when first < 0.  The control file gets a shuffle line
+ * with seed now (a resume replays the seed and SloppyOS lays the albums
+ * out again), then playlist_reorder_step writes it afresh in the new
+ * order, a part at a time, so a resume plays it as it is now.
+ */
+int playlist_reorder(struct playlist_info* playlist, int *order,
+                     unsigned int seed, int first)
+{
+    int i;
+
+    if (!playlist)
+        playlist = &current_playlist;
+
+    dc_thread_stop(playlist);
+    playlist_write_lock(playlist);
+
+    check_control(playlist);
+
+    if (playlist->amount <= 0)
+    {
+        playlist_write_unlock(playlist);
+        dc_thread_start(playlist, true);
+        return -1;
+    }
+
+    unsigned long current = playlist->indices[playlist->index];
+    int first_index = playlist->first_index;
+
+    /* new[k] = old[order[k]], one cycle at a time, in place */
+    for (i = 0; i < playlist->amount; i++)
+    {
+        int k = i;
+        unsigned long start = playlist->indices[i];
+
+        while (order[k] >= 0)
+        {
+            int from = order[k];
+
+            order[k] = -1;
+            if (from == i || from >= playlist->amount)
+            {
+                playlist->indices[k] = start;
+                break;
+            }
+            playlist->indices[k] = playlist->indices[from];
+            k = from;
+        }
+    }
+
+#ifdef HAVE_DIRCACHE
+    dc_init_filerefs(playlist, 0, playlist->max_playlist_size);
+#endif
+
+    find_and_set_playlist_index_unlocked(playlist, current);
+    if (first >= 0 && first < playlist->amount)
+        first_index = first;
+    playlist->first_index = first_index;
+
+    /* indices have been moved so last insert position is no longer valid */
+    playlist->last_insert_pos = -1;
+
+    if (seed == 0)
+        seed = 1;
+    playlist->seed = seed;
+    /* until playlist_reorder_step has written it afresh in this order, a
+       resume replays the seed and SloppyOS lays the albums out again */
+    update_control_unlocked(playlist, PLAYLIST_COMMAND_SHUFFLE, seed,
+        playlist->first_index, NULL, NULL, NULL);
+    pl_rewrite_stop();
+    rw.pending = playlist == &current_playlist && playlist->control_fd >= 0;
+    rw.created = playlist->created_tick;
+
+    if ((audio_status() & AUDIO_STATUS_PLAY) && playlist->started)
+        audio_flush_and_reload_tracks();
+
+    playlist_write_unlock(playlist);
+    dc_thread_start(playlist, true);
+
+    return 0;
+}
+#endif
+
 /*
  * Removes all tracks, from the playlist, leaving the presently playing
  * track queued.

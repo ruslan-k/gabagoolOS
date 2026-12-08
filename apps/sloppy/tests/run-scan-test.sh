@@ -2,7 +2,9 @@
 # The library scan on a generated card, end to end: Rockbox's tag database
 # (built as the database tool is) scans it, then GabagoolOS's loader reads
 # it; every file must come out as a song. Then songs are added, deleted and
-# retagged and an update (not a rebuild) must find exactly that.
+# retagged and an update (not a rebuild) must find exactly that. A
+# database of the old format (its magic one back) must not be read, and
+# the rebuild after it must read the card again.
 #
 #   run-scan-test.sh [songs ...]      default: 50000 70000
 #   SCAN_UNICODE=1 ...                 also the names that break naive code
@@ -55,6 +57,17 @@ for n in ${*:-50000 70000}; do
     "$B/scan-test" "$card" || status=1
     # the start-up check with nothing changed must leave the database alone
     "$B/scan-test" "$card" --same || status=1
+    # the first start after the update to this database format: every file
+    # of the database as the one before wrote it (magic 0x54434810)
+    python3 -I - "$card/.rockbox" <<'EOF' || status=1
+import glob, struct, sys
+files = [p for p in glob.glob(sys.argv[1] + '/database_*.tcd') if not p.endswith('_tmp.tcd')]
+assert files
+for p in files:
+    with open(p, 'r+b') as f:
+        f.write(struct.pack('<I', 0x54434810))
+EOF
+    "$B/scan-test" "$card" --old-db || status=1
     # the card changes: 100 songs added, 100 deleted, one retagged
     GEN="$test_dir/gen_library.py" python3 -I - "$card" <<'EOF'
 import os, sys, glob, importlib.util

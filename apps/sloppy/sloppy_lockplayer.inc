@@ -348,6 +348,8 @@ static void lp_refresh(void)
         lp_show_time(id3, visible_elapsed(id3));
     if (lp_held != LP_VOLUME)
         lp_bar_set(lp_vol_track, lp_vol_fill, volume_pct(), 100);
+    lv_opa_t vo = sl_line_out_held() ? LV_OPA_40 : LV_OPA_COVER;   /* Line out: 100, fixed */
+    if (lv_obj_get_style_opa(lp_vol_track, 0) != vo) lv_obj_set_style_opa(lp_vol_track, vo, 0);
     label_if_changed(lv_obj_get_child(lp_btn[1], 0), is_playing() ? LV_SYMBOL_PAUSE : LV_SYMBOL_PLAY);
 }
 
@@ -368,7 +370,7 @@ static int lp_hit(int x, int y)
     if (lp_over(lp_title, x, y, 0, 8) || lp_over(lp_artist, x, y, 0, 8)) return LP_SONG;
     struct mp3entry *id3 = audio_current_track();
     if (id3 && id3->length && lp_over(lp_track, x, y, 12, 22)) return LP_SEEK;
-    if (lp_over(lp_vol_track, x, y, 40, 22)) return LP_VOLUME;
+    if (!sl_line_out_held() && lp_over(lp_vol_track, x, y, 40, 22)) return LP_VOLUME;
     return -1;
 }
 

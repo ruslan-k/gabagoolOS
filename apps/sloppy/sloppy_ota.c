@@ -649,7 +649,7 @@ static int zip_unpack(struct zip *z, struct zent *e, const struct ota_file *f, c
     mkdirs(dest);
     int fd = open(dest, O_WRONLY | O_CREAT | O_TRUNC, 0777);
     if (fd < 0) return errno == ENOSPC ? SL_OTA_E_SPACE : SL_OTA_E_CARD;
-    struct zrd r = { z->fd, data, e->csize, false };
+    struct zrd r = { z->fd, data, e->csize, false, 0 };
     struct zwr w = { fd, { 0 }, 0, f->size, false, false };
     int why = sha_begin(&w.h) ? SL_OTA_OK : SL_OTA_E_NOCRYPTO;
     if (!why && e->method == 0)

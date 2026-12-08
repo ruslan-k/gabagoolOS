@@ -107,19 +107,6 @@ static uint32_t aj_key(const char *item, const char *ep)
     return pj_fnv(k);
 }
 bool sl_abs_url_fix(const char *in, char *out, size_t n) { return sl_sub_url_fix(in, out, n); }
-/* a JSON string's inside: quotes, backslashes and control characters escaped */
-static void aj_json_str(char *out, size_t n, const char *s)
-{
-    size_t k = 0;
-    for (; s && *s && k + 7 < n; s++)
-    {
-        unsigned char c = (unsigned char)*s;
-        if (c == '"' || c == '\\') { out[k++] = '\\'; out[k++] = (char)c; }
-        else if (c < 32) k += (size_t)snprintf(out + k, n - k, "\\u%04x", c);
-        else out[k++] = (char)c;
-    }
-    out[k] = '\0';
-}
 /* a UTF-8 text cut by a buffer: back to the last whole letter */
 static void aj_utf8_end(char *s)
 {
@@ -666,8 +653,8 @@ static int aj_relogin(struct aj_srv *s)
     if (err && s->secret[0] && s->pub.user[0])
     {
         char u[200], pw[400], body[700];
-        aj_json_str(u, sizeof u, s->pub.user);
-        aj_json_str(pw, sizeof pw, s->secret);
+        sj_json_str(u, sizeof u, s->pub.user);
+        sj_json_str(pw, sizeof pw, s->secret);
         snprintf(body, sizeof body, "{\"username\":\"%s\",\"password\":\"%s\"}", u, pw);
         memset(&b, 0, sizeof b);
         b.mode = AB_LOGIN;
@@ -752,8 +739,8 @@ static void aj_signin(struct aj_job *j)
     if (!err && t.pub.user[0])
     {
         char u[200], pw[400], body[700];
-        aj_json_str(u, sizeof u, t.pub.user);
-        aj_json_str(pw, sizeof pw, secret);
+        sj_json_str(u, sizeof u, t.pub.user);
+        sj_json_str(pw, sizeof pw, secret);
         snprintf(body, sizeof body, "{\"username\":\"%s\",\"password\":\"%s\"}", u, pw);
         memset(&b, 0, sizeof b);
         b.mode = AB_LOGIN;
@@ -1315,11 +1302,11 @@ static void aj_write_meta(const char *dir, const struct sl_abs_list *l, const st
     struct pj_buf o = { 0 };
     char t[700], a[300], n[300], s[300], d[1400];
     const struct sl_abs_item *h = &l->head;
-    aj_json_str(t, sizeof t, ep ? sl_abs_s(l, ep->title) : sl_abs_s(l, h->title));
-    aj_json_str(a, sizeof a, ep ? sl_abs_s(l, h->title) : sl_abs_s(l, h->author));
-    aj_json_str(n, sizeof n, sl_abs_s(l, h->narrator));
-    aj_json_str(s, sizeof s, sl_abs_s(l, h->series));
-    aj_json_str(d, sizeof d, ep ? "" : sl_abs_s(l, h->desc));
+    sj_json_str(t, sizeof t, ep ? sl_abs_s(l, ep->title) : sl_abs_s(l, h->title));
+    sj_json_str(a, sizeof a, ep ? sl_abs_s(l, h->title) : sl_abs_s(l, h->author));
+    sj_json_str(n, sizeof n, sl_abs_s(l, h->narrator));
+    sj_json_str(s, sizeof s, sl_abs_s(l, h->series));
+    sj_json_str(d, sizeof d, ep ? "" : sl_abs_s(l, h->desc));
     pj_add(&o, "{\n  \"title\": \"%s\",\n  \"authors\": [\"%s\"],\n  \"narrators\": [%s%s%s],\n  \"series\": [%s%s%s],\n  \"description\": \"%s\"\n}\n",
            t, a, n[0] ? "\"" : "", n, n[0] ? "\"" : "", s[0] && !ep ? "\"" : "", ep ? "" : s, s[0] && !ep ? "\"" : "", d);
     char rb[400];
@@ -1572,7 +1559,7 @@ static void aj_dl_start_next(void)
     snprintf(rb, sizeof rb, "%s", q->rel);
     char *sl = strrchr(rb, '/');
     if (sl) { *sl = '\0'; pj_mkdirs(rb); }
-    bool started = sl_net_dl_start(&aj.dl, url, SL_ABS_UA, part);
+    bool started = sl_net_dl_start_checked(&aj.dl, url, SL_ABS_UA, part);
     memset(url, 0, sizeof url);
     if (!started) { aj.dl_fails++; aj.dl_retry_at = aj_ms() + 30000; return; }
     aj.dl_on = true;

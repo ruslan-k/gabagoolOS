@@ -22,6 +22,7 @@
 
 volatile long current_tick;
 struct test_settings global_settings;
+struct test_status global_status;
 static int playing, paused, pauses, resumes, jack, switches;
 static char routed_to[128];
 
@@ -45,7 +46,8 @@ int pcm_alsa_switch_playback_device(const char *device)
 void alsa_controls_init(const char *name) { (void)name; }
 void alsa_controls_close(void) {}
 void alsa_controls_set_bool(const char *name, bool value) { (void)name; (void)value; }
-void alsa_controls_set_ints(const char *name, int count, long *values) { (void)name; (void)count; (void)values; }
+static long left_steps = -1;   /* the DAC's last left level, half-dB steps down from 0 dB */
+void alsa_controls_set_ints(const char *name, int count, long *values) { (void)count; if (!strcmp(name, "Left Playback Volume")) left_steps = values[0]; }
 bool alsa_controls_get_int_range(const char *name, long *min, long *max) { (void)name; *min = *max = 0; return false; }
 bool alsa_has_control(const char *name) { (void)name; return false; }
 
@@ -115,6 +117,20 @@ static bool bt_log_has(const char *needle)
     return strstr(b, needle) != NULL;
 }
 static const struct hiby_bt_device phones = { "00:1A:7D:DA:71:13", "Studio headphones", true };
+/* how many lines a state file has (each run of a fake tool adds one) */
+static int state_lines(const char *file)
+{
+    char p[512];
+    int n = 0, c;
+    snprintf(p, sizeof p, "%s/%s", getenv("BT_STATE"), file);
+    FILE *f = fopen(p, "r");
+    if (!f) return 0;
+    while ((c = fgetc(f)) != EOF) n += c == '\n';
+    fclose(f);
+    return n;
+}
+static char why[96];
+static const char *last_why(void) { hiby_bt_last_why(why, sizeof why); return why; }
 
 /* ==== Receive from phone (hiby_btrx_*) ==== */
 static bool state_has(const char *file, const char *needle)
@@ -397,6 +413,9 @@ static void pair_tests(void)
     state("connected", false);
     state_int("fail", 2);
     assert(hiby_bt_reconnect() == 0 && hiby_bt_last_error() == HIBY_BT_ERR_NOT_FOUND);   /* out of range */
+    printf("quick refusal: %s\n", last_why());
+    assert(!strncmp(last_why(), "turned down after ", 18));                                  /* at once: not a page */
+    assert(bt_log_has("reconnect: 00:1A:7D:DA:71:13 Paired: yes") && bt_log_has("reconnect: 00:1A:7D:DA:71:13 Blocked: no"));
     state_int("fail", 0);
     assert(hiby_bt_reconnect() == 1 && hiby_pcm_get_bt_mac());                              /* back */
     assert(hiby_bt_reconnect() == 1);                                                        /* nothing to do */
@@ -409,9 +428,103 @@ static void pair_tests(void)
     assert(hiby_bt_reconnect() == 0);
     long took = now_ms() - t0;
     state("hang", false);
-    printf("hung bluetoothctl: reconnect gave up after %ld ms\n", took);
-    assert(took >= 11000 && took < 16000);
+    printf("hung bluetoothctl: reconnect gave up after %ld ms: %s\n", took, last_why());
+    assert(took >= 11000 && took < 16000 && strstr(last_why(), "12 s"));
     printf("PASS: a hung bluetoothctl is killed at its deadline (%ld ms), nothing waits forever.\n", took);
+
+    /* headphones that never answer the page (off, in their case, out of
+     * range): BlueZ gives up after its timeout, and sloppy.log says so */
+    file_put("page", "0.5");
+    assert(hiby_bt_reconnect() == 0);
+    printf("no answer: %s\n", last_why());
+    assert(!strncmp(last_why(), "no answer in 0.", 15) && strstr(last_why(), "out of range"));
+    assert(bt_log_has("reconnect: 00:1A:7D:DA:71:13 not there: no answer in"));
+    state("page", false);
+    printf("PASS: reconnect: a page nobody answers says \"no answer\", a quick refusal \"turned down\", a hang \"12 s\".\n");
+
+    /* the controller on but not up yet: powered on again, the next try routes */
+    int powers = state_lines("power_calls");
+    state("notready", true);
+    assert(hiby_bt_reconnect() == 0 && !strcmp(last_why(), "controller not ready; powered on again"));
+    assert(state_lines("power_calls") == powers + 1);
+    assert(hiby_bt_reconnect() == 1 && hiby_pcm_get_bt_mac());
+    printf("PASS: reconnect: NotReady powers the controller on again, the next try routes.\n");
+
+    /* the headphones call in while our connect to them fails (2 Dec:
+     * one pair linked while the other was paged): routed in the same try */
+    hiby_bt_disconnect(); hiby_bt_take_audio_pause(); bt_dropped_mac[0] = '\0';
+    state("connected", false); state_int("fail", 1); state("calls_in", true);
+    assert(hiby_bt_reconnect() == 1 && hiby_pcm_get_bt_mac());
+    assert(bt_log_has("reconnect: 00:1A:7D:DA:71:13 linked meanwhile"));
+    state("calls_in", false); state_int("fail", 0);
+    printf("PASS: reconnect: headphones that linked by themselves during a miss are routed at once.\n");
+
+    /* a connect tapped on the page: its log line names the reason, not
+     * bluetoothctl's first line ("Attempting to connect to ...") */
+    hiby_bt_disconnect(); hiby_bt_take_audio_pause(); bt_dropped_mac[0] = '\0';
+    state_int("fail", 2);
+    assert(!hiby_bt_connect(&phones) && !strncmp(last_why(), "turned down after ", 18));
+    assert(bt_log_has("connect: connection failed for 00:1A:7D:DA:71:13: turned down after"));
+    assert(!bt_log_has("connect: connection failed for 00:1A:7D:DA:71:13: Attempting"));
+    state_int("fail", 0);
+    printf("PASS: connect: a failed connect logs BlueZ's reason.\n");
+
+    /* GitHub #5: BlueALSA not running. Connected, but no A2DP PCM: it is
+     * started as a source, the headphones connected again, and routed */
+    hiby_bt_disconnect(); hiby_bt_take_audio_pause(); bt_dropped_mac[0] = '\0';
+    bt_ready_done = true; bt_source_restarted_at = 0;
+    state("connected", false); state("bluealsa", false); state("pcm_needs_daemon", true);
+    int runs = state_lines("bluealsa_runs");
+    assert(hiby_bt_connect(&phones) && hiby_pcm_get_bt_mac());
+    assert(state_lines("bluealsa_runs") == runs + 1 && state_has("bluealsa", "-p a2dp-source"));
+    assert(bt_log_has("route: BlueALSA not running: starting it as a source and connecting again"));
+    assert(bt_log_has("route: 00:1A:7D:DA:71:13 UUID: Audio Sink"));
+    /* left receiving with receive mode off: the same */
+    hiby_bt_disconnect(); hiby_bt_take_audio_pause(); bt_dropped_mac[0] = '\0';
+    bt_source_restarted_at = 0;
+    file_put("bluealsa", "-p a2dp-sink --a2dp-volume\n");
+    assert(hiby_bt_connect(&phones) && hiby_pcm_get_bt_mac());
+    assert(state_has("bluealsa", "-p a2dp-source") && bt_log_has("route: BlueALSA left receiving: starting it"));
+    printf("PASS: GitHub #5: BlueALSA not running, or left receiving, is started as a source and the headphones route.\n");
+
+    /* receive mode on: its sink BlueALSA is never touched */
+    hiby_bt_disconnect(); hiby_bt_take_audio_pause(); bt_dropped_mac[0] = '\0';
+    file_put("bluealsa", "-p a2dp-sink --a2dp-volume\n");
+    btrx_on = true; bt_ready_done = false;
+    runs = state_lines("bluealsa_runs");
+    assert(!bt_source_missing());
+    bt_stack_ready();
+    assert(state_lines("bluealsa_runs") == runs && state_has("bluealsa", "a2dp-sink"));
+    btrx_on = false;
+    printf("PASS: receive mode: a sink BlueALSA is not missing, and is left alone.\n");
+
+    /* a BlueALSA that will not start: back to the jack within the job's
+     * time, and not restarted again within a minute */
+    bt_source_restarted_at = 0;
+    state("bluealsa", false); state("no_bluealsa", true); state("connected", false);
+    long t1 = now_ms();
+    assert(!hiby_bt_connect(&phones) && !hiby_pcm_get_bt_mac() && strstr(routed_to, "plughw"));
+    long t_fail = now_ms() - t1;
+    printf("BlueALSA will not start: connect gave up after %ld ms: %s\n", t_fail, last_why());
+    assert(t_fail < 45000 && !strcmp(last_why(), "linked, but BlueALSA not running; restarted, still no A2DP audio"));
+    assert(bt_log_has("route: no BlueALSA A2DP PCM for 00:1A:7D:DA:71:13"));
+    hiby_bt_disconnect(); hiby_bt_take_audio_pause(); bt_dropped_mac[0] = '\0';
+    runs = state_lines("bluealsa_runs");
+    assert(!hiby_bt_connect(&phones) && state_lines("bluealsa_runs") == runs);
+    assert(!strcmp(last_why(), "linked, but BlueALSA not running"));
+    state("no_bluealsa", false); state("pcm_needs_daemon", false);
+    printf("PASS: a BlueALSA that will not start falls back to the jack in %ld ms, restarted at most once a minute.\n", t_fail);
+
+    /* power-on: a missing BlueALSA is started once, a running one left be */
+    hiby_bt_disconnect(); hiby_bt_take_audio_pause(); bt_dropped_mac[0] = '\0';
+    state("connected", false); state("bluealsa", false);
+    bt_ready_done = false;
+    runs = state_lines("bluealsa_runs");
+    assert(hiby_bt_power(true) && state_lines("bluealsa_runs") == runs + 1 && state_has("bluealsa", "a2dp-source"));
+    assert(bt_log_has("stack: BlueALSA not running"));
+    bt_ready_done = false;
+    assert(hiby_bt_power(true) && state_lines("bluealsa_runs") == runs + 1);
+    printf("PASS: power-on starts a missing BlueALSA as a source, once.\n");
 
     /* SBC XQ: BlueALSA restarted with it, and back */
     state("bluealsa", true); file_put("bluealsa", "-p a2dp-source --a2dp-volume\n");
@@ -444,6 +557,19 @@ static void pair_tests(void)
     state("wedged", false); state("powered", true);
     hiby_bt_disconnect(); hiby_bt_take_audio_pause(); bt_dropped_mac[0] = '\0';
     printf("PASS: power-on: the plain bt_resume first (never bt_suspend when it works); still refused with the old stack up, bt_suspend then bt_resume as HiBy does; never with the music on Bluetooth; log lines stamped with the uptime.\n");
+    /* GitHub #5: bluetoothd itself stopped answering (every bluetoothctl hung for minutes after a search on a
+     * Broadcom R1): power-on stops waiting on it after a few commands that never answer and restarts the stack */
+    hiby_bt_power(false); state("powered", false); state("stack_runs", false); state("daemons", true); state("stuck", true);
+    assert(hiby_bt_power(true));
+    assert(!state_has("stuck", "") && state_has("powered", "") && state_has("stack_runs", "suspend\nresume\n"));
+    /* already known to hang (the page asked three times): straight to the restart, no plain bt_resume first */
+    hiby_bt_power(false); state("powered", false); state("stack_runs", false); state("daemons", true); state("stuck", true);
+    for (int i = 0; i < BT_STUCK_HANGS; i++) assert(!bt_is_enabled());
+    assert(hiby_bt_power(true));
+    assert(state_has("powered", "") && !state_has("stuck", "") && state_lines("stack_runs") == 2 && state_has("stack_runs", "suspend\nresume\n"));
+    assert(bt_log_has("stack: bluetoothd stopped answering ("));
+    assert(bt_hung_in_a_row == 0);
+    printf("PASS: a bluetoothd that stopped answering: power-on gives up waiting after %d hung commands and restarts the stack with bt_suspend and bt_resume (GitHub #5).\n", BT_STUCK_HANGS);
     hiby_bt_set_player_name("");                     /* the receiver's tests expect its own name */
 
     /* AirPods (AAP): LibrePods' sample packets, as the AirPods send them */
@@ -686,5 +812,17 @@ int main(void)
     bt_off_kernel = true;
     pair_tests();
     rx_tests();
+    {   /* Line out: the jack's 100 % is the DAC's 0 dB, whatever the gain; not the USB DAC's */
+        int was = hw_init;
+        hw_init = 1;
+        global_settings.sloppy_gain = 0; global_settings.sloppy_digital_max = 0;
+        audiohw_set_volume(-100, -100); assert(left_steps == 32);     /* -10 dB, and low gain's 6 */
+        global_settings.sloppy_line_out = 1;
+        audiohw_set_volume(-100, -100); assert(left_steps == 0);
+        global_status.sloppy_volume_on_bt = 2;                         /* the USB DAC: its own level, unlifted */
+        audiohw_set_volume(-300, -300); assert(left_steps == 72);
+        global_settings.sloppy_line_out = 0; global_status.sloppy_volume_on_bt = 0; hw_init = was;
+        printf("PASS: Line out puts the jack at 0 dB on the DAC, through low gain; the USB DAC's level is left alone.\n");
+    }
     return 0;
 }

@@ -8,6 +8,7 @@ void sloppy_main(void);
 /* early boot: draw the GabagoolOS splash, and record how long each stage takes */
 void sloppy_boot_splash(void);
 void sloppy_boot_mark(const char *stage);
+void sloppy_boot_trace(const char *stage);
 /* clean_shutdown(): draw the goodbye screen in place of Rockbox's text.
  * why: 0 power off, 1 battery low, 2 battery empty. False when the classic
  * UI owns the screen. */

@@ -15,6 +15,11 @@ static inline int sl_q_fold_char(const unsigned char *s, unsigned char *out, int
         *out_len = 1;
         return 1;
     }
+    if (c == 0xc2 && s[1] == 0xa0)
+    {
+        /* a no-break space (it keeps a note's last words together) matches a space */
+        out[0] = ' '; *out_len = 1; return 2;
+    }
     if (c == 0xc3 && s[1] >= 0x80 && s[1] <= 0xbf)
     {
         /* Latin-1 letters: accented forms to their plain letter */

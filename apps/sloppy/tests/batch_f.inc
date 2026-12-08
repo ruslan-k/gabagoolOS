@@ -181,6 +181,67 @@ static void f_batlog_tests(void) {
     /* off: nothing */
     global_settings.sloppy_battery_log = 0; w0 = bl_writes;
     bl_tick(); assert(bl_writes == w0);
+    {   /* sleep when dark names the interrupts that counted up while it slept, not the rest */
+        static const char was[] = "           CPU0\n  9:        100   INTC  ost\n 45:          3   GPIO  power-key\n 52:         10   GPIO  touch\n";
+        static const char now[] = "           CPU0\n  9:        100   INTC  ost\n 45:          4   GPIO  power-key\n 52:         10   GPIO  touch\n 60:          1   RTC  alarm\n";
+        sleep_test_woke_by(was, now);
+        assert(fake_has(ROCKBOX_DIR "/sloppy/sloppy.log", "sleep: counted up: 45: 4 GPIO power-key"));
+        assert(fake_has(ROCKBOX_DIR "/sloppy/sloppy.log", "sleep: counted up: 60: 1 RTC alarm"));
+        assert(!fake_has(ROCKBOX_DIR "/sloppy/sloppy.log", "counted up: 52:") && !fake_has(ROCKBOX_DIR "/sloppy/sloppy.log", "counted up: 9:"));
+    }
+    {   /* sleep when dark: what keeps it awake, how long it sleeps, and the sleep itself */
+        struct sl_sleep_why w = { .dark_ms = SL_SLEEP_AFTER_MS };
+        assert(!sl_sleep_blocker(&w));
+        w.dark_ms = SL_SLEEP_AFTER_MS - 1; assert(!strcmp(sl_sleep_blocker(&w), "not dark long enough"));
+        w.dark_ms = SL_SLEEP_AFTER_MS;
+        w.cable = true; assert(!strcmp(sl_sleep_blocker(&w), "a cable is in"));   /* a computer or a charger */
+        w.cable = false; w.playing = true; assert(!strcmp(sl_sleep_blocker(&w), "music is playing"));
+        w.playing = false; w.wifi = true; assert(!strcmp(sl_sleep_blocker(&w), "Wi-Fi is on"));
+        w.wifi = false; w.bt = true; assert(!strcmp(sl_sleep_blocker(&w), "Bluetooth is on"));
+        w.bt = false; w.busy = true; assert(!strcmp(sl_sleep_blocker(&w), "the player is busy"));
+        w.busy = false; w.off = true; assert(!strcmp(sl_sleep_blocker(&w), "sleep is off"));   /* Settings > Time and power */
+        assert(sl_sleep_secs(0, 99999) == SL_SLEEP_MAX_S);            /* Auto power off Never: the battery look only */
+        assert(sl_sleep_secs(10, 60) == 540);                        /* wakes when Auto power off is due */
+        assert(sl_sleep_secs(60, 60) == SL_SLEEP_MAX_S);
+        assert(sl_sleep_secs(10, 600) == 0 && sl_sleep_secs(10, 900) == 0);
+        /* what is tried while it sleeps goes in turns of an hour's sleeps */
+        assert(sl_sleep_turn(0) == 0 && sl_sleep_turn(SL_SLEEP_TURN_SLEEPS - 1) == 0);
+        assert(sl_sleep_turn(SL_SLEEP_TURN_SLEEPS) == 1 && sl_sleep_turn(2 * SL_SLEEP_TURN_SLEEPS) == 2);
+        assert(sl_sleep_turn(3 * SL_SLEEP_TURN_SLEEPS) == 3 && sl_sleep_turn(4 * SL_SLEEP_TURN_SLEEPS) == 0);
+
+        bool dark_was = wallpaper_screen_dark; uint32_t at_was = sl_power_dark_ms; int off_was = global_settings.poweroff;
+        int status_was = test_status, lib_was = lib_state; bool ch_was = test_charging, wifi_was = global_settings.sloppy_wifi, bt_was = sl_bt_state.enabled;
+        test_status = 0; lib_state = SL_LIB_READY; test_charging = false; global_settings.sloppy_wifi = 0; sl_bt_state.enabled = false;
+        wallpaper_screen_dark = true; global_settings.poweroff = 10;
+        int s0 = test_sleeps, off0 = poweroffs, mode_was = sl_power.mode, sleep_was = global_settings.sloppy_deep_sleep;
+        /* switched off, it never sleeps and says nothing */
+        global_settings.sloppy_deep_sleep = 0; sl_sleep_next_ms = sl_ms(); sl_power_dark_ms = sl_ms() - 10 * 60000u; sl_sleep_tick();
+        assert(test_sleeps == s0 && !fake_has(ROCKBOX_DIR "/sloppy/sloppy.log", "sleep: not sleeping"));
+        global_settings.sloppy_deep_sleep = 1;
+        sl_sleep_next_ms = sl_ms();
+        test_charging = true; sl_power_dark_ms = sl_ms() - 30000; sl_sleep_tick(); assert(test_sleeps == s0);   /* half a minute: not yet */
+        assert(!fake_has(ROCKBOX_DIR "/sloppy/sloppy.log", "sleep: not sleeping"));
+        sl_power_dark_ms += 30000 - 61000; sl_sleep_tick(); assert(test_sleeps == s0);   /* the same stretch, a minute on */
+        assert(fake_has(ROCKBOX_DIR "/sloppy/sloppy.log", "sleep: not sleeping, a cable is in"));
+        test_charging = false; test_sleep_for = -1; sl_sleep_tick();
+        assert(test_sleeps == s0 + 1 && test_sleep_asked == 10 * 60 - 61);   /* until Auto power off */
+        assert(fake_has(ROCKBOX_DIR "/sloppy/sloppy.log", "(the clock)") && sl_sleep_slept_s == 539);
+        sl_sleep_tick(); assert(test_sleeps == s0 + 1);   /* awake a while after the clock, the battery looked at */
+        assert(poweroffs == off0);
+        /* ten seconds on, the dark stretch with the sleep in it is ten minutes: Auto power off, done here */
+        sl_sleep_next_ms = sl_ms(); sl_sleep_tick();
+        assert(poweroffs == off0 + 1 && test_sleeps == s0 + 1);
+        assert(fake_has(ROCKBOX_DIR "/sloppy/sloppy.log", "sleep: auto power off, dark and silent 10 min (8 of them asleep)"));
+        /* a key wakes it: the screen lights, the stretch ends */
+        global_settings.poweroff = 0; sl_power_dark_ms = sl_ms() - 70000; sl_sleep_next_ms = sl_ms();
+        test_sleep_for = 42; sl_sleep_tick();
+        assert(test_sleeps == s0 + 2 && test_sleep_asked == SL_SLEEP_MAX_S && fake_has(ROCKBOX_DIR "/sloppy/sloppy.log", "awake after 42 s (something else woke it)"));
+        assert(sl_power.mode == SL_POWER_LOCKED && sl_sleep_woke_ms);
+        test_sleep_for = -1; sl_sleep_woke_ms = 0;
+        sl_power_state_set(&sl_power, mode_was, sl_ms()); sl_power_apply();
+        wallpaper_screen_dark = dark_was; sl_power_dark_ms = at_was; global_settings.poweroff = off_was; test_status = status_was;
+        lib_state = lib_was; test_charging = ch_was; global_settings.sloppy_wifi = wifi_was; sl_bt_state.enabled = bt_was; global_settings.sloppy_deep_sleep = sleep_was;
+    }
     {   /* Auto power off overdue: one line a dark stretch saying what holds it, none before its time or with it off */
         bool dark_was = wallpaper_screen_dark; uint32_t at_was = sl_power_dark_ms; int off_was = global_settings.poweroff;
         int status_was = test_status; test_status = 0;   /* silent: a song left playing by an earlier test holds it */
@@ -583,10 +644,253 @@ static void f_t9_tests(void) {
     /* Settings: a keyboard to choose, its switch, Settings search */
     kbs_pick_page(0); frame(400); assert(find_label(pages[npages - 1], sl_tr("Phone keypad (T9)")));
     while (npages > 1) { page_pop(); frame(300); }
-    keyboards_page(); frame(400); assert(find_label(pages[npages - 1], sl_tr("Predictive (T9)")));
+    { char kept[64]; keyboards_page(); frame(400); assert(find_label(pages[npages - 1], set_bind_tail(sl_tr("Predictive (T9)"), kept, sizeof kept))); }   /* "(T9)" kept with its word */
     while (npages > 1) { page_pop(); frame(300); }
     global_settings.sloppy_kb_t9 = t0; global_settings.sloppy_kb_first = f0; global_settings.sloppy_kb_second = s0; global_settings.sloppy_language = l0;
     printf("PASS: phone keypad: twelve keys; predictive words from the dictionary (hello, good or home from the bar), Delete a key at a time, a capital, punctuation on 1; multi-tap round a key's letters; held, its digit; never predictive in a password.\n");
+}
+/* ---------------------------------------------------------- album shuffle */
+/* A library of albums of 'per' songs, each album's songs written backwards
+ * (and every fourth album's second disc first), so any order a check sees
+ * came from the layout, not from the list it was given. */
+static struct sl_lib fas_keep;
+static struct sl_track *fas_tr; static struct sl_album *fas_al; static int *fas_idx; static char *fas_str;
+static void fas_lib(int albums, int per) {
+    int n = albums * per;
+    fas_keep = sl_lib;
+    fas_tr = calloc((size_t)n, sizeof *fas_tr); fas_al = calloc((size_t)albums, sizeof *fas_al);
+    fas_idx = malloc(sizeof(int) * (size_t)n); fas_str = malloc((size_t)n * 32);
+    assert(fas_tr && fas_al && fas_idx && fas_str);
+    char *s = fas_str;
+    for (int a = 0; a < albums; a++) {
+        fas_al[a] = (struct sl_album){ .title = "Album", .artist = "Artist", .year = 2000 + a % 20, .n_tracks = per, .tracks = fas_idx + a * per };
+        for (int k = 0; k < per; k++) {
+            int t = a * per + k;
+            fas_idx[t] = t;
+            char *p = s; s += sprintf(s, "/S/%d/%02d.flac", a, k) + 1;
+            tpath(&fas_tr[t], p);
+            fas_tr[t].title = fas_tr[t].file; fas_tr[t].album = a; fas_tr[t].len = 200000;
+            fas_tr[t].disc = a % 4 == 0 && k < per / 2 ? 2 : 1; fas_tr[t].num = per - k;
+        }
+    }
+    sl_lib.tracks = fas_tr; sl_lib.n_tracks = n; sl_lib.albums = fas_al; sl_lib.n_albums = albums; sl_lib.n_artists = 1;
+    sl_lib.albums_by_title = sl_lib.albums_by_artist = sl_lib.songs_by_title = fas_idx;
+    sl_lib.album_hash = NULL; sl_lib.album_hash_cap = 0;
+    sl_lib.path_hash_cap = 1024;
+    while (sl_lib.path_hash_cap < n + n / 3) sl_lib.path_hash_cap *= 2;
+    sl_lib.path_hash = malloc(sizeof(int) * (size_t)sl_lib.path_hash_cap);
+    for (int i = 0; i < sl_lib.path_hash_cap; i++) sl_lib.path_hash[i] = -1;
+    for (int i = 0; i < n; i++)
+        for (int j = 0; j < sl_lib.path_hash_cap; j++) {
+            int slot = (sl_track_path_fnv(i) + j) & (sl_lib.path_hash_cap - 1);
+            if (sl_lib.path_hash[slot] < 0) { sl_lib.path_hash[slot] = i; break; }
+        }
+}
+static void fas_done(void) {
+    free(sl_lib.path_hash);
+    sl_lib = fas_keep;
+    free(fas_tr); free(fas_al); free(fas_idx); free(fas_str);
+}
+/* the list's songs, the queued ones left out: each album one run, discs then tracks in order */
+static bool fas_runs(void) {
+    char *seen = calloc((size_t)sl_lib.n_albums, 1);
+    bool ok = true;
+    const struct sl_track *u = NULL;
+    for (int k = 0; k < queued && ok; k++) {
+        if (queue_flags[k]) continue;
+        const struct sl_track *t = &sl_lib.tracks[queue_tracks[k]];
+        if (u && u->album == t->album) ok = u->disc < t->disc || (u->disc == t->disc && u->num < t->num);
+        else { ok = !seen[t->album]; seen[t->album] = 1; }
+        u = t;
+    }
+    free(seen);
+    return ok;
+}
+/* the albums in the order the list plays them */
+static int fas_albums(int *out, int max) {
+    int n = 0;
+    for (int k = 0; k < queued && n < max; k++)
+        if (!k || sl_lib.tracks[queue_tracks[k]].album != sl_lib.tracks[queue_tracks[k - 1]].album) out[n++] = sl_lib.tracks[queue_tracks[k]].album;
+    return n;
+}
+static bool fas_said(const char *s) { return nh.n && !strcmp(nh.list[0].key, "shuffle") && !strcmp(nh.list[0].title, s); }
+static void fas_mixed(int albums, int per) {   /* every album's songs dealt out among the others; the eighth playing */
+    queued = albums * per;
+    for (int i = 0; i < queued; i++) { queue_tracks[i] = (i % albums) * per + i / albums; queue_flags[i] = false; }
+    started = 7; first_index = 0; test_status = AUDIO_STATUS_PLAY; test_pl.last_insert_pos = -1;
+}
+static void f_album_shuffle_tests(void) {
+    int lib0 = lib_state, st0 = test_status, q0 = queued, s0 = started, fi0 = first_index, notes0 = global_settings.sloppy_notifications;
+    bool sh0 = global_settings.playlist_shuffle; int al0 = global_settings.sloppy_shuffle_albums;
+    static int keep_q[10002]; static bool keep_f[10002];
+    memcpy(keep_q, queue_tracks, sizeof keep_q); memcpy(keep_f, queue_flags, sizeof keep_f);
+    while (npages > 1) { page_pop(); frame(300); }
+    lib_state = SL_LIB_READY; global_settings.sloppy_notifications = 1;
+    global_settings.playlist_shuffle = false; global_settings.sloppy_shuffle_albums = 0;
+
+    /* Now Playing's button: off, songs, albums, off; albums lays the list playing out in place */
+    fas_lib(5, 8);
+    fas_mixed(5, 8);
+    q_insert(TP(3), false, false); q_insert(TP(4), false, false);
+    assert(queued == 42 && q_run() == 2);
+    int playing = queue_tracks[started];
+    np_update(true); frame(50);
+    lv_obj_t *sleeve = lv_obj_get_child(np_shuffle, 1);
+    assert(sleeve && lv_obj_has_flag(sleeve, LV_OBJ_FLAG_HIDDEN) && !lv_obj_has_state(np_shuffle, LV_STATE_CHECKED));
+    int saves = settings_save_calls, reorders = playlist_reorders, steps = reorder_steps;
+    f_tap(np_shuffle);
+    assert(sl_shuffle_state() == 1 && global_settings.playlist_shuffle && !global_settings.sloppy_shuffle_albums);
+    assert(lv_obj_has_state(np_shuffle, LV_STATE_CHECKED) && lv_obj_has_flag(sleeve, LV_OBJ_FLAG_HIDDEN));
+    assert(settings_save_calls > saves && fas_said("Shuffle songs") && playlist_reorders == reorders);
+    saves = settings_save_calls;
+    f_tap(np_shuffle);
+    assert(sl_shuffle_state() == 2 && global_settings.playlist_shuffle && global_settings.sloppy_shuffle_albums);
+    assert(lv_obj_has_state(np_shuffle, LV_STATE_CHECKED) && !lv_obj_has_flag(sleeve, LV_OBJ_FLAG_HIDDEN));
+    assert(settings_save_calls > saves && fas_said("Shuffle albums") && playlist_reorders == reorders + 1 && test_seed > 0);
+    /* the control file is written between frames, a part at a time, on a timer of its own */
+    for (int i = 0; i < 3; i++) frame(30);
+    assert(!reorder_parts_left && !as_write_timer && reorder_steps == steps + 3);
+    /* the song playing plays on, the queue straight after it, every album one run in disc and track order */
+    assert(queued == 42 && queue_tracks[started] == playing && q_run() == 2 && queue_tracks[started + 1] == 3 && queue_tracks[started + 2] == 4);
+    assert(fas_runs());
+    /* the album playing from its first song: the songs before the one playing count as played */
+    int pa = sl_lib.tracks[playing].album;
+    assert(first_index <= started && sl_lib.tracks[queue_tracks[first_index]].album == pa);
+    assert(first_index == 0 || sl_lib.tracks[queue_tracks[first_index - 1]].album != pa);
+    for (int k = first_index; k < started; k++) assert(sl_lib.tracks[queue_tracks[k]].album == pa);
+    saves = settings_save_calls;
+    f_tap(np_shuffle);
+    assert(sl_shuffle_state() == 0 && !global_settings.playlist_shuffle && !global_settings.sloppy_shuffle_albums);
+    assert(!lv_obj_has_state(np_shuffle, LV_STATE_CHECKED) && lv_obj_has_flag(sleeve, LV_OBJ_FLAG_HIDDEN));
+    assert(settings_save_calls > saves && fas_said("Shuffle off") && queue_tracks[started] == playing);
+    printf("PASS: album shuffle on Now Playing: off, songs, albums (a sleeve on the glyph), off; albums keeps the song playing and the queue after it, each album whole in disc and track order, the playing album from its start.\n");
+
+    /* the same seed lays the same albums out whatever order the list is in: what a resume relies on */
+    {
+        fas_mixed(5, 8);
+        global_settings.playlist_shuffle = true; global_settings.sloppy_shuffle_albums = 1;
+        assert(sl_albums_lay_out(4321, false));
+        static int once[64]; memcpy(once, queue_tracks, sizeof(int) * 40);
+        for (int i = 0; i < 40; i++) queue_tracks[i] = 39 - i;
+        started = 39 - started;
+        for (int i = 39; i > 0; i--) { int j = (i * 7 + 3) % (i + 1), x = queue_tracks[i]; queue_tracks[i] = queue_tracks[j]; queue_tracks[j] = x; }
+        for (int i = 0; i < 40; i++) if (queue_tracks[i] == playing) started = i;
+        first_index = 0;
+        assert(sl_albums_lay_out(4321, false) && !memcmp(once, queue_tracks, sizeof(int) * 40));
+        /* a resume: Rockbox replayed the seed; laid out again 2 s after the song sounds, once the library
+         * is read, its place in the list (first_index) kept */
+        for (int i = 0; i < 40; i++) queue_tracks[i] = (i * 13) % 40;
+        for (int i = 0; i < 40; i++) if (queue_tracks[i] == playing) started = i;
+        first_index = 11; reorders = playlist_reorders;
+        lib_state = SL_LIB_NO_DB;
+        sl_albums_later(4321, true, 2000);
+        frame(1000); assert(playlist_reorders == reorders);
+        frame(1100); frame(200); assert(playlist_reorders == reorders && as_timer);   /* the library isn't read yet */
+        lib_state = SL_LIB_READY;
+        frame(150); assert(playlist_reorders == reorders + 1 && !as_timer);
+        assert(!memcmp(once, queue_tracks, sizeof(int) * 40) && first_index == 11 && queue_tracks[started] == playing);
+        /* dropped when the shuffle changes first */
+        sl_albums_later(4321, true, 2000); global_settings.sloppy_shuffle_albums = 0;
+        frame(2100); frame(150); assert(playlist_reorders == reorders + 1 && !as_timer);
+        printf("PASS: album shuffle: a seed lays the same albums out from any order; a resume lays them out again once the library is read, its place kept.\n");
+    }
+    fas_done();
+
+    /* new lists while it is on albums: laid out by album as they are made, a track 1 first */
+    {
+        fas_lib(25, 12);
+        global_settings.playlist_shuffle = true; global_settings.sloppy_shuffle_albums = 1;
+        int order[2][25], na[2];
+        for (int r = 0; r < 2; r++) {   /* long: the first 100 now, the rest from a timer */
+            assert(play_list(fas_idx, 300, 0, true) && lf.ord);
+            for (int i = 0; i < 400 && lf.ord; i++) frame(50);
+            assert(queued == 300 && started == 0 && fas_runs());
+            assert(sl_lib.tracks[queue_tracks[0]].num == 1 && sl_lib.tracks[queue_tracks[0]].disc == 1);
+            na[r] = fas_albums(order[r], 25); assert(na[r] == 25);
+            current_tick += 977;
+        }
+        assert(memcmp(order[0], order[1], sizeof order[0]));   /* another order each time */
+        assert(play_list(fas_idx, 120, 5, true) && !lf.ord);   /* short: all at once */
+        assert(queued == 120 && started == 0 && fas_runs() && sl_lib.tracks[queue_tracks[0]].num == 1 && fas_albums(order[0], 25) == 10);
+        /* one album: no layout (it would be the album in order), a song shuffle */
+        assert(!sl_albums_of(fas_idx, 12, 99) && play_list(fas_idx, 12, 0, true) && queued == 12);
+        /* songs: the old shuffle, not album runs */
+        global_settings.sloppy_shuffle_albums = 0;
+        assert(play_list(fas_idx, 300, 0, true) && lf.ord);
+        int runs = 0; for (int i = 1; i < lf.n; i++) runs += sl_lib.tracks[lf.ord[i]].album == sl_lib.tracks[lf.ord[i - 1]].album;
+        assert(runs < 100);
+        for (int i = 0; i < 400 && lf.ord; i++) frame(50);
+        /* songs to albums while a long list is still going in: laid out once it is all in */
+        assert(play_list(fas_idx, 300, 0, true) && lf.ord);
+        reorders = playlist_reorders;
+        lv_obj_send_event(np_shuffle, LV_EVENT_CLICKED, NULL); assert(sl_shuffle_state() == 2 && playlist_reorders == reorders && as_timer);
+        for (int i = 0; i < 400 && (lf.ord || as_timer); i++) frame(50);
+        assert(playlist_reorders == reorders + 1 && queued == 300 && fas_runs());
+        printf("PASS: album shuffle: Shuffle on a long list (300) and a short one (120) lays them out by album, a track 1 first, a new order each time; one album stays a song shuffle; songs still shuffles songs; switched while a list goes in, it waits for the rest.\n");
+        fas_done();
+    }
+
+    /* the control centre's tile and the phone remote: the same three */
+    {
+        fas_lib(5, 8); fas_mixed(5, 8);
+        global_settings.playlist_shuffle = false; global_settings.sloppy_shuffle_albums = 0;
+        global_settings.sloppy_qp_tiles[0] = '\0'; if (!qp) qp_build(); else quick_panel_rebuild(); frame(100);
+        static const char *const want[3] = { "Shuffle", "Shuffle", "Albums" };
+        int k = ccx_tile(0); char lb[32];
+        for (int i = 0; i < 3; i++) {
+            int was = sl_shuffle_state();
+            assert(!strcmp(qp_tile_label(0, lb, sizeof lb), want[was]) && qp_tile_on(0) == (was > 0));
+            lv_obj_send_event(qp_tiles[k], LV_EVENT_CLICKED, NULL); frame(100);
+            assert(sl_shuffle_state() == (was + 1) % 3);
+        }
+        for (int i = 0; i < 3; i++) { int was = sl_shuffle_state(); rm_cmd("shuffle"); assert(sl_shuffle_state() == (was + 1) % 3); }
+        assert(sl_shuffle_state() == 0);
+        /* the tile's longest name fits in every language and text size */
+        global_settings.playlist_shuffle = true; global_settings.sloppy_shuffle_albums = 1;
+        int lang0 = global_settings.sloppy_language, step0 = sl_text_step;
+        for (int lang = 0; lang <= SL_LANG_LAST; lang++) for (int step = 0; step < SL_TEXT_STEPS; step++) {
+            global_settings.sloppy_language = lang; sl_text_step = step;
+            quick_panel_rebuild(); qp_refresh();
+            lv_obj_remove_flag(qp, LV_OBJ_FLAG_HIDDEN); lv_obj_set_style_translate_y(qp, 0, 0);
+            char what[48]; snprintf(what, sizeof what, "%s, text %d, Albums", sl_lang_code(lang), step);
+            cc_label_check(what); qx_set(qx_grow); cc_label_check(what); qx_set(0); lv_obj_add_flag(qp, LV_OBJ_FLAG_HIDDEN);
+            if (lang == 0)   /* in the face its neighbour Repeat has, not shrunk */
+                assert(lv_obj_get_style_text_font(qp_tile_lbl[ccx_tile(0)], 0) == lv_obj_get_style_text_font(qp_tile_lbl[ccx_tile(1)], 0));
+        }
+        global_settings.sloppy_language = lang0; sl_text_step = step0; quick_panel_rebuild(); frame(100);
+        printf("PASS: album shuffle: the control centre's tile reads Shuffle (lit for songs) and Albums and cycles; so does the phone remote; \"Albums\" fits its tile in %d languages at every text size.\n", SL_LANG_LAST + 1);
+        fas_done();
+    }
+
+    /* what it costs: a 9,996-song list laid out in place, and started as albums */
+    {
+        fas_lib(833, 12);
+        int n = 833 * 12;
+        global_settings.playlist_shuffle = true; global_settings.sloppy_shuffle_albums = 0;
+        struct timespec a, b;
+        clock_gettime(CLOCK_THREAD_CPUTIME_ID, &a); assert(play_list(fas_idx, n, 0, true)); clock_gettime(CLOCK_THREAD_CPUTIME_ID, &b);
+        double songs_ms = ((b.tv_sec - a.tv_sec) * 1e9 + (b.tv_nsec - a.tv_nsec)) / 1e6;
+        for (int i = 0; i < 400 && lf.ord; i++) frame(50);
+        assert(queued == n);
+        long reads = track_info_reads;
+        clock_gettime(CLOCK_THREAD_CPUTIME_ID, &a); sl_cycle_shuffle(); clock_gettime(CLOCK_THREAD_CPUTIME_ID, &b);
+        double lay_ms = ((b.tv_sec - a.tv_sec) * 1e9 + (b.tv_nsec - a.tv_nsec)) / 1e6;
+        assert(sl_shuffle_state() == 2 && fas_runs() && track_info_reads - reads >= n);
+        pf_begin("albums: the frames after"); for (int i = 0; i < 60; i++) pf_frame(16); pf_end();
+        clock_gettime(CLOCK_THREAD_CPUTIME_ID, &a); assert(play_list(fas_idx, n, 0, true)); clock_gettime(CLOCK_THREAD_CPUTIME_ID, &b);
+        double albums_ms = ((b.tv_sec - a.tv_sec) * 1e9 + (b.tv_nsec - a.tv_nsec)) / 1e6;
+        for (int i = 0; i < 400 && lf.ord; i++) frame(50);
+        assert(queued == n && fas_runs());
+        printf("perf play: albums laid out R1 est %.1f ms for %d songs (%ld path reads, card time not counted); starting %d songs as albums R1 est %.1f ms, shuffled as songs %.1f ms\n",
+               lay_ms * PF_K, n, track_info_reads - reads, n, albums_ms * PF_K, songs_ms * PF_K);
+        fas_done();
+    }
+
+    lf_stop();
+    memcpy(queue_tracks, keep_q, sizeof keep_q); memcpy(queue_flags, keep_f, sizeof keep_f);
+    queued = q0; started = s0; first_index = fi0; test_status = st0; lib_state = lib0; test_seed = 0;
+    global_settings.playlist_shuffle = sh0; global_settings.sloppy_shuffle_albums = al0; global_settings.sloppy_notifications = notes0;
+    np_update(true); frame(100);
 }
 #endif
 
@@ -624,6 +928,7 @@ static void f_tests(void) {
     f_car_tests();
     f_flip_tests();
     f_t9_tests();
+    f_album_shuffle_tests();
 #endif
 }
 
@@ -695,6 +1000,45 @@ static void f_au_reset(void) {
     remove(BL_FILE);
 #endif
 }
+
+#ifndef SL_F_BASE
+/* Album shuffle's mark, three options for the screenshots: A (built) a
+ * small sleeve on the glyph, where repeat one wears its "1"; B a record
+ * there instead; C no badge but the arrows coming out of a sleeve, drawn
+ * here over the glyph. Only A is in the player; B and C are made here for
+ * the shots. */
+static void f_as_glyph_c(lv_event_t *e) {
+    lv_obj_t *o = lv_event_get_current_target(e); lv_area_t a; lv_obj_get_coords(o, &a);
+    struct ic_pen pen = { lv_event_get_layer(e), a.x1, a.y1, (float)lv_area_get_width(&a) / 48.0f,
+                          lv_obj_get_style_text_color(o, 0), lv_obj_get_style_bg_color(o, 0), NULL, 0, 0, 0, 0 };
+    static const float b[] = { 17, 29, 29, 15, 39, 15 }, t[] = { 17, 19, 29, 33, 39, 33 };
+    ic_rect(&pen, 3, 15, 13, 18, 2.5f, false);   /* the sleeve the songs come out of */
+    ic_poly(&pen, b, 3, 4.5f, false); ic_head(&pen, 40, 15, 1, 0, 6, 4.5f);
+    ic_line(&pen, 19.5f, 22, 26.5f, 30, 9.5f, true);   /* one passes under the other */
+    ic_poly(&pen, t, 3, 4.5f, false); ic_head(&pen, 40, 33, 1, 0, 6, 4.5f);
+}
+static void f_as_look(int opt) {
+    lv_obj_t *sleeve = lv_obj_get_child(np_shuffle, 1), *sq = lv_obj_get_child(sleeve, 0), *c = lv_obj_get_child(np_shuffle, 2);
+    if (c) lv_obj_delete(c);
+    lv_obj_set_size(sq, 9, 9); lv_obj_set_style_radius(sq, 2, 0); lv_obj_set_style_bg_opa(sq, LV_OPA_COVER, 0); lv_obj_set_style_border_width(sq, 0, 0);
+    lv_obj_center(sq);
+    np_shuffle_shown = -1; np_update(false);   /* A, as built */
+    if (opt == 1) {   /* B: a record, a ring round its hole */
+        lv_obj_set_size(sq, 13, 13); lv_obj_set_style_radius(sq, LV_RADIUS_CIRCLE, 0); lv_obj_set_style_bg_opa(sq, LV_OPA_TRANSP, 0);
+        lv_obj_set_style_border_width(sq, 4, 0); lv_obj_set_style_border_color(sq, lv_color_hex(C_ACCENT), 0); lv_obj_center(sq);
+    }
+    if (opt == 2) {   /* C: no badge; the arrows out of a sleeve */
+        lv_obj_add_flag(sleeve, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_t *l = lv_obj_get_child(np_shuffle, 0);
+        lv_obj_t *g = box(np_shuffle); lv_obj_set_size(g, 24, 24); lv_obj_center(g);
+        lv_obj_set_style_text_color(g, lv_obj_get_style_text_color(l, 0), 0);
+        lv_obj_set_style_bg_color(g, lv_obj_get_style_bg_color(np_shuffle, 0), 0);
+        lv_obj_add_event_cb(g, f_as_glyph_c, LV_EVENT_DRAW_MAIN, NULL);
+        lv_obj_set_style_text_opa(l, LV_OPA_TRANSP, 0);
+    }
+    lv_obj_invalidate(np_shuffle);
+}
+#endif
 
 /* ---------------------------------------------------------- the screenshots */
 static void f_shots(const char *dir, const char *tag) {
@@ -851,6 +1195,27 @@ static void f_shots(const char *dir, const char *tag) {
             keyboards_page(); au_settle();
             lv_obj_t *b = lv_obj_get_child(pages[npages - 1], 1);
             lv_obj_scroll_to_y(b, LV_COORD_MAX, LV_ANIM_OFF); frame(300); f_shot(dir, "settings-keyboards", lk, tag);
+            au_reset();
+        }
+#endif
+#ifndef SL_F_BASE
+        if (!only || strstr("np-shuffle", only)) {   /* album shuffle's mark: A, B and C, glass and classic; the tile */
+            static const char *const opt_name[3] = { "A", "B", "C" };
+            for (int opt = 0; opt < 3; opt++)
+                for (int st = 0; st < 2; st++) {
+                    au_apply(look, 0, 0); global_settings.sloppy_notifications = 0;
+                    global_settings.sloppy_np_style = st; now_playing_retheme();
+                    global_settings.playlist_shuffle = true; global_settings.sloppy_shuffle_albums = 1;
+                    f_np_open(); f_as_look(opt); au_settle();
+                    snprintf(p, sizeof p, "np-shuffle-albums-%s%s", opt_name[opt], st ? "-classic" : ""); f_shot(dir, p, lk, tag);
+                    f_as_look(0); np_hide(0); frame(400);
+                }
+            global_settings.sloppy_np_style = 0; now_playing_retheme();
+            au_apply(look, 0, 0); global_settings.sloppy_notifications = 0; test_status = AUDIO_STATUS_PLAY;
+            global_settings.playlist_shuffle = true; global_settings.sloppy_shuffle_albums = 1;
+            global_settings.sloppy_qp_tiles[0] = '\0'; if (!qp) qp_build(); else quick_panel_rebuild();
+            au_open_home(AU_HOME); ccx_open(); au_settle(); f_shot(dir, "qp-shuffle-albums", lk, tag);
+            global_settings.playlist_shuffle = false; global_settings.sloppy_shuffle_albums = 0;
             au_reset();
         }
 #endif

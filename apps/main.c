@@ -26,8 +26,10 @@
 #ifdef HAVE_SLOPPY_UI
 #include "sloppy/sloppy.h"
 #define SLOPPY_MARK(n) sloppy_boot_mark(n)
+#define SLOPPY_TRACE(n) sloppy_boot_trace(n)   /* only into boot-trace.txt, when asked for */
 #else
 #define SLOPPY_MARK(n) do {} while (0)
+#define SLOPPY_TRACE(n) do {} while (0)
 #endif
 #ifdef HAVE_VIDEO
 #include "video/screensaver.h"
@@ -213,10 +215,12 @@ int main(void)
     if (access("/data/mnt/sd_0/.rockbox/sloppy/run-from-tmp", F_OK))
         flash_run_boot(FLASH_RUN_SRC, FLASH_RUN_DIR);
 #endif
+    SLOPPY_TRACE("main");
     CHART(">init");
     gaba_mark(2, "GABA_MARK:main_enter\n");
     init();
     CHART("<init");
+    SLOPPY_TRACE("init done");
 #ifndef HAVE_SLOPPY_UI   /* keep the splash up instead of flashing black */
     FOR_NB_SCREENS(i)
     {
@@ -296,6 +300,7 @@ int main(void)
      * see definition of INIT_ATTR in config.h */
     CHART(">root_menu");
 #ifdef HAVE_SLOPPY_UI
+    SLOPPY_TRACE("sloppy_main");
     sloppy_main();
     /* classic Rockbox was asked for: load what the boot skipped */
     if (global_settings.emoji_enabled)
@@ -466,27 +471,37 @@ static void init_tagcache(void)
 static void init(void)
 {
     system_init();
+    SLOPPY_TRACE("system_init");
     core_allocator_init();
     kernel_init();
+    SLOPPY_TRACE("kernel_init");
 #ifdef APPLICATION
     paths_init();
 #endif
     enable_irq();
     lcd_init();
+    SLOPPY_TRACE("lcd_init");
 #ifdef HAVE_REMOTE_LCD
     lcd_remote_init();
 #endif
     FOR_NB_SCREENS(i)
         global_status.font_id[i] = FONT_SYSFIXED;
     font_init();
+    SLOPPY_TRACE("font_init");
     show_logo_boot();
+    SLOPPY_TRACE("show_logo_boot");
     button_init();
+    SLOPPY_TRACE("button_init");
     powermgmt_init();
+    SLOPPY_TRACE("powermgmt_init");
     backlight_init();
+    SLOPPY_TRACE("backlight_init");
 #ifdef HAVE_SLOPPY_UI
     sloppy_boot_splash();          /* our first frame, as soon as the panel is lit */
+    SLOPPY_TRACE("splash");
 #endif
     unicode_init();
+    SLOPPY_TRACE("unicode_init");
 #ifdef HAVE_MULTIVOLUME
     init_volume_names();
 #endif
@@ -497,6 +512,7 @@ static void init(void)
 #if (CONFIG_PLATFORM & PLATFORM_ANDROID)
     notification_init();
 #endif
+    SLOPPY_TRACE("lang");
     lang_init(core_language_builtin, language_strings,
               LANG_LAST_INDEX_IN_ARRAY);
 #ifdef DEBUG
@@ -511,16 +527,24 @@ static void init(void)
     gui_sync_skin_init();
     sb_skin_init();
     viewportmanager_init();
+    SLOPPY_TRACE("viewportmanager_init");
 
     SLOPPY_MARK("core");
     storage_init();
+    SLOPPY_TRACE("storage_init");
     pcm_init();
+    SLOPPY_TRACE("pcm_init");
     dsp_init();
+    SLOPPY_TRACE("dsp_init");
     settings_reset();
+    SLOPPY_TRACE("settings_reset");
     settings_load();
+    SLOPPY_TRACE("settings_load");
     SLOPPY_MARK("settings");
     settings_apply(true);
+    SLOPPY_TRACE("settings_apply");
     init_battery_tables();
+    SLOPPY_TRACE("init_battery_tables");
 #ifdef HAVE_DIRCACHE
     init_dircache(true);
     init_dircache(false);
@@ -531,9 +555,13 @@ static void init(void)
     SLOPPY_MARK("tagcache");
 #endif
     tree_mem_init();
+    SLOPPY_TRACE("tree_mem_init");
     filetype_init();
+    SLOPPY_TRACE("filetype_init");
     playlist_init();
+    SLOPPY_TRACE("playlist_init");
     shortcuts_init();
+    SLOPPY_TRACE("shortcuts_init");
 #ifndef HAVE_SLOPPY_UI   /* SloppyOS loads these only if classic Rockbox is opened */
     if (global_settings.emoji_enabled)
         emoji_init();
@@ -546,6 +574,7 @@ static void init(void)
     audio_init();
     SLOPPY_MARK("audio");
     talk_announce_voice_invalid(); /* notify user w/ voice prompt if voice file invalid */
+    SLOPPY_TRACE("talk_announce_voice_invalid");
 #ifndef HAVE_SLOPPY_UI
     settings_apply_skins();
 #endif
@@ -554,7 +583,9 @@ static void init(void)
  * also doesn't hurt that it will display the nice pretty backdrop this way too. */
 #ifndef USB_NONE
     usb_init();
+    SLOPPY_TRACE("usb_init");
     usb_start_monitoring();
+    SLOPPY_TRACE("usb_start_monitoring");
 #endif
 }
 

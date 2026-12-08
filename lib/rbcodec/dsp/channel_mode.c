@@ -56,6 +56,9 @@ static struct channel_mode_data
     .mode = SOUND_CHAN_STEREO
 };
 
+/* SloppyOS: left and right swapped, after the mode (Settings > Sound) */
+static bool channel_mode_swap = false;
+
 #if 0
 /* SOUND_CHAN_STEREO mode is a noop so has no function - just outline one for
  * completeness. */
@@ -159,7 +162,18 @@ void channel_mode_set_config(int value)
 
     channel_mode_data.mode = value;
     dsp_proc_enable(dsp_get_config(CODEC_IDX_AUDIO), DSP_PROC_CHANNEL_MODE,
-                    value != SOUND_CHAN_STEREO);
+                    value != SOUND_CHAN_STEREO || channel_mode_swap);
+}
+
+/* SloppyOS: swap left and right on top of whatever the mode does */
+void channel_mode_set_swap(int swap)
+{
+    if ((bool)swap == channel_mode_swap)
+        return;
+
+    channel_mode_swap = swap;
+    dsp_proc_enable(dsp_get_config(CODEC_IDX_AUDIO), DSP_PROC_CHANNEL_MODE,
+                    channel_mode_data.mode != SOUND_CHAN_STEREO || swap);
 }
 
 void channel_mode_custom_set_width(int value)
@@ -184,19 +198,41 @@ void channel_mode_custom_set_width(int value)
     channel_mode_data.sw_cross = cross << 8;
 }
 
+static const dsp_proc_fn_type channel_mode_fns[SOUND_CHAN_NUM_MODES] =
+{
+    [SOUND_CHAN_STEREO]     = NULL,
+    [SOUND_CHAN_MONO]       = channel_mode_proc_mono,
+    [SOUND_CHAN_CUSTOM]     = channel_mode_proc_custom,
+    [SOUND_CHAN_MONO_LEFT]  = channel_mode_proc_mono_left,
+    [SOUND_CHAN_MONO_RIGHT] = channel_mode_proc_mono_right,
+    [SOUND_CHAN_KARAOKE]    = channel_mode_proc_karaoke,
+};
+
+static void channel_mode_proc_swapped(struct dsp_proc_entry *this,
+                                      struct dsp_buffer **buf_p)
+{
+    dsp_proc_fn_type fn =
+        channel_mode_fns[((struct channel_mode_data *)this->data)->mode];
+    if (fn)
+        fn(this, buf_p);
+
+    struct dsp_buffer *buf = *buf_p;
+    int32_t *sl = buf->p32[0], *sr = buf->p32[1];
+    int count = buf->remcount;
+
+    do
+    {
+        int32_t t = *sl;
+        *sl++ = *sr;
+        *sr++ = t;
+    }
+    while (--count > 0);
+}
+
 static void update_process_fn(struct dsp_proc_entry *this)
 {
-    static const dsp_proc_fn_type fns[SOUND_CHAN_NUM_MODES] =
-    {
-        [SOUND_CHAN_STEREO]     = NULL,
-        [SOUND_CHAN_MONO]       = channel_mode_proc_mono,
-        [SOUND_CHAN_CUSTOM]     = channel_mode_proc_custom,
-        [SOUND_CHAN_MONO_LEFT]  = channel_mode_proc_mono_left,
-        [SOUND_CHAN_MONO_RIGHT] = channel_mode_proc_mono_right,
-        [SOUND_CHAN_KARAOKE]    = channel_mode_proc_karaoke,
-    };
-
-    this->process = fns[((struct channel_mode_data *)this->data)->mode];
+    this->process = channel_mode_swap ? channel_mode_proc_swapped :
+        channel_mode_fns[((struct channel_mode_data *)this->data)->mode];
 }
 
 /* Handle format changes and verify the format compatibility */

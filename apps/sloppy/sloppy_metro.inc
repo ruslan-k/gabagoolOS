@@ -2097,7 +2097,7 @@ static void metro_home_page(void)
     lv_obj_t *pen = icon_btn(hr, LV_SYMBOL_EDIT, 44, ha_arrange_cb, NULL);
     lv_obj_set_style_text_color(lv_obj_get_child(pen, 0), lv_color_hex(mt_page_ink()), 0);
     ha_load();
-    for (int i = 0; i < HA_N; i++) mt_app_act(body, ha_order[i]);
+    for (int i = 0; i < HA_N; i++) if (!ha_hidden[ha_order[i]]) mt_app_act(body, ha_order[i]);
 
     mt.timer = lv_timer_create(mt_tick, 1000, NULL);
     mt.pet_timer = lv_timer_create(mt_pet_tick, 220, NULL);

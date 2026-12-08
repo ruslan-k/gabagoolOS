@@ -667,6 +667,48 @@ static void udc_follow(void)
     }
 }
 
+/* After a suspend: a cable left in, or put in while the system slept,
+ * finds the controller deaf (our R1 needed a replug after each sleep of
+ * the suspend trial) or the R1 the host (the next trial). The port asks
+ * for the sink side again, and when the gadget is bound and the computer
+ * has not configured it, the gadget is bound again. */
+const char *usb_after_sleep(void)
+{
+    static char was[32];
+    char udc[64] = "";
+    typec_sink("after sleep");
+    snprintf(was, sizeof was, "%s", udc_state_now());
+    if (!strcmp(was, "configured") || !strcmp(was, "not attached") ||   /* taken, or no cable */
+        !sysfs_get_string(USB_GADGET_PATH "/UDC", udc, sizeof udc) || !udc[0])
+        return was;
+    usb_trace("sleep: UDC %s after waking: binding the gadget again", was);
+    udc_bind(false, "after sleep");
+    udc_bind(true, "after sleep");
+    return was;
+}
+
+/* Sleep when dark (test builds): with no cable in, the gadget let go of
+ * the controller for the sleep (the kernel leaves the OTG clock running
+ * through suspend), and bound again on waking. True when it did either. */
+bool usb_sleep_unbind(bool sleeping)
+{
+    static bool unbound;
+    char udc[64] = "";
+    if (sleeping)
+    {
+        if (strcmp(udc_state_now(), "not attached") ||
+            !sysfs_get_string(USB_GADGET_PATH "/UDC", udc, sizeof udc) || !udc[0])
+            return false;
+        unbound = udc_bind(false, "sleep");
+        return unbound;
+    }
+    if (!unbound)
+        return false;
+    unbound = false;
+    udc_bind(true, "after sleep");
+    return true;
+}
+
 /* Where the card is, as the kernel writes it: /data is a link to usr/data
  * on the HiBy system, and /proc/mounts, /proc/<pid>/fd and getcwd() all
  * give the resolved path, so PIVOT_ROOT itself matches none of them. */
@@ -1028,6 +1070,7 @@ static void set_mass_storage_lun(void)
  * Type-C class leaves the role to the hardware, and the trace says so. */
 #define TYPEC_PORT "/sys/class/typec/port%d/%s"
 static int typec_port = -2;              /* -2: not looked for yet, -1: none */
+#define TCS1421_CFG "/sys/devices/platform/tcs1421/tcs1421_cfg"   /* Sink, Source, StrongDRP or NormalDRP */
 static void typec_read(const char *what, char *v, int n)
 {
     char p[64];
@@ -1051,7 +1094,18 @@ static void typec_sink(const char *why)
             usb_trace("typec: no /sys/class/typec port: the role is the hardware's");
     }
     if (typec_port < 0)
+    {
+        /* HiBy's kernel: the chip's own setting, NormalDRP as it starts.
+         * Waking from suspend with a Mac on the cable, the R1 came up the
+         * host and the Mac its device three replugs running (our R1, 3
+         * Dec): the sink side only, as above */
+        char cfg[24] = "";
+        if (!sysfs_get_string(TCS1421_CFG, cfg, sizeof cfg) || !strcmp(cfg, "Sink"))
+            return;
+        char sink[] = "Sink";
+        usb_trace("typec: %s: the TCS1421 was %s, now Sink: %s", why, cfg, sysfs_set_string(TCS1421_CFG, sink) ? "done" : "refused");
         return;
+    }
     typec_read("port_type", type, sizeof type);
     typec_read("power_role", power, sizeof power);
     typec_read("data_role", data, sizeof data);

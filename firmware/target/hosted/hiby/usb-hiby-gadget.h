@@ -43,4 +43,10 @@ void usb_card_park(void);                /* at power off: the card unmounted, or
 void usb_trace(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 void usb_trace_flush(void);
 
+/* After a suspend with a cable in: the gadget bound again when the
+ * computer has not taken it, as a replug would. The UDC's state before. */
+const char *usb_after_sleep(void);
+/* sleep when dark (test builds): the gadget off the controller for a sleep with no cable in */
+bool usb_sleep_unbind(bool sleeping);
+
 #endif /* __USB_HIBY_H__ */

@@ -15,18 +15,31 @@ cat > "$work/bin/bluetoothctl" <<'EOF'
 #!/bin/bash
 S="$BT_STATE"
 PHONE=AA:BB:CC:DD:EE:01
+# "stuck": bluetoothd stopped answering (GitHub #5): every command hangs until bt_suspend
+[ -n "${1:-}" ] && [ -f "$S/stuck" ] && sleep 60
 case "${1:-}" in
 show) if [ -f "$S/powered" ]; then printf '\tPowered: yes\n'; else printf '\tPowered: no\n'; fi
       printf '\tAlias: %s\n\tPairable: yes\n\tDiscoverable: no\n' "$(cat "$S/alias" 2>/dev/null || echo 'FiiO M6')" ;;
 power) if [ "$2" = on ] && { [ -f "$S/wedged" ] || [ -f "$S/asleep" ]; }; then echo "Failed to set power on: org.bluez.Error.Failed"; exit 1; fi
+       [ "$2" = on ] && echo on >> "$S/power_calls"
        if [ "$2" = on ]; then touch "$S/powered"; echo "Changing power on succeeded";
        else rm -f "$S/powered"; echo "Changing power off succeeded"; fi ;;
 paired-devices|devices) echo "Device 00:1A:7D:DA:71:13 Studio headphones" ;;
 info) if [ "$2" = "$PHONE" ]; then printf "\tName: Sam's iPhone\n\tAlias: Sam's iPhone\n"
-      else printf '\tName: Studio headphones\n\tAlias: Studio headphones\n'; fi ;;
+      else printf '\tName: Studio headphones\n\tAlias: Studio headphones\n\tPaired: yes\n\tTrusted: yes\n\tBlocked: no\n'
+           printf '\tConnected: %s\n\tUUID: Audio Sink                (0000110b-0000-1000-8000-00805f9b34fb)\n' \
+                  "$([ -f "$S/connected" ] && echo yes || echo no)"; fi ;;
 connect) [ -f "$S/hang" ] && sleep 60   # a bluetoothctl that never answers
+         echo "Attempting to connect to $2"
+         # "notready": the controller says on but is not up yet, once
+         if [ -f "$S/notready" ]; then rm -f "$S/notready"; echo "Failed to connect: org.bluez.Error.NotReady"; exit 1; fi
+         # "page": headphones that never answer, BlueZ gives up after that many seconds;
+         # "calls_in": they connect to the player themselves meanwhile
+         if [ -f "$S/page" ]; then sleep "$(cat "$S/page")"; [ -f "$S/calls_in" ] && touch "$S/connected"
+             echo "Failed to connect: org.bluez.Error.Failed"; exit 1; fi
          n=$(cat "$S/fail" 2>/dev/null || echo 0)
-         if [ "$n" -gt 0 ]; then echo $((n - 1)) > "$S/fail"; echo "Failed to connect"; exit 1; fi
+         if [ "$n" -gt 0 ]; then echo $((n - 1)) > "$S/fail"; [ -f "$S/calls_in" ] && touch "$S/connected"
+             echo "Failed to connect"; exit 1; fi
          touch "$S/connected"; echo "Connection successful" ;;
 disconnect) if [ "$2" = "$PHONE" ]; then rm -f "$S/phone"; echo "$2" > "$S/phone_dropped"
             else rm -f "$S/connected"; fi; echo "Successful disconnected" ;;
@@ -49,7 +62,10 @@ list-pcms) # "flaky": every other answer comes back empty, as BlueALSA does whil
            [ -f "$S/nolist" ] && exit 0   # an older system's: its PCMs are not listed this way
            if [ -f "$S/flaky" ]; then n=$(cat "$S/flaky"); echo $((n + 1)) > "$S/flaky"
                [ $((n % 2)) -eq 1 ] && exit 0; fi
-           [ -f "$S/connected" ] && echo "/org/bluealsa/hci0/dev_00_1A_7D_DA_71_13/a2dpsrc/sink"
+           # "pcm_needs_daemon": the headphones' PCM only with a source BlueALSA running (GitHub #5)
+           [ -f "$S/connected" ] && { [ ! -f "$S/pcm_needs_daemon" ] ||
+               { [ -f "$S/bluealsa" ] && ! grep -q sink "$S/bluealsa"; }; } &&
+               echo "/org/bluealsa/hci0/dev_00_1A_7D_DA_71_13/a2dpsrc/sink"
            [ -f "$S/phone" ] && grep -q sink "$S/bluealsa" 2>/dev/null && echo "$SINK" ;;
 info) case "$2" in
       *a2dpsnk*) printf 'Device: /org/bluez/hci0/dev_AA_BB_CC_DD_EE_01\nTransport: A2DP-sink\nMode: source\n'
@@ -188,7 +204,7 @@ cat > "$work/bin/bt_suspend" <<'EOF'
 #!/bin/sh
 S="$BT_STATE"
 echo suspend >> "$S/stack_runs"
-rm -f "$S/daemons" "$S/wedged" "$S/powered" "$S/bluealsa"
+rm -f "$S/daemons" "$S/wedged" "$S/powered" "$S/bluealsa" "$S/stuck"
 EOF
 cat > "$work/bin/bt_resume" <<'EOF'
 #!/bin/sh
@@ -203,7 +219,7 @@ chmod +x "$work/bin/"*
 
 ${CC:-cc} -std=gnu99 -Wall -Wextra -Wno-unused-parameter -Wno-unused-function \
     -Wno-deprecated-declarations -g -fsanitize=${SANITIZERS:-address,undefined} \
-    -DROCKBOX_DIR="\"$work\"" -DBT_SCRIPT_DIR="\"$work/bin/\"" -DHIBY_SYS_SERVER_SOCKET="\"sys.sock\"" \
+    -DBT_NO_ANSWER_MS=300 -DBT_READ_TIMEOUT_MS=400 -DROCKBOX_DIR="\"$work\"" -DBT_SCRIPT_DIR="\"$work/bin/\"" -DHIBY_SYS_SERVER_SOCKET="\"sys.sock\"" \
     -I"$work/src" -I"$test_dir/bt_stubs" "$test_dir/bt_test.c" -o "$work/bt-test" -lpthread
 cd "$work"   # the socket path is relative: temp paths outgrow sun_path
 PATH="$work/bin:$PATH" BT_BIN="$work/bin" BT_STATE="$work/state" ASAN_OPTIONS=detect_leaks=0 "$work/bt-test" ||

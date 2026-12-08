@@ -1,8 +1,8 @@
-/* ---- Arcade: Game Boy and Game Boy Color cartridges from the card, played
- * inside GabagoolOS. GPLv2+.
+/* ---- Arcade: Game Boy, Game Boy Color and NES cartridges from the card,
+ * played inside GabagoolOS. GPLv2+.
  *
- * The cartridges live where Sonix keeps them: Games/GB and Games/GBC at
- * the card's top (and Games itself). The page lists each by its file's
+ * The cartridges live where Sonix keeps them: Games/GB, Games/GBC and
+ * Games/NES at the card's top (and Games itself). The page lists each by its file's
  * name under its system, with its box art beside it when a picture of the
  * same name sits next to it (or in Games/Art), else the last moment it was
  * played. Their saves sit beside them as every other player's do (.sav);
@@ -10,8 +10,10 @@
  * Games/States.
  *
  * The game itself runs here, on the core in gb/ (gnuboy, by way of the
- * rockboy plugin): the page asks it for each frame, scales the 160 x 144
- * picture three times to the screen's width, and plays its sound on the
+ * rockboy plugin) or in nes/ (Nofrendo, by way of retro-go): the page asks
+ * it for each frame, scales the picture to the screen's width (the Game
+ * Boy's 160 x 144 three times; the NES's 240 x 224, less the edges a TV
+ * hid, twice), and plays its sound on the
  * mixer's voice channel while the music waits. The controls are drawn under
  * the picture: one finger at a time on this panel, so the Play key is A
  * and Next is B for jumping while the thumb holds the pad. Tap the
@@ -33,6 +35,7 @@
  * Doom is still a classic Rockbox program; it runs outside this interface
  * and GabagoolOS comes back when it ends. */
 #include "gb/gb.h"
+#include "nes/nesemu.h"
 
 /* a whole object fading (set_opa fades only its fill): the games' cards and notes */
 static void gm_opa_cb(void *o, int32_t v) { lv_obj_set_style_opa(o, (lv_opa_t)v, 0); }
@@ -44,7 +47,9 @@ static const char *arc_root = "";
 #define ARC_MAX     256
 #define ARC_SCALE   3
 #define ARC_PIC_W   (GB_W * ARC_SCALE)    /* 480: the screen's width */
-#define ARC_PIC_H   (GB_H * ARC_SCALE)    /* 432 */
+#define ARC_PIC_H_NES (NES_SHOW_H * 2)    /* 448: the NES's picture is 240 wide, shown twice */
+static int arc_pic_h = GB_H * ARC_SCALE;  /* 432 for a Game Boy, ARC_PIC_H_NES for an NES: set as a game starts */
+#define ARC_PIC_H   arc_pic_h
 #define ARC_PIC_Y   SB_H
 #define ARC_PAD_Y   (ARC_PIC_Y + ARC_PIC_H)
 #define ARC_THUMB_W 64                    /* a row's picture: the list rows' art height, the Game Boy's shape */
@@ -53,12 +58,37 @@ static const char *arc_root = "";
 #define ARC_SNAP_H  72
 #define ARC_DOOM_WAD ROCKBOX_DIR "/doom/doom1.wad"
 
+enum { ARC_GB, ARC_GBC, ARC_NES };      /* the systems */
 struct arc_rom {
     char path[MAX_PATH];
     char name[64];
-    bool color;
+    unsigned char sys;                    /* ARC_GB .. ARC_NES */
     lv_image_dsc_t art;                   /* data NULL: none read */
 };
+/* the two cores, as the page calls them; arc_core is the one playing (or
+ * last played). The Game Boy's are gb/'s own calls. */
+struct arc_core {
+    int (*open)(const char *rom, const char *save);
+    void (*close)(void);
+    bool (*running)(void);
+    const char *(*error)(void);
+    void (*frame)(unsigned keys, bool draw);
+    int (*take_sound)(int16_t *out, int max_frames);
+    int (*sample_hz)(void);
+    int (*fps_x100)(void);
+    int (*state_save)(const char *path);
+    int (*state_load)(const char *path);
+    int (*battery_save)(void);
+};
+static int arc_gb_fps(void) { return GB_FPS_X100; }
+static const struct arc_core arc_cores[2] = {
+    { gb_open, gb_close, gb_running, gb_error, gb_frame, gb_take_sound, gb_sample_hz, arc_gb_fps,
+      gb_state_save, gb_state_load, gb_battery_save },
+    { nes_open, nes_close, nes_running, nes_error, nes_frame, nes_take_sound, nes_sample_hz, nes_fps_x100,
+      nes_state_save, nes_state_load, nes_battery_save },
+};
+static const struct arc_core *arc_core = &arc_cores[0];
+static bool arc_nes(void) { return arc_core == &arc_cores[1]; }
 static struct arc_rom *arc_roms;
 static int arc_n;
 static lv_obj_t *arc_page_obj;
@@ -140,7 +170,8 @@ static bool arc_is_rom(const char *f)
 {
     size_t n = strlen(f);
     if (f[0] == '.') return false;       /* a Mac's ._ shadow of the file is 4 KB of nothing */
-    return (n > 4 && !strcasecmp(f + n - 4, ".gbc")) || (n > 3 && !strcasecmp(f + n - 3, ".gb"));
+    return (n > 4 && !strcasecmp(f + n - 4, ".gbc")) || (n > 3 && !strcasecmp(f + n - 3, ".gb")) ||
+           (n > 4 && !strcasecmp(f + n - 4, ".nes"));
 }
 /* the name people gave the file, less its ending and the dump tags that
  * follow a title in brackets: "Tetris (World) (Rev 1).gb" is Tetris */
@@ -162,10 +193,13 @@ static bool arc_header_color(const char *path)
     if (fd >= 0) close(fd);
     return ok && (c == 0x80 || c == 0xC0);
 }
+/* the shelves in the page's order: Color first (the newer, brighter
+ * shelf), then the Game Boy, then the NES */
+static const unsigned char arc_shelf[3] = { [ARC_GBC] = 0, [ARC_GB] = 1, [ARC_NES] = 2 };
 static int arc_cmp(const void *a, const void *b)
 {
     const struct arc_rom *x = a, *y = b;
-    if (x->color != y->color) return x->color ? -1 : 1;     /* Color first: the newer, brighter shelf */
+    if (x->sys != y->sys) return arc_shelf[x->sys] - arc_shelf[y->sys];
     return sl_natcmp(x->name, y->name);
 }
 static void arc_free_art(void)
@@ -178,7 +212,7 @@ static void arc_free_art(void)
 }
 static void arc_scan(void)
 {
-    static const char *const subs[] = { "/Games/GBC", "/Games/GB", "/Games" };
+    static const char *const subs[] = { "/Games/GBC", "/Games/GB", "/Games/NES", "/Games" };
     arc_free_art();
     if (!arc_roms) arc_roms = calloc(ARC_MAX, sizeof *arc_roms);
     arc_n = 0;
@@ -197,7 +231,8 @@ static void arc_scan(void)
             snprintf(r->path, sizeof r->path, "%s/%s", dir, e->d_name);
             arc_name(e->d_name, r->name, sizeof r->name);
             size_t n = strlen(e->d_name);
-            r->color = !strcasecmp(e->d_name + n - 4, ".gbc") || arc_header_color(r->path);
+            if (!strcasecmp(e->d_name + n - 4, ".nes")) r->sys = ARC_NES;
+            else r->sys = !strcasecmp(e->d_name + n - 4, ".gbc") || arc_header_color(r->path) ? ARC_GBC : ARC_GB;
             arc_n++;
         }
         if (d) closedir(d);
@@ -266,6 +301,13 @@ static bool arc_has_state(const char *rom, const char *ending)
 }
 
 static void arc_play(int k);
+/* a system's colour (the Color's grape, the NES's red, the original's
+ * grey-green) and name */
+static uint32_t arc_tint(const struct arc_rom *r) { return r->sys == ARC_GBC ? 0x7a5bd6 : r->sys == ARC_NES ? 0xa8323e : 0x6d7a6a; }
+static const char *arc_sys_name(const struct arc_rom *r)
+{
+    return r->sys == ARC_GBC ? "Game Boy Color" : r->sys == ARC_NES ? "NES" : "Game Boy";
+}
 static void arc_row_cb(lv_event_t *e) { arc_play((int)(intptr_t)lv_event_get_user_data(e)); }
 /* a cartridge's picture, or a drawn one: the pad on its system's colour */
 static lv_obj_t *arc_art(lv_obj_t *parent, struct arc_rom *r, int w, int h)
@@ -275,7 +317,7 @@ static lv_obj_t *arc_art(lv_obj_t *parent, struct arc_rom *r, int w, int h)
     lv_obj_set_style_radius(t, SL_R_SM, 0);
     lv_obj_set_style_clip_corner(t, true, 0);
     lv_obj_set_style_bg_opa(t, LV_OPA_COVER, 0);
-    uint32_t tint = r->color ? 0x7a5bd6 : 0x6d7a6a;     /* the Color's grape, the original's grey-green */
+    uint32_t tint = arc_tint(r);
     lv_obj_set_style_bg_color(t, lv_color_hex(tint), 0);
     lv_obj_set_style_bg_grad_color(t, lv_color_mix(lv_color_hex(tint), lv_color_black(), 170), 0);
     lv_obj_set_style_bg_grad_dir(t, LV_GRAD_DIR_VER, 0);
@@ -307,7 +349,7 @@ static lv_obj_t *arc_row(lv_obj_t *g, int k)
     sl_label_deep(a);
     set_place(a, tx, y, lw);
     char sub[96];
-    snprintf(sub, sizeof sub, "%s \xc2\xb7 %s", sl_tr(r->color ? "Game Boy Color" : "Game Boy"),
+    snprintf(sub, sizeof sub, "%s \xc2\xb7 %s", sl_tr(arc_sys_name(r)),
              sl_tr(arc_has_state(r->path, ".resume") ? "Saved where you left it" : "New"));
     lv_obj_t *b = text(row, sub, &ss_regular_16, C_SUB);
     lv_obj_set_size(b, lw, lh2);
@@ -331,7 +373,7 @@ static void arc_continue(lv_obj_t *body, int k)
     lv_obj_set_size(c, lv_pct(100), LV_SIZE_CONTENT);
     lv_obj_set_style_radius(c, sl_zune() ? 0 : SL_R_LG, 0);
     lv_obj_set_style_bg_opa(c, LV_OPA_COVER, 0);
-    uint32_t tint = r->color ? 0x7a5bd6 : 0x6d7a6a;
+    uint32_t tint = arc_tint(r);
     lv_obj_set_style_bg_color(c, lv_color_mix(lv_color_hex(tint), lv_color_hex(C_CARD), sl_theme() == 1 ? 40 : 70), 0);
     lv_obj_set_style_bg_grad_color(c, lv_color_hex(C_CARD), 0);
     lv_obj_set_style_bg_grad_dir(c, LV_GRAD_DIR_VER, 0);
@@ -356,7 +398,7 @@ static void arc_continue(lv_obj_t *body, int k)
     label_lines(t, lv_text_get_width(ts, strlen(ts), &ss_semibold_26, 0) > tw ? 2 : 1);
     set_align(t);
     sl_align(t, LV_ALIGN_TOP_LEFT, aw + SL_GUTTER, 4);
-    lv_obj_t *s = text(top, r->color ? "Game Boy Color" : "Game Boy", &ss_regular_18, C_SUB);
+    lv_obj_t *s = text(top, arc_sys_name(r), &ss_regular_18, C_SUB);
     lv_obj_set_width(s, tw);
     label_lines(s, 1);
     set_align(s);
@@ -388,8 +430,8 @@ static void arcade_page_at(bool replace)
     {
         /* nothing to play: where they go, which kinds, and two ways to get them there */
         lv_obj_t *c = sl_empty(body, IC_CARTRIDGE, 96, "No games on the card yet.",
-                               "Put Game Boy cartridges (.gb) in Games/GB and Game Boy Color ones (.gbc) in Games/GBC "
-                               "at the top of the card. GabagoolOS doesn't come with any.", 40);
+                               "Put Game Boy cartridges (.gb) in Games/GB, Game Boy Color ones (.gbc) in Games/GBC "
+                               "and NES ones (.nes) in Games/NES at the top of the card. GabagoolOS doesn't come with any.", 40);
         lv_obj_set_style_pad_bottom(c, SL_SP_XS, 0);
         lv_obj_t *g = set_group(body, "HOW TO ADD THEM");
         set_action_sub(g, LV_SYMBOL_WIFI, 0x3a8ee6, "Over Wi-Fi", "Transfer in Wi-Fi, then open the Games folder",
@@ -407,19 +449,21 @@ static void arcade_page_at(bool replace)
         for (int k = 0; k < arc_n && arc_last[0]; k++)
             if (!strcmp(arc_roms[k].path, arc_last)) last = k;
         if (last >= 0) arc_continue(body, last);
-        for (int sys = 1; sys >= 0; sys--)
+        static const unsigned char shelves[3] = { ARC_GBC, ARC_GB, ARC_NES };
+        static const char *const heads[3] = { "GAME BOY COLOR", "GAME BOY", "NES" };
+        for (int i = 0; i < 3; i++)
         {
             int count = 0;
-            for (int k = 0; k < arc_n; k++) count += arc_roms[k].color == sys;
+            for (int k = 0; k < arc_n; k++) count += arc_roms[k].sys == shelves[i];
             if (!count) continue;
-            lv_obj_t *g = set_group(body, sys ? "GAME BOY COLOR" : "GAME BOY");
+            lv_obj_t *g = set_group(body, heads[i]);
             for (int k = 0; k < arc_n; k++)
-                if (arc_roms[k].color == sys) arc_row(g, k);
+                if (arc_roms[k].sys == shelves[i]) arc_row(g, k);
         }
     }
     lv_obj_t *g = set_group(body, "MORE GAMES");
     set_action_sub(g, NULL, 0, "Doom", "The 1993 shooter, as a classic Rockbox program", arc_doom_cb, NULL);
-    opt_note(body, arc_n ? "More cartridges go in Games/GB and Games/GBC. Saves sit beside each one." :
+    opt_note(body, arc_n ? "More cartridges go in Games/GB, Games/GBC and Games/NES. Saves sit beside each one." :
                            "Games you add appear here by their file names, newest systems first.");
     arc_page_obj = p;
     if (replace) page_replace(p, true); else page_push(p);
@@ -478,6 +522,19 @@ static void arc_get_more(const void **start, size_t *size)
     *start = arc_chunk;
     *size = sizeof arc_chunk;
 }
+static unsigned arc_mixer_hz(void)
+{
+    unsigned hz = mixer_get_frequency();
+    return hz < 8000 ? 44100 : hz;
+}
+/* the NES makes its sound at the mixer's rate, or a half or a quarter of it
+ * above 48 kHz (the sound chip's work is per sample) */
+static int arc_nes_hz(void)
+{
+    unsigned hz = arc_mixer_hz();
+    while (hz > 48000) hz /= 2;
+    return (int)hz;
+}
 static void arc_sound_stop(void)
 {
     if (!arc_sound_on) return;
@@ -487,8 +544,8 @@ static void arc_sound_stop(void)
 static void arc_sound_start(void)
 {
     if (arc_sound_on || !arc_opt.sound) return;
-    arc_fs = mixer_get_frequency();
-    if (arc_fs < 8000) arc_fs = 44100;
+    arc_fs = arc_mixer_hz();
+    if (arc_nes()) nes_set_sample_hz(arc_nes_hz());   /* the Bluetooth codec may have changed it since */
     arc_ring_w = arc_ring_r = 0;
     arc_tail[0] = arc_tail[1] = 0;
     arc_rs_pos = 0;
@@ -503,6 +560,28 @@ static void arc_sound_start(void)
     mixer_channel_set_amplitude(PCM_MIXER_CHAN_VOICE, MIX_AMP_UNITY);
     mixer_channel_play_data(PCM_MIXER_CHAN_VOICE, arc_get_more, start, size);
 }
+/* The NES's sound in integers: made at the mixer's rate (or a half or a
+ * quarter of it), each sample is copied in once or repeated; to keep the
+ * ring about 45 ms full a frame gives up to 4 samples fewer or more (0.5 %
+ * at 44.1 kHz, not heard), spread across it. */
+static void arc_sound_push_nes(const int16_t *src, int n)
+{
+    int32_t fill = (int32_t)(arc_ring_w - arc_ring_r);
+    int32_t target = LV_MIN((int32_t)arc_fs * 45 / 1000, ARC_RING / 2), band = (int32_t)arc_fs / 100;
+    int m = n * (int)(arc_fs / (unsigned)nes_sample_hz());
+    m += LV_CLAMP(-4, (target - fill) * 4 / band, 4);
+    if (m <= 0) return;
+    uint32_t step = ((uint32_t)n << 16) / (uint32_t)m, pos = 0, w = arc_ring_w;
+    for (int j = 0; j < m; j++, pos += step)
+    {
+        if (w - arc_ring_r >= ARC_RING - 1) break;   /* the mixer stopped taking: drop the rest */
+        const int16_t *a = src + (pos >> 16) * 2;
+        arc_ring[(w & (ARC_RING - 1)) * 2] = a[0];
+        arc_ring[(w & (ARC_RING - 1)) * 2 + 1] = a[1];
+        w++;
+    }
+    arc_ring_w = w;
+}
 /* the frame's sound into the ring, at the mixer's rate. The ring is kept
  * about 45 ms full: a little fuller and the step through the source grows a
  * hair (0.5 % at most, not heard), a little emptier and it shrinks, so the
@@ -510,8 +589,9 @@ static void arc_sound_start(void)
 static void arc_sound_push(void)
 {
     static int16_t src[2048 * 2];
-    int n = gb_take_sound(src, 2048);
+    int n = arc_core->take_sound(src, 2048);
     if (!arc_sound_on || n <= 0) return;
+    if (arc_nes()) { arc_sound_push_nes(src, n); return; }
     uint32_t fill = arc_ring_w - arc_ring_r;
     float target = arc_fs * 0.045f, err = ((float)fill - target) / target;
     if (err > 1) err = 1;
@@ -549,8 +629,69 @@ static inline uint16_t arc_half(uint16_t c) { return (uint16_t)((c >> 1) & 0x7be
  * is one Game Boy column, read down the picture. The screen's lines (the
  * effects' third line of each pixel) are columns here. */
 static bool arc_side_cw(void) { return sl_flipped; }
+/* A Start over that could not open the card again freed the NES's picture
+ * (the Game Boy's stays, a static): black until the game is quit. */
+static bool arc_nes_gone(void)
+{
+    if (nes_picture() && nes_palette565()) return false;
+    memset(arc.px, 0, ARC_PIC_W * ARC_PIC_H * 2);
+    return true;
+}
+/* The NES's picture: the 240 x 224 a TV showed, at twice, from its colour
+ * numbers through its palette. The effects are on the second line and
+ * column of each pixel (the grid a shade darker, the scanlines at half). */
+static void arc_blit_nes(void)
+{
+    if (arc_nes_gone()) return;
+    const uint8_t *v = nes_picture() + NES_CUT * NES_PITCH + NES_LEFT + NES_CUT;
+    const uint16_t *pal = nes_palette565();
+    int fx = arc_opt.fx;
+    for (int y = 0; y < NES_SHOW_H; y++)
+    {
+        const uint8_t *s = v + y * NES_PITCH;
+        uint16_t *d = arc.px + y * 2 * ARC_PIC_W, *d2 = d + ARC_PIC_W;
+        if (fx == ARC_FX_GRID)
+            for (int x = 0; x < NES_SHOW_W; x++) { uint16_t c = pal[s[x]]; d[2 * x] = c; d[2 * x + 1] = arc_dim(c); }
+        else
+            for (int x = 0; x < NES_SHOW_W; x++) d[2 * x] = d[2 * x + 1] = pal[s[x]];
+        if (fx == ARC_FX_SCAN) for (int x = 0; x < ARC_PIC_W; x++) d2[x] = arc_half(d[x]);
+        else if (fx == ARC_FX_GRID) for (int x = 0; x < ARC_PIC_W; x++) d2[x] = arc_dim(d[x]);
+        else memcpy(d2, d, ARC_PIC_W * 2);
+    }
+}
+/* the same turned a quarter, as arc_blit_side turns the Game Boy's: a panel
+ * row is one NES column, two rows each */
+static void arc_blit_side_nes(void)
+{
+    if (arc_nes_gone()) return;
+    const uint8_t *v = nes_picture() + NES_CUT * NES_PITCH + NES_LEFT + NES_CUT;
+    const uint16_t *pal = nes_palette565();
+    bool cw = arc_side_cw();
+    int fx = arc_opt.fx, low = cw ? 1 : 0;
+    for (int r = 0; r < NES_SHOW_W; r++)
+    {
+        int gx = cw ? NES_SHOW_W - 1 - r : r;
+        uint16_t *d = arc.px + r * 2 * ARC_PIC_H;
+        const uint8_t *s = v + gx + (cw ? 0 : (NES_SHOW_H - 1) * NES_PITCH);
+        int step = cw ? NES_PITCH : -NES_PITCH;
+        for (int k = 0; k < NES_SHOW_H; k++, s += step)
+        {
+            uint16_t c = pal[*s];
+            d[2 * k] = d[2 * k + 1] = c;
+            if (fx == ARC_FX_SCAN) d[2 * k + low] = arc_half(c);
+            else if (fx == ARC_FX_GRID) d[2 * k + low] = arc_dim(c);
+        }
+        memcpy(d + ARC_PIC_H, d, ARC_PIC_H * 2);
+        if (fx == ARC_FX_GRID)             /* and its second column: a whole row here */
+        {
+            uint16_t *g = d + (cw ? 0 : 1) * ARC_PIC_H;
+            for (int x = 0; x < ARC_PIC_H; x++) g[x] = arc_dim(d[(cw ? 1 : 0) * ARC_PIC_H + x]);
+        }
+    }
+}
 static void arc_blit_side(void)
 {
+    if (arc_nes()) { arc_blit_side_nes(); lv_obj_invalidate(arc.screen); return; }
     const uint16_t *pic = gb_picture();
     bool cw = arc_side_cw();
     int fx = arc_opt.fx;
@@ -583,6 +724,7 @@ static void arc_blit_side(void)
 static void arc_blit(void)
 {
     if (arc_opt.side) { arc_blit_side(); return; }
+    if (arc_nes()) { arc_blit_nes(); lv_obj_invalidate(arc.screen); return; }
     const uint16_t *pic = gb_picture();
     for (int y = 0; y < GB_H; y++)
     {
@@ -616,7 +758,24 @@ static void arc_write_thumb(const char *rom)
 {
     static uint16_t t[ARC_SNAP_W * ARC_SNAP_H];
     const uint16_t *pic = gb_picture();
-    for (int y = 0; y < ARC_SNAP_H; y++)
+    if (arc_nes())
+    {
+        /* the NES's in the same 80 x 72: 3 x 3 blocks of its middle 240 x 216 */
+        const uint8_t *v = nes_picture() + (NES_CUT + 12) * NES_PITCH + NES_LEFT + NES_CUT;
+        const uint16_t *pal = nes_palette565();
+        for (int y = 0; y < ARC_SNAP_H; y++)
+            for (int x = 0; x < ARC_SNAP_W; x++)
+            {
+                int rr = 0, gg = 0, bb = 0;
+                for (int k = 0; k < 9; k++)
+                {
+                    uint16_t c = pal[v[(y * 3 + k / 3) * NES_PITCH + x * 3 + k % 3]];
+                    rr += c >> 11; gg += (c >> 5) & 63; bb += c & 31;
+                }
+                t[y * ARC_SNAP_W + x] = (uint16_t)((rr / 9) << 11 | (gg / 9) << 5 | (bb / 9));
+            }
+    }
+    else for (int y = 0; y < ARC_SNAP_H; y++)
         for (int x = 0; x < ARC_SNAP_W; x++)
         {
             int rr = 0, gg = 0, bb = 0;
@@ -637,17 +796,17 @@ static void arc_write_thumb(const char *rom)
 /* where it is now, so it comes back here: the state, the picture, the battery save */
 static void arc_keep_place(void)
 {
-    if (!gb_running() || arc.rom < 0) return;
+    if (!arc_core->running() || arc.rom < 0) return;
     char p[MAX_PATH];
     arc_mkdirs();
     arc_state_path(arc_roms[arc.rom].path, ".resume", p, sizeof p);
-    if (gb_state_save(p) == 0) arc_write_thumb(arc_roms[arc.rom].path);
-    gb_battery_save();
+    if (arc_core->state_save(p) == 0) arc_write_thumb(arc_roms[arc.rom].path);
+    arc_core->battery_save();
 }
 
 /* ---- keys: the panel under the finger, and the Play and Next keys ---- */
 static bool arc_on_top(void) { return arc.page && npages && pages[npages - 1] == arc.page; }
-static bool arc_playing(void) { return arc_on_top() && !arc.paused && gb_running(); }
+static bool arc_playing(void) { return arc_on_top() && !arc.paused && arc_core->running(); }
 static bool arc_side_playing(void) { return arc_opt.side && arc_playing() && !overlay_visible(); }
 #define ARC_DPAD_X 116
 #define ARC_DPAD_Y (ARC_PAD_Y + 150)
@@ -881,11 +1040,11 @@ static void arc_tick(lv_timer_t *t)
         /* back from a lock or a panel: paused, and the menu says so, its
          * Resume one tap away (keys alone did nothing on a paused game) */
         arc.held = false;
-        if (gb_running()) { arc_menu_open(); return; }
+        if (arc_core->running()) { arc_menu_open(); return; }
     }
-    if (arc.paused || !gb_running()) return;
+    if (arc.paused || !arc_core->running()) return;
     uint32_t now = lv_tick_get();          /* the interface's clock (sl_ms on the player) */
-    uint32_t due = (uint32_t)((uint64_t)(now - arc.t0) * GB_FPS_X100 / 100000);
+    uint32_t due = (uint32_t)((uint64_t)(now - arc.t0) * (unsigned)arc_core->fps_x100() / 100000);
     int n = (int)(due - arc.frames);
     if (n <= 0) return;
     if (n > 4) { arc.t0 = now; arc.frames = 0; n = 1; }      /* far behind (a slow card write): start the clock again */
@@ -897,7 +1056,7 @@ static void arc_tick(lv_timer_t *t)
         else arc.latch = 0;
         arc.released = 0;
         arc.seen = keys;
-        gb_frame(keys | (arc.pulse_frames ? arc.pulse : 0), i == n - 1);
+        arc_core->frame(keys | (arc.pulse_frames ? arc.pulse : 0), i == n - 1);
         if (arc.pulse_frames) arc.pulse_frames--;
         arc_sound_push();
     }
@@ -919,9 +1078,9 @@ static void arc_tick(lv_timer_t *t)
         arc.stat_at = now;
         arc.stat_frames = arc.stat_cost_us = arc.stat_worst_us = 0;
     }
-    if (!gb_running())
+    if (!arc_core->running())
     {
-        sl_log("arcade: stopped: %s", gb_error());
+        sl_log("arcade: stopped: %s", arc_core->error());
         toast_warn("The game stopped");
         arc_pause(true);
     }
@@ -936,8 +1095,8 @@ static void arc_save_cb(lv_event_t *e)
     char p[MAX_PATH];
     arc_mkdirs();
     arc_state_path(arc_roms[arc.rom].path, ".state", p, sizeof p);
-    bool ok = gb_state_save(p) == 0;
-    gb_battery_save();
+    bool ok = arc_core->state_save(p) == 0;
+    arc_core->battery_save();
     arc_menu_close();
     ok ? toast("Game saved") : toast_warn("Could not save the game");
 }
@@ -946,9 +1105,9 @@ static void arc_load_cb(lv_event_t *e)
     (void)e;
     char p[MAX_PATH];
     arc_state_path(arc_roms[arc.rom].path, ".state", p, sizeof p);
-    bool ok = gb_state_load(p) == 0;
+    bool ok = arc_core->state_load(p) == 0;
     arc_menu_close();
-    if (ok) { gb_frame(0, true); arc_blit(); toast("Saved game loaded"); }
+    if (ok) { arc_core->frame(0, true); arc_blit(); toast("Saved game loaded"); }
     else toast_warn("Could not load the saved game");
 }
 static void arc_restart_cb(lv_event_t *e)
@@ -956,9 +1115,9 @@ static void arc_restart_cb(lv_event_t *e)
     (void)e;
     char base[MAX_PATH];
     arc_save_base(arc_roms[arc.rom].path, base, sizeof base);
-    gb_battery_save();
-    if (gb_open(arc_roms[arc.rom].path, base)) toast_warn("Could not open the game");
-    gb_palette(arc_opt.pal);
+    arc_core->battery_save();
+    if (arc_core->open(arc_roms[arc.rom].path, base)) toast_warn("Could not open the game");
+    if (!arc_nes()) gb_palette(arc_opt.pal);
     arc_menu_close();
 }
 static void arc_quit_cb(lv_event_t *e) { (void)e; arc_menu_close(); page_pop(); }
@@ -1146,7 +1305,7 @@ static void arc_menu_fill(void)
     acts_row_cb(LV_SYMBOL_DOWNLOAD, "Save game here", arc_save_cb, 0);
     if (arc_has_state(r->path, ".state")) acts_row_cb(LV_SYMBOL_UPLOAD, "Load saved game", arc_load_cb, 0);
     lv_obj_t *row;
-    if (!gb_color())
+    if (!arc_nes() && !gb_color())         /* an original Game Boy's: the others have their own */
     {
         acts_row_cb(LV_SYMBOL_IMAGE, "Colours", arc_pal_cb, 0);
         row = lv_obj_get_child(acts, -1);
@@ -1229,7 +1388,7 @@ static void arc_game_deleted(lv_event_t *e)
     if (arc.sheet) acts_close();
     arc_sound_stop();
     arc_keep_place();
-    gb_close();
+    arc_core->close();
     if (arc.timer) lv_timer_delete(arc.timer);
     free(arc.px);
     memset(&arc, 0, sizeof arc);
@@ -1244,27 +1403,34 @@ static void arc_play(int k)
     if (k < 0 || k >= arc_n || arc.page) return;
     if (sl_btrx_on) { toast_warn("Stop receiving from your phone first"); return; }
     struct arc_rom *r = &arc_roms[k];
+    bool nes = r->sys == ARC_NES;
     {   /* the cartridge is read whole, and the screen and state come with it */
-        struct stat st;
-        long rom_kb = stat(r->path, &st) == 0 ? (long)(st.st_size / 1024) : 0;
-        if (!sl_app_room(rom_kb + 600, "Arcade")) return;
+        int fd = open(r->path, O_RDONLY);  /* Rockbox's open: stat missed the card's path, counting 0 */
+        long rom_kb = fd >= 0 ? (long)(lseek(fd, 0, SEEK_END) / 1024) : 0;
+        if (fd >= 0) close(fd);
+        if (nes) rom_kb += nes_chr_copy_kb(r->path);
+        if (!sl_app_room(rom_kb + (nes ? 650 : 600), "Arcade")) return;
     }
     char base[MAX_PATH];
     arc_save_base(r->path, base, sizeof base);
     arc_cfg_load();
+    arc_core = &arc_cores[nes];
+    arc_pic_h = nes ? ARC_PIC_H_NES : GB_H * ARC_SCALE;
+    if (nes) nes_set_sample_hz(arc_nes_hz());
     uint16_t *px = malloc(ARC_PIC_W * ARC_PIC_H * 2);
-    if (!px || gb_open(r->path, base))
+    if (!px || arc_core->open(r->path, base))
     {
         free(px);
-        sl_log("arcade: %s: %s", r->path, gb_error());
-        toast_warn("This cartridge couldn't be opened");
+        sl_log("arcade: %s: %s", r->path, arc_core->error());
+        toast_warn(nes && nes_unsupported() ? "This game needs a cartridge chip the Arcade can't play yet" :
+                                              "This cartridge couldn't be opened");
         return;
     }
-    sl_log("arcade: %s (%s)", r->path, gb_color() ? "Game Boy Color" : "Game Boy");
-    gb_palette(arc_opt.pal);
+    sl_log("arcade: %s (%s)", r->path, nes ? "NES" : gb_color() ? "Game Boy Color" : "Game Boy");
+    if (!nes) gb_palette(arc_opt.pal);
     char p[MAX_PATH];
     arc_state_path(r->path, ".resume", p, sizeof p);
-    bool resumed = file_exists(p) && gb_state_load(p) == 0;
+    bool resumed = file_exists(p) && arc_core->state_load(p) == 0;
     if (np_open) np_hide(0);
     /* one sound at a time: the song waits, a station stops */
     if (st_on()) st_end(NULL);
@@ -1352,7 +1518,11 @@ static void arc_play(int k)
     arc.btn_start = arc_round(arc.pad, ARC_START_X, ARC_SS_Y + py, ARC_SS_W, ARC_SS_H, sf, sp, "START", &ss_semibold_18, ink);
     arc.btn_menu = arc_round(arc.pad, W / 2, ARC_MENU_Y + py, 64, 36, sf, sp, LV_SYMBOL_PAUSE, &sl_sym_16, ink);
     for (int i = 0; i < 2; i++)
-        lv_obj_set_style_text_letter_space(lv_obj_get_child(i ? arc.btn_start : arc.btn_sel, 0), 1, 0);
+    {
+        lv_obj_t *l = lv_obj_get_child(i ? arc.btn_start : arc.btn_sel, 0);
+        lv_obj_set_style_text_letter_space(l, 1, 0);
+        sl_fit(l);                         /* SELECT at the largest text filled its pill edge to edge */
+    }
 
     arc_side_build(pg);
     lv_obj_move_foreground(arc.screen);    /* over the sideways panel: a tap on the picture is still the menu */
@@ -1360,7 +1530,7 @@ static void arc_play(int k)
     arc.timer = lv_timer_create(arc_tick, 8, NULL);
     arc.t0 = lv_tick_get();
     arc.stat_at = 0;
-    gb_frame(0, true);
+    arc_core->frame(0, true);
     if (arc_opt.side) arc_layout();
     else arc_blit();
     page_push(pg);

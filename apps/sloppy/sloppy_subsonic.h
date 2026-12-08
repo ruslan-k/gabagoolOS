@@ -1,5 +1,6 @@
 /* GabagoolOS and a music server: Subsonic, OpenSubsonic, Navidrome and the
- * rest that speak the Subsonic API. Plain POSIX, like sloppy_podcast.h
+ * rest that speak the Subsonic API, and Jellyfin and Emby (their own API,
+ * found when the Subsonic one is not there). Plain POSIX, like sloppy_podcast.h
  * (whose unit, sloppy_libjob.c, compiles it: sloppy_subjob.inc). The
  * interface asks and never waits: every request, download and picture is
  * the worker's, one thread of its own, a request at a time with timeouts.
@@ -12,7 +13,7 @@
  *
  * On the card (paths as Rockbox names them, under sl_net_card_root()):
  *   /Subsonic/<artist>/<album>/<nn title>.<ext>     the songs, tags as the server sent them, cover.jpg beside
- *   /.rockbox/sloppy/subsonic/servers.tsv           the servers; their passwords (0600, never logged or shown)
+ *   /.rockbox/sloppy/subsonic/servers.tsv           the servers; their passwords, or Jellyfin's and Emby's keys (0600, never logged or shown)
  *   /.rockbox/sloppy/subsonic/prefs.txt             quality and the cache's size
  *   /.rockbox/sloppy/subsonic/cache.tsv             every song on the card: which server's, when played, kept or not
  *   /.rockbox/sloppy/subsonic/pins.tsv              the albums and playlists kept offline
@@ -32,7 +33,7 @@
 #define SL_SUB_ART_BIG   219              /* the grid's squares (SL_ART_GRID) */
 #define SL_SUB_ART_ROW   58               /* rows (SL_ART_ROW) */
 #define SL_SUB_AHEAD     3                /* songs fetched ahead of the one playing */
-#define SL_SUB_UA "GabagoolOS/1.1 ( https://github.com/BlueDreams666/gabagoolOS )"
+#define SL_SUB_UA "GabagoolOS/1.1 ( https://github.com/SmallGaps/gabagoolOS )"
 #define SL_SUB_API "1.16.1"
 /* the songs' folder, as Rockbox names it ("/Subsonic"; the tests' sandbox moves it) */
 extern char sl_sub_folder[64];
@@ -42,6 +43,7 @@ enum { SL_SUB_OK, SL_SUB_E_NET, SL_SUB_E_AUTH, SL_SUB_E_NOTSUB, SL_SUB_E_TOKEN, 
        SL_SUB_E_NOTFOUND, SL_SUB_E_NOMEM, SL_SUB_E_OFFLINE, SL_SUB_E_HOLD, SL_SUB_E_NOSERVER, SL_SUB_E_FULL,
        SL_SUB_E_ADDRESS };
 
+enum { SL_SUB_SUBSONIC, SL_SUB_JELLYFIN, SL_SUB_EMBY };
 struct sl_sub_server {
     uint32_t id;                          /* of its address and user */
     char name[64], url[192], user[64];
@@ -49,6 +51,7 @@ struct sl_sub_server {
     bool api_key;                         /* signs in with an OpenSubsonic API key */
     bool plain;                           /* takes no tokens: the password goes (HTTPS only) */
     bool open;                            /* OpenSubsonic */
+    uint8_t family;                       /* SL_SUB_SUBSONIC, _JELLYFIN or _EMBY: the API it speaks */
 };
 
 enum { SL_SUB_ARTIST = 1, SL_SUB_ALBUM, SL_SUB_SONG, SL_SUB_PLAYLIST };
@@ -98,6 +101,7 @@ struct sl_sub_status {
     unsigned test_seq;
     int test_err;
     bool test_api_key, test_open, test_plain;
+    int test_family;
     char test_kind[24], test_version[16], test_why[96];
     uint32_t test_saved;                  /* the server it saved; 0 tested only */
     /* the card */
@@ -167,5 +171,6 @@ extern unsigned sl_sub_test_limit_kb;    /* the cache's room in KB instead of th
 void sl_sub_test_forget(void);            /* memory cleared, the files read again */
 size_t sl_sub_test_static_bytes(void);
 int  sl_sub_test_parse(const char *json, size_t slice, int what, struct sl_sub_list *out);
+int  sl_sub_test_jf_parse(const char *json, size_t slice, int kind, struct sl_sub_list *out);   /* a Jellyfin list */
 #endif
 #endif

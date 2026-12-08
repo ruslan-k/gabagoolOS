@@ -76,6 +76,8 @@ static void ep_au(int which);
 /* the music server's (batch_sub.inc) */
 static void sb_au(int which);
 static void sb_au_reset(void);
+static void jf_au(int which);             /* Jellyfin's (batch_jf.inc) */
+static void jf_au_reset(void);
 /* Audiobookshelf's (batch_abs.inc) */
 static void av_au(int which);
 static void av_au_reset(void);
@@ -982,10 +984,12 @@ static void au_reset(void) {
     rm_au_reset();
     ot_au_reset();
     sb_au_reset();
+    jf_au_reset();
     av_au_reset();
     if (sc.up) { shot_card_hide(); frame(300); }
     global_settings.sloppy_settings_tiles = 0;
     global_settings.sloppy_big_icons = 0;
+    global_settings.sloppy_line_out = global_settings.sloppy_untouched = 0;   /* the held screens' */
     global_settings.sloppy_years_decades = 0;
     global_settings.sloppy_album_layout = 0;
     if (au_guested) { au_tr[17].artist = au_tr[18].artist = NULL; au_guested = false; lib_epoch++; }
@@ -1141,6 +1145,8 @@ static bool au_open_home(int k) {
 static void b9_arcade_card(bool roms);
 static void b9_arcade_game(bool menu);
 static void b9_arcade_colours(void);
+static void b9_arcade_nes_list(void);
+static void b9_arcade_nes_game(void);
 static void b9_2048(void);
 static void b9_sudoku(void);
 static void b9_points(void);
@@ -1285,6 +1291,7 @@ static void b9_snake_death(void);
     X("subsonic-waiting", sb_au(17)) \
     X("subsonic-error", sb_au(18)) \
     X("subsonic-server", sb_au(19)) \
+    X("subsonic-jellyfin", jf_au(0)) \
     X("abs-none", av_au(0)) \
     X("abs-signing-in", av_au(1)) \
     X("abs-wrong-password", av_au(2)) \
@@ -1394,6 +1401,10 @@ static void b9_snake_death(void);
     X("settings-keyboards-tiles", (global_settings.sloppy_settings_tiles = 1, keyboards_page())) \
     X("settings-keyboards-tiles-big", (global_settings.sloppy_big_icons = 1, global_settings.sloppy_settings_tiles = 1, keyboards_page())) \
     X("settings-sound", sound_page()) \
+    X("settings-held-sound", (global_settings.sloppy_line_out = 1, global_settings.sloppy_untouched = 1, sound_page())) \
+    X("settings-held-line-out", out_line_out(1)) \
+    X("settings-held-eq", (global_settings.sloppy_untouched = 1, eq_page())) \
+    X("settings-held-tone", (global_settings.sloppy_untouched = 1, au_tone(false))) \
     X("settings-playback", play_settings_page()) \
     X("settings-eq", eq_page()) \
     X("settings-eq-profiles", eq_profiles_page()) \
@@ -1513,6 +1524,8 @@ static void b9_snake_death(void);
     X("arcade-game", b9_arcade_game(false)) \
     X("arcade-menu", b9_arcade_game(true)) \
     X("arcade-colours", b9_arcade_colours()) \
+    X("arcade-nes-list", b9_arcade_nes_list()) \
+    X("arcade-nes-game", b9_arcade_nes_game()) \
     X("2048", b9_2048()) \
     X("sudoku", b9_sudoku()) \
     X("24-points", b9_points()) \
@@ -2846,7 +2859,7 @@ static void c_tags_tests(void) {
     {   lv_obj_t *r = lv_obj_get_parent(find_label(pages[npages - 1], "Mira Sol")); int depth = npages;
         lv_obj_send_event(r, LV_EVENT_CLICKED, NULL); frame(500);
         assert(npages == depth + 1); assert(find_label(pages[npages - 1], "ALBUMS")); assert(find_label(pages[npages - 1], "APPEARS ON"));
-        assert(find_label(pages[npages - 1], "Summer Hits 2026")); assert(find_label(pages[npages - 1], "3 albums \xc2\xb7 12 songs \xc2\xb7 45 min"));
+        assert(find_label(pages[npages - 1], "Summer Hits 2026")); assert(find_label(pages[npages - 1], "3\xc2\xa0" "albums \xc2\xb7 12\xc2\xa0" "songs \xc2\xb7 45\xc2\xa0" "min"));
         shot("c-artist.ppm");
         int q = queued; lv_obj_t *play = lv_obj_get_parent(find_label(pages[npages - 1], LV_SYMBOL_PLAY "  Play"));
         lv_obj_send_event(play, LV_EVENT_CLICKED, NULL); frame(400); if (np_open) { np_hide(0); frame(400); }
@@ -4027,6 +4040,24 @@ static void b9_arcade_game(bool menu) {
     if (menu) { arc_screen_cb(NULL); frame(400); }
 }
 static void b9_arcade_colours(void) { b9_arcade_game(true); arc_pal_cb(NULL); frame(400); }
+/* an NES cartridge beside the Game Boy's, gone from the card again once
+ * read (the list is made, the game is in memory): later screens see none */
+static const char *b9_arcade_nes_put(void) {
+    static uint8_t rom[NEST_SIZE];
+    static const char *const p = FAKE_CARD "/Games/NES/Nes Test (USA).nes";
+    b9_arcade_card(true); mkdir(FAKE_CARD "/Games/NES");
+    nest_make(rom);
+    int fd = open(p, O_WRONLY | O_CREAT | O_TRUNC, 0666);
+    if (fd >= 0) { if (write(fd, rom, sizeof rom) < 0) {} sim_close(fd); }
+    return p;
+}
+static void b9_arcade_nes_list(void) { const char *p = b9_arcade_nes_put(); arcade_page(); frame(200); remove(p); }
+static void b9_arcade_nes_game(void) {
+    const char *p = b9_arcade_nes_put(); arcade_page(); frame(200);
+    arc_play(arc_n - 1); frame(100); remove(p);
+    for (int i = 0; i < 40; i++) frame(17);
+    arc.touch = GB_RIGHT; arc.keys = GB_A; arc_show_keys(); frame(17);
+}
 static void b9_2048(void) {
     t48_page(); frame(100);
     static const uint8_t v[16] = { 1, 2, 3, 0, 4, 5, 6, 1, 7, 8, 9, 2, 10, 11, 3, 1 };

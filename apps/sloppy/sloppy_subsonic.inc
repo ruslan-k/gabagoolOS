@@ -1,13 +1,14 @@
-/* A music server: Music > Server browses a Subsonic, OpenSubsonic or
- * Navidrome server (artists, albums by newest, recent, random or starred,
- * playlists, search, starred) and plays from it through the card: a song
- * comes down first (the next few while it plays), then Rockbox plays the
- * file. What came down stays as a cache, browsed here with no Wi-Fi;
- * albums and playlists can be kept offline for good. Plays go back to the
- * server (scrobble) through the listening history's hooks. The requests,
- * downloads and covers are sloppy_subjob.inc's worker; this page only asks
- * and looks. Settings > Music servers adds a server, tests it and sets the
- * quality and the cache's size. Included by sloppy.c after Podcasts. */
+/* A music server: Music > Server browses a Subsonic, OpenSubsonic,
+ * Navidrome, Jellyfin or Emby server (artists, albums by newest, recent,
+ * random or starred, playlists, search, starred) and plays from it
+ * through the card: a song comes down first (the next few while it
+ * plays), then Rockbox plays the file. What came down stays as a cache,
+ * browsed here with no Wi-Fi; albums and playlists can be kept offline
+ * for good. Plays go back to the server (scrobble) through the listening
+ * history's hooks. The requests, downloads and covers are
+ * sloppy_subjob.inc's worker; this page only asks and looks. Settings >
+ * Music servers adds a server, tests it and sets the quality and the
+ * cache's size. Included by sloppy.c after Podcasts. */
 #include "sloppy_subsonic.h"
 #define SUB_TINT 0x2f9e8f                 /* the server's own colour: its icon, an album with no cover */
 #define SUB_ARTISTS_PER 60                /* artist rows a page */
@@ -24,7 +25,7 @@ static const char *sub_err_words(int err)
     {
         case SL_SUB_E_NET: return "The server didn't answer. Check the address, and that it is on and reachable from this network.";
         case SL_SUB_E_AUTH: return "Wrong user name or password.";
-        case SL_SUB_E_NOTSUB: return "Something answers there, but not a Subsonic server. Check the port and the path.";
+        case SL_SUB_E_NOTSUB: return "Something answers there, but not a music server we know. Check the port and the path.";
         case SL_SUB_E_TOKEN: return "This server needs the password itself. Use its https:// address to sign in.";
         case SL_SUB_E_NOTFOUND: return "It's no longer on the server.";
         case SL_SUB_E_NOMEM: return "Not enough memory for all of that.";
@@ -674,7 +675,7 @@ static void sub_home_fill(struct sub_view *v)
     if (!sl_sub_server(0, &s))
     {
         lv_obj_t *c = sl_empty(body, IC_SERVER, 96, "No music server yet.",
-                               "Add your Navidrome, Subsonic or other OpenSubsonic server to play its music here. Songs you play stay on the card for when there's no Wi-Fi.", 48);
+                               "Add your Navidrome, Jellyfin, Emby or Subsonic server to play its music here. Songs you play stay on the card for when there's no Wi-Fi.", 48);
         sl_empty_action(c, LV_SYMBOL_PLUS "  Add a server", sub_link_cb, (void *)6);
         return;
     }
@@ -1221,7 +1222,7 @@ static void sub_srv_fill(lv_obj_t *body)
         set_link_sub(g, s[i].id == act ? LV_SYMBOL_OK : LV_SYMBOL_DRIVE, s[i].id == act ? 0x3aa856 : 0x66738a, s[i].name, line,
                      s[i].id == act ? sl_tr("In use") : NULL, sub_srv_cb, (void *)(uintptr_t)s[i].id);
     }
-    if (n < SL_SUB_SERVERS) set_link_sub(g, LV_SYMBOL_PLUS, SUB_TINT, "Add a server", "Navidrome, Subsonic, Airsonic, Gonic and more", NULL, sub_srv_cb, (void *)0);
+    if (n < SL_SUB_SERVERS) set_link_sub(g, LV_SYMBOL_PLUS, SUB_TINT, "Add a server", "Navidrome, Jellyfin, Emby, Subsonic and more", NULL, sub_srv_cb, (void *)0);
     struct sl_sub_prefs p;
     sl_sub_prefs(&p);
     g = set_group(body, "Quality");
@@ -1336,8 +1337,10 @@ static void sub_edit_page(uint32_t id)
     g = set_group(body, "USER NAME");
     sub_user_ta = sub_edit_field(g, "Your user name");
     lv_textarea_set_max_length(sub_user_ta, 60);
-    g = set_group(body, "PASSWORD OR API KEY");
-    sub_pass_ta = sub_edit_field(g, id ? "Saved. Type to change it" : "Password");
+    /* Jellyfin and Emby keep a key of their own, not the password: typing it signs in again */
+    bool jf = id && s.family != SL_SUB_SUBSONIC;
+    g = set_group(body, jf ? "PASSWORD" : "PASSWORD OR API KEY");
+    sub_pass_ta = sub_edit_field(g, jf ? "Type to sign in again" : id ? "Saved. Type to change it" : "Password");
     lv_textarea_set_password_mode(sub_pass_ta, true);
     lv_textarea_set_max_length(sub_pass_ta, 150);
     if (id) { lv_textarea_set_text(sub_url_ta, s.url); lv_textarea_set_text(sub_user_ta, s.user); }
@@ -1358,9 +1361,31 @@ static void sub_edit_page(uint32_t id)
     set_action(g, LV_SYMBOL_REFRESH, 0x2d7ff0, "Test connection", NULL, sub_test_cb, NULL);
     if (id && id != sl_sub_active()) set_action(g, LV_SYMBOL_PLAY, SUB_TINT, "Use this server", NULL, sub_use_cb, NULL);
     if (id) set_danger(g, LV_SYMBOL_TRASH, "Remove this server", sub_remove_cb, NULL);
-    opt_note(body, "The password stays on the player. Each request sends a one-time token made from it, never the password. Over https the server's certificate isn't checked.");
+    opt_note(body, id && !jf ? "The password stays on the player. Each request sends a one-time token made from it, never the password. Over https the server's certificate isn't checked." :
+                   "Jellyfin and Emby see the password once, to sign in, and the player keeps only the key they give back. Subsonic servers get a one-time token made from it on each request. Over https the server's certificate isn't checked.");
     wf_kb_build(p, sub_url_ta, KB_PASSWORD, sub_save_cb, id ? "Save" : "Sign in");
     sub_edit_focus(id ? sub_pass_ta : sub_url_ta);
+    /* each hint whole in its field (a smaller size when the one in use is too wide: "אפשר להקליד כדי להתחבר שוב"
+     * at Largest, German's address at Standard), and the password clear of the keyboard on first look */
+    lv_obj_update_layout(p);
+    lv_obj_t *all[3] = { sub_url_ta, sub_user_ta, sub_pass_ta };
+    for (int i = 0; i < 3; i++)
+        for (int k = 0; k <= sl_text_step + 2; k++)   /* the field's size a step at a time, then Standard's two below it */
+        {
+            const lv_font_t *f = k <= sl_text_step ? sl_fonts[sl_text_step - k][4] : sl_fonts[0][4 - (k - sl_text_step)];
+            lv_point_t z;
+            lv_obj_set_style_text_font(all[i], f, LV_PART_TEXTAREA_PLACEHOLDER);
+            lv_text_get_size(&z, lv_textarea_get_placeholder_text(all[i]), f, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
+            if (z.x <= lv_obj_get_content_width(all[i])) break;
+        }
+    lv_obj_scroll_to_view(lv_obj_get_parent(sub_pass_ta), LV_ANIM_OFF);   /* its card, in the page that scrolls */
+    if (lv_obj_get_scroll_y(body) > 0)   /* and on past the address's heading, not left cut in half by the title */
+    {
+        lv_area_t a, b;
+        lv_obj_get_coords(lv_obj_get_parent(sub_url_ta), &a);
+        lv_obj_get_content_coords(body, &b);
+        lv_obj_scroll_by(body, 0, -(a.y1 - b.y1), LV_ANIM_OFF);
+    }
     page_push(p);
 }
 static bool sub_need_server(void)

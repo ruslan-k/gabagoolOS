@@ -601,7 +601,8 @@ static int sfx_volume_pct(void)
     int v = global_settings.sloppy_sfx_volume;
     return v < 0 ? 0 : v > 100 ? 100 : v;
 }
-static bool sfx_enabled(void) { return sfx_volume_pct() > 0; }
+/* silent under Line out: an amplifier at full level would make a tap a bang */
+static bool sfx_enabled(void) { return sfx_volume_pct() > 0 && !sl_line_out_held(); }
 
 /* Interface sounds obey Settings > Sounds > Interface sounds; so do the
  * power sounds, though a shutdown outranks a tap. */

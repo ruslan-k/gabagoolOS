@@ -77,10 +77,6 @@
 #include "usb.h"
 #include "metadata.h"
 #include "tagcache.h"
-#include <stdarg.h>
-
-/* TEMP: the port's own logger is the only channel that reaches the log. */
-extern void sl_log(const char *fmt, ...);
 #if defined(HAVE_VIDEO) && !defined(__PCTOOL__)
 #include "video/video_lib.h"
 #endif
@@ -120,7 +116,7 @@ extern void sl_log(const char *fmt, ...);
 #define IDX_BUF_DEPTH 64
 
 /* Tag Cache Header version 'TCHxx'. Increment when changing internal structures. */
-#define TAGCACHE_MAGIC  0x54434811   /* 1.5: tag_origyear appended */
+#define TAGCACHE_MAGIC  0x54434811
 
 /* Dump store/restore header version 'TCSxx'. */
 #define TAGCACHE_STATEFILE_MAGIC 0x54435301
@@ -184,7 +180,6 @@ static void db_log(const char *prefix, const char *msg);
 #ifndef __PCTOOL__
 /* Tag Cache thread. */
 static struct event_queue tagcache_queue SHAREDBSS_ATTR;
-volatile unsigned int tagcache_rebuilds_done;
 static long tagcache_stack[(DEFAULT_STACK_SIZE + 0x4000)/sizeof(long)];
 static const char tagcache_thread_name[] = "tagcache";
 #endif
@@ -2385,7 +2380,6 @@ static void db_log(const char *prefix, const char *msg)
  */
 static void NO_INLINE add_tagcache(char *path, unsigned long mtime)
 {
-    sl_log("tcscan enter: %s", path);
     #define ADD_TAG(entry, tag, data) \
         /* Adding tag */                              \
         entry.tag_length[tag] = check_if_empty(data); \
@@ -2418,11 +2412,7 @@ static void NO_INLINE add_tagcache(char *path, unsigned long mtime)
 
     /* Check if the file is supported. */
     if (probe_file_format(path) == AFMT_UNKNOWN)
-    {
-        sl_log("tcscan probe=unknown: %s", path);
         return ;
-    }
-    sl_log("tcscan probe=%u: %s", probe_file_format(path), path);
 #if defined(HAVE_VIDEO) && !defined(__PCTOOL__)
     /* A music video or canvas is not a track. */
     if (video_is_sidecar(path))
@@ -2477,7 +2467,6 @@ static void NO_INLINE add_tagcache(char *path, unsigned long mtime)
 
     if (!ret)
     {
-        sl_log("tcscan meta failed: %s", path);
         logf("get_metadata failed: %s", path);
         DB_LOG("error", "get_metadata failed");
         return ;
@@ -5544,9 +5533,6 @@ void tagcache_build(void)
     int res = split_string(str, ':', vect, MAX_STATIC_ROOTS);
     vect[res] = NULL;
 
-#ifdef HAVE_SLOPPY_UI
-    fprintf(stderr, "tagcache: scanning '%s' (%d roots)\n", str, res);
-#endif
     do_tagcache_build((const char**)vect);
 }
 #endif /* __PCTOOL__ */
@@ -5603,9 +5589,6 @@ static void tagcache_thread(void)
     struct queue_event ev;
     bool check_done = false;
     cpu_boost(true);
-#ifdef HAVE_SLOPPY_UI
-    fprintf(stderr, "tc: thread entered\n");
-#endif
     /* If the previous cache build/update was interrupted, commit
      * the changes first in foreground. */
     if (db_file_exists(TAGCACHE_FILE_TEMP))
@@ -5648,22 +5631,10 @@ static void tagcache_thread(void)
     tc_stat.initialized = true;
 
     /* Don't delay bootup with the header check but do it on background. */
-#ifdef HAVE_SLOPPY_UI
-    fprintf(stderr, "tc: ready=%d, entering loop\n", (int)tc_stat.ready);
-#endif
     if (!tc_stat.ready)
     {
-#ifdef HAVE_SLOPPY_UI
-        fprintf(stderr, "tc: not ready, sleeping 1s\n");
-#endif
         sleep(HZ);
-#ifdef HAVE_SLOPPY_UI
-        fprintf(stderr, "tc: commit_finalize start\n");
-#endif
         tagcache_commit_finalize();
-#ifdef HAVE_SLOPPY_UI
-        fprintf(stderr, "tc: commit_finalize done\n");
-#endif
     }
 
     while (1)
@@ -5679,17 +5650,9 @@ static void tagcache_thread(void)
                 break;
 
             case Q_REBUILD:
-#ifdef HAVE_SLOPPY_UI
-                fprintf(stderr, "tc: Q_REBUILD received\n");
-#endif
                 remove_files();
                 remove_db_file(TAGCACHE_FILE_TEMP);
                 tagcache_build();
-                /* A full build already walked the whole tree. */
-                if (tc_stat.ready && !tc_stat.commit_delayed)
-                    check_done = true;
-                /* The request finished, not merely started. */
-                tagcache_rebuilds_done++;
                 break;
 
             case Q_UPDATE:

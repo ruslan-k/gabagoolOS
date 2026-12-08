@@ -435,6 +435,7 @@ struct system_status
     int sloppy_bt_volume;
     int sloppy_volume_on_bt; /* whose volume is in use: 0 the jack, 1 Bluetooth, 2 the USB DAC */
     int sloppy_dac_volume;   /* the USB DAC's own level, as the jack's and Bluetooth's */
+    int sloppy_line_out_volume; /* the jack's level from before Line out, back when it ends (1: none) */
 #endif
 };
 
@@ -457,6 +458,7 @@ struct user_settings
     int sloppy_np_vinyl;         /* Now Playing shows a turntable: 0 off, 1 on */
     int sloppy_boot_volume;      /* volume at power-on, 0-100 %; -1 keeps the last level */
     int sloppy_album_through;    /* an album that ends goes on to the next one: 0 off, 1 on */
+    int sloppy_shuffle_albums;   /* shuffle on mixes: 0 (default) songs, 1 whole albums, each in order */
     int sloppy_auto_np;          /* opening a song shows Now Playing: 0 off, 1 on */
     int sloppy_np_style;         /* Now Playing: 0 glass over the cover, 1 classic black panel, 2 centred, 3 waveform seek bar on the glass */
     int sloppy_play_key;         /* play key: 0 play/pause, 1 next, 2 previous, 3 Now Playing */
@@ -491,6 +493,7 @@ struct user_settings
     int sloppy_kb_first;         /* the globe key's two keyboards: KB_* + 1 (sloppy_kb.inc, KB_T9 + 1 the phone keypad, KB_JA + 1 romaji to kana); 0 or -1 the language's */
     int sloppy_kb_second;        /* 0 or -1: English, or Hebrew when the language is English */
     int sloppy_cf_vertical;      /* Cover Flow: 0 the player on its side, 1 upright, albums top to bottom */
+    int sloppy_holiday;          /* Happy Holiday mode: 1 (default) in December snow falls on the home screen and Santa crosses the lock screen; 0 neither */
     int sloppy_notifications;    /* 1 the Notification Center keeps a history and shows banners; 0 (default) little toasts only */
     int sloppy_songs_sort;       /* Songs: 0 A to Z, 1 Z to A, 2 recently added */
     int sloppy_albums_sort;      /* Albums: 0 by title, 1 by artist, 2 by year, 3 recently added */
@@ -513,6 +516,10 @@ struct user_settings
     int sloppy_files_delete;     /* Files may delete from the card (always after a yes): 0 (default) no, 1 yes */
     int sloppy_ir_on;            /* the sound runs through an impulse response from a file: 0 (default) no, 1 yes */
     unsigned char sloppy_ir_file[64]; /* its name in the card's Impulse responses folder; empty: none chosen */
+    int sloppy_swap_channels;    /* left and right swapped: 0 (default) off, 1 on */
+    int sloppy_sound_by_output;  /* the jack, the USB DAC and each pair of headphones keep their own EQ and crossfeed: 0 off, 1 (default) on */
+    int sloppy_line_out;         /* the jack at full level for an amplifier, the volume fixed: 0 (default) off, 1 on */
+    int sloppy_untouched;        /* nothing in the sound path changes the music (EQ, tone, ReplayGain ...): 0 (default) off, 1 on */
     int sloppy_np_status;        /* Now Playing keeps the status bar (volume, clock, battery) over the cover: 0 off, 1 on */
     int sloppy_love_star;        /* a favourite is marked with: 0 a heart, 1 a star */
     int sloppy_lyrics_size;      /* lyrics: 0 small, 1 standard, 2 large, 3 extra large (on top of Text size) */
@@ -537,6 +544,7 @@ struct user_settings
     int sloppy_car;              /* car mode (PS18): bit 0 on; bits 1-3 turn off playing on power, the big controls, turning off when it goes */
     int sloppy_saver;            /* the screensaver while music plays (P64): 0 (default) off, 1 floating cover, 2 square cover, 3 clock */
     int sloppy_battery_log;      /* a line on the card a minute: level, voltage, charging (PS22): 1 (default) on, 0 off */
+    int sloppy_deep_sleep;       /* dark and silent, the system sleeps (suspend to RAM): 1 (default) on, 0 off */
     int sloppy_round_corners;    /* the screen's corners masked round: 0 (default) off, 1 on */
     int sloppy_clock_pos;        /* the status bar's clock: 0 (default) left, 1 centre, 2 right */
     int sloppy_np_album;         /* Now Playing: 0 (default) title and artist, 1 title, artist and album */

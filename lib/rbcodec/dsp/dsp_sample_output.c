@@ -103,6 +103,10 @@ static struct dither_data
                         /* 24h */
 } dither_data IBSS_ATTR;
 
+#ifdef HAVE_SLOPPY_UI
+static bool dither_held; /* Untouched: no dither, whatever the setting */
+#endif
+
 void sample_output_dithered(struct sample_io_data *this,
                             struct dsp_buffer *src, struct dsp_buffer *dst)
 {
@@ -175,6 +179,10 @@ void dsp_sample_output_format_change(struct sample_io_data *this,
 
     bool dither = dsp_get_id((void *)this) == CODEC_IDX_AUDIO &&
                   dither_data.enabled;
+#ifdef HAVE_SLOPPY_UI
+    if (dither_held)
+        dither = false;
+#endif
     int channels = format->num_channels;
 
     DSP_PRINT_FORMAT(DSP Output, *format);
@@ -198,6 +206,19 @@ void dsp_sample_output_flush(struct sample_io_data *this)
 
 
 /** Output settings **/
+
+#ifdef HAVE_SLOPPY_UI
+/* Hold dither off (dsp_set_untouched), or let the setting rule again */
+void dsp_sample_output_hold_dither(struct sample_io_data *this, bool hold)
+{
+    dither_held = hold;
+
+    if (!hold && dither_data.enabled)
+        dsp_sample_output_flush(this);
+
+    this->output_version = 0; /* Force format update */
+}
+#endif
 
 /* Set the tri-pdf dithered output */
 void dsp_dither_enable(bool enable)

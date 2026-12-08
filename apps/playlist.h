@@ -180,6 +180,11 @@ int playlist_move(struct playlist_info* playlist, int index, int new_index);
 int playlist_randomise(struct playlist_info* playlist, unsigned int seed,
                        bool start_current);
 int playlist_sort(struct playlist_info* playlist, bool start_current);
+#ifdef HAVE_SLOPPY_UI
+int playlist_reorder(struct playlist_info* playlist, int *order,
+                     unsigned int seed, int first);
+bool playlist_reorder_step(void);
+#endif
 bool playlist_modified(const struct playlist_info* playlist);
 void playlist_set_modified(struct playlist_info* playlist, bool modified);
 bool playlist_allow_dirplay(const struct playlist_info* playlist);

@@ -26,6 +26,9 @@
 
 #include "tdspeed.h"
 #include "resample.h"
+#ifdef HAVE_SLOPPY_UI
+#include "dsp_misc.h"
+#endif
 
 /* Define LOGF_ENABLE to enable logf output in this file */
 /*#define LOGF_ENABLE*/
@@ -53,6 +56,9 @@ struct dsp_config
     uint32_t slot_free_mask;        /* Mask of free slots for this DSP */
     uint32_t proc_mask_enabled;     /* Mask of enabled stages */
     uint32_t proc_mask_active;      /* Mask of active stages */
+#ifdef HAVE_SLOPPY_UI
+    uint32_t proc_mask_held;        /* Mask of stages held back (Untouched) */
+#endif
     struct dsp_proc_slot
     {
         struct dsp_proc_entry proc_entry; /* This enabled stage */
@@ -371,6 +377,13 @@ static FORCE_INLINE void dsp_proc_call(struct dsp_proc_slot *s,
 {
     struct dsp_buffer *buf = *buf_p;
 
+#ifdef HAVE_SLOPPY_UI
+    /* Held back: passes the buffer on untouched; a format change since
+     * reaches the stage when it runs again */
+    if (UNLIKELY(dsp->proc_mask_held & BIT_N(proc_db_entry(s)->id)))
+        return;
+#endif
+
     if (UNLIKELY(buf->format.version != s->version))
     {
         if (!dsp_proc_new_format(s, dsp, buf))
@@ -505,6 +518,42 @@ unsigned int dsp_get_id(const struct dsp_config *dsp)
 {
     return dsp - dsp_conf;
 }
+
+#ifdef HAVE_SLOPPY_UI
+/* Untouched: every stage that changes the music is held back, whatever it
+ * is set to, and the output is not dithered, so a file goes out as it came
+ * in. The settings stay as they are; on release the held stages forget
+ * what they heard before, so no old tail plays. Time-stretch and the
+ * resampler still run when they have to. */
+void dsp_set_untouched(bool on)
+{
+    struct dsp_config *dsp = &dsp_conf[CODEC_IDX_AUDIO];
+    const uint32_t mask = BIT_N(DSP_PROC_PGA) | BIT_N(DSP_PROC_CROSSFEED)
+                        | BIT_N(DSP_PROC_CONVOLVER) | BIT_N(DSP_PROC_EQUALIZER)
+#ifdef HAVE_SW_TONE_CONTROLS
+                        | BIT_N(DSP_PROC_TONE_CONTROLS)
+#endif
+                        | BIT_N(DSP_PROC_PBE) | BIT_N(DSP_PROC_AFR)
+                        | BIT_N(DSP_PROC_SURROUND) | BIT_N(DSP_PROC_CHANNEL_MODE)
+                        | BIT_N(DSP_PROC_COMPRESSOR);
+
+    if (on == (dsp->proc_mask_held != 0))
+        return; /* No change */
+
+    dsp->proc_mask_held = on ? mask : 0;
+
+    if (!on)
+    {
+        for (struct dsp_proc_slot *s = dsp->proc_slots; s; s = s->next)
+        {
+            if (mask & BIT_N(proc_db_entry(s)->id))
+                proc_db_entry(s)->configure(&s->proc_entry, dsp, DSP_FLUSH, 0);
+        }
+    }
+
+    dsp_sample_output_hold_dither(&dsp->io_data, on);
+}
+#endif /* HAVE_SLOPPY_UI */
 
 /* Do what needs initializing before enable/disable calls can be made.
  * Must be done before changing settings for the first time. */

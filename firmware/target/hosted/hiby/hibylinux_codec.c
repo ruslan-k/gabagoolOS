@@ -386,16 +386,19 @@ void audiohw_set_volume(int vol_l, int vol_r)
     l = -vol_l/5;
     r = -vol_r/5;
 #ifdef HAVE_SLOPPY_UI
+    /* Line out: the jack (output 0, not the USB DAC) at full level */
+    bool line_out = global_settings.sloppy_line_out && global_status.sloppy_volume_on_bt == 0;
     /* Low gain: the whole volume range sits 6 dB lower (12 half-dB steps),
-     * for sensitive earphones. */
-    if (!global_settings.sloppy_gain)
+     * for sensitive earphones. Not under Line out. */
+    if (!global_settings.sloppy_gain && !line_out)
     {
         l = MIN(l + 12, 255);
         r = MIN(r + 12, 255);
     }
     /* Maximum digital volume: the scale tops out at -10 dB; this lifts the
-     * whole range 10 dB (20 steps) so 100% is the full digital level. */
-    if (global_settings.sloppy_digital_max)
+     * whole range 10 dB (20 steps) so 100% is the full digital level.
+     * Line out (fixed at 100%) is that full level too, 0 dB. */
+    if (global_settings.sloppy_digital_max || line_out)
     {
         l = MAX(l - 20, 0);
         r = MAX(r - 20, 0);

@@ -12,9 +12,11 @@
 static int allocation, fail_at = -1, outstanding, search_open, searches;
 static int rows = 64, cursor, unique_albums;
 static bool compilation;   /* every album by Various Artists, every song by its own */
+static int disc_dirs;      /* the songs in two folders by turns: 1 CD1 and CD2, 2 "Disc 01" and "Disc 02", 3 Side1 and Side2 (not discs) */
 static bool half_tagged;   /* with loose_comp: the album artist on every other song only */
 static bool loose_comp;    /* one album title in one folder, four song artists, no album artist tag */
 static bool usable = true, search_ok = true, long_tags, blanked;   /* blanked: every fifth name taken out by an update */
+static int orig_year;      /* not 0: an album's 4th song has this original release year plus one, its 6th this one */
 static char cue_root[512];   /* cue tests: songs are real files under it, 40 minutes long */
 static void *test_malloc(size_t n)
 {
@@ -60,6 +62,7 @@ bool tagcache_get_next(struct tagcache_search *s, char *b, long size)
     s->idx_id = cursor++;
     if (blanked && s->idx_id % 5 == 4) { b[0] = 0; return true; }
     if (cue_root[0]) { snprintf(b, size, "%s/Music/%05d.%s", cue_root, s->idx_id, s->idx_id == 2 ? "wv" : "flac"); return true; }
+    if (disc_dirs) { snprintf(b, size, disc_dirs == 1 ? "/Music/Mix/CD%d/%05d.flac" : disc_dirs == 2 ? "/Music/Mix/Disc 0%d/%05d.flac" : "/Music/Mix/Side%d/%05d.flac", s->idx_id % 2 + 1, s->idx_id); return true; }
     snprintf(b, size, "/Music/%05d.flac", s->idx_id); return true;
 }
 bool tagcache_retrieve(struct tagcache_search *s, int idx, int tag, char *b, long size)
@@ -92,6 +95,8 @@ long tagcache_get_numeric(const struct tagcache_search *s, int tag)
         return s->idx_id % 8 == 0 ? INT_MAX : s->idx_id % 8 == 1 ? INT_MIN : 8 - s->idx_id % 8;
     if (tag == tag_discnumber) return 1;
     if (tag == tag_length) return cue_root[0] ? 2400000 : 180000;
+    if (tag == tag_origyear)
+        return !orig_year ? 0 : s->idx_id % 8 == 3 ? orig_year + 1 : s->idx_id % 8 == 5 ? orig_year : 0;
     return 2026;
 }
 void tagcache_search_finish(struct tagcache_search *s)
@@ -207,6 +212,7 @@ static void mutate_cache(int mutation)
         case 22: by_title[0] = na; break;        /* past the albums */
         case 23: by_artist[1] = by_artist[0]; break;   /* one album twice */
         case 24: songs[nt - 1] = -1; break;
+        case 25: hdr[0] = 0x534c4f42; break;     /* the cache before original release years */
         default: assert(false);
     }
     if (mutation != 8)
@@ -253,6 +259,7 @@ int main(void)
     {
         struct sl_album *al = &sl_lib.albums[a]; assert(al->n_tracks == 8);
         assert(al->genre && !strncmp(al->genre, "Genre ", 6));   /* a track's genre, untagged ones skipped */
+        assert(al->year == 2026);                                 /* no original release year: the year */
         for (int i = 1; i < al->n_tracks; i++)
             assert(cmp_track_in_album(&al->tracks[i - 1], &al->tracks[i]) <= 0);
     }
@@ -285,6 +292,7 @@ int main(void)
     assert(finish_load(sl_lib_begin()) == SL_LIB_READY); sl_lib_free();
     for (int i = 0; i < 21; i++) { mutate_cache(i); expect_cache_rebuild(); }
     for (int i = 21; i < 25; i++) { mutate_cache(i); expect_cache_resort(); }
+    mutate_cache(25); expect_cache_rebuild();
     /* library.bin stopped mid-read (USB mode): let go of, then read whole */
     before = searches;
     assert(sl_lib_begin() == SL_LIB_LOADING && cl_phase == CL_READ && cl_fd >= 0);
@@ -329,6 +337,16 @@ int main(void)
     sl_lib_free(); assert_empty();
     assert(finish_load(sl_lib_begin()) == SL_LIB_READY && sl_lib.n_albums == 1);   /* from the cache too */
     sl_lib_free(); assert_empty(); clear_cache(); loose_comp = false;
+    /* the same compilation, its two discs in folders of their own: still one album; folders that are not discs stay two */
+    for (disc_dirs = 1; disc_dirs <= 3; disc_dirs++)
+    {
+        rows = 32; loose_comp = true; clear_cache();
+        assert(finish_load(sl_lib_begin()) == SL_LIB_READY);
+        assert(sl_lib.n_albums == (disc_dirs == 3 ? 2 : 1) && !strcmp(sl_lib.albums[0].artist, "Various Artists"));
+        if (disc_dirs < 3) assert(sl_lib.albums[0].n_tracks == 32);
+        sl_lib_free(); assert_empty(); clear_cache(); loose_comp = false;
+    }
+    disc_dirs = 0;
     /* the album artist on half of its songs only: still one album, under that name, each song its own artist */
     rows = 32; loose_comp = true; half_tagged = true; clear_cache();
     assert(finish_load(sl_lib_begin()) == SL_LIB_READY);
@@ -360,6 +378,24 @@ int main(void)
     sl_lib_free(); before = searches;
     assert(finish_load(sl_lib_begin()) == SL_LIB_READY && searches == before && sl_lib.n_tracks == 32);
     sl_lib_free(); assert_empty(); clear_cache(); blanked = false;
+    /* the original release year: an album takes the earliest of its songs'
+     * (1970 on the 4th, 1969 on the 6th), over the 2026 its first song has;
+     * a year past the ones read (5000, -2) is none, and the year stands */
+    rows = 64; unique_albums = 0; orig_year = 1969; clear_cache();
+    assert(finish_load(sl_lib_begin()) == SL_LIB_READY && sl_lib.n_albums == 8);
+    for (int a = 0; a < sl_lib.n_albums; a++) assert(sl_lib.albums[a].year == 1969);
+    sl_lib_free(); before = searches;
+    assert(finish_load(sl_lib_begin()) == SL_LIB_READY && searches == before && sl_lib.n_albums == 8);   /* from the cache too */
+    for (int a = 0; a < sl_lib.n_albums; a++) assert(sl_lib.albums[a].year == 1969);
+    sl_lib_free(); assert_empty();
+    for (int k = 0; k < 2; k++)
+    {
+        orig_year = k ? -2 : 5000; clear_cache();
+        assert(finish_load(sl_lib_begin()) == SL_LIB_READY && sl_lib.n_albums == 8);
+        for (int a = 0; a < sl_lib.n_albums; a++) assert(sl_lib.albums[a].year == 2026);
+        sl_lib_free(); assert_empty();
+    }
+    clear_cache(); orig_year = 0; unique_albums = 1;
     /* albums in one file: a sheet beside one, a FLAC's own CUESHEET, a
      * WavPack's APE tag; each sheet's tracks are songs, the album its own */
     {
@@ -415,7 +451,7 @@ int main(void)
     assert(sl_lib.n_albums == 2 && strlen(sl_lib.albums[0].title) == 301);
     sl_lib_free(); assert_empty();
     printf("PASS: %d cold-load allocation failures, %d cache-load allocation failures; "
-           "23 corrupt/truncated caches, 4 orders sorted again, a cache read stopped and read again; sort extremes; compilations kept apart; articles; names an update took out; cue sheets beside, in FLAC and in APE tags; path index; metadata fallback; "
+           "24 corrupt/truncated/old caches, 4 orders sorted again, a cache read stopped and read again; sort extremes; compilations kept apart; articles; names an update took out; original release years; cue sheets beside, in FLAC and in APE tags; path index; metadata fallback; "
            "9000 albums; long tags; interrupted/unavailable/empty database; cleanup.\n",
            cold_points, cache_points);
 }

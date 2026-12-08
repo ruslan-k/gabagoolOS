@@ -369,12 +369,36 @@ static void codec_configure_callback(int setting, intptr_t value)
     dsp_configure(ci.dsp, setting, value);
 }
 
+#ifdef AB_REPEAT_ENABLE
+/* A-B repeat: where the running codec goes back to, on its own, when it has
+   decoded B (-1: nowhere). Nothing is flushed, so what is played runs from B
+   straight into A with no gap, the PCM buffer's seconds ahead included. Set
+   from the codec's set_elapsed (playback.c); a seek or stop from the audio
+   thread and a new run drop it */
+static long codec_ab_to = -1;
+
+void codec_ab_turn(unsigned long time)
+{
+    codec_ab_to = time;
+}
+#endif /* AB_REPEAT_ENABLE */
+
 static long codec_get_command_callback(intptr_t *param)
 {
     yield();
 
     if (LIKELY(queue_empty(&codec_queue)))
+    {
+#ifdef AB_REPEAT_ENABLE
+        if (codec_ab_to >= 0 && param)
+        {
+            *param = codec_ab_to;
+            codec_ab_to = -1;
+            return CODEC_ACTION_SEEK_TIME;
+        }
+#endif
         return CODEC_ACTION_NULL; /* As you were */
+    }
 
     /* Process the message - return requested action and data (if any should
        be expected) */
@@ -406,6 +430,9 @@ static long codec_get_command_callback(intptr_t *param)
 
         case Q_CODEC_SEEK:  /* Audio wants codec to seek */
             LOGFQUEUE("codec < Q_CODEC_SEEK %ld", ev.data);
+#ifdef AB_REPEAT_ENABLE
+            codec_ab_to = -1;
+#endif
             *param = ev.data;
             action = CODEC_ACTION_SEEK_TIME;
             trigger_cpu_boost();
@@ -413,6 +440,9 @@ static long codec_get_command_callback(intptr_t *param)
 
         case Q_CODEC_STOP:  /* Must only return 0 in main loop */
             LOGFQUEUE("codec < Q_CODEC_STOP: %ld", ev.data);
+#ifdef AB_REPEAT_ENABLE
+            codec_ab_to = -1;
+#endif
 #ifdef HAVE_RECORDING
             if (type_is_encoder(codec_type))
             {
@@ -525,6 +555,9 @@ static void run_codec(void)
 
     trigger_cpu_boost();
     dsp_configure(ci.dsp, DSP_SET_OUT_FREQUENCY, pcmbuf_get_frequency());
+#ifdef AB_REPEAT_ENABLE
+    codec_ab_to = -1;
+#endif
 
     if (!encoder)
     {

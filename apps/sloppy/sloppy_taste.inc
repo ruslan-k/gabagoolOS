@@ -578,8 +578,8 @@ static void loved_page(void)
     int *list = NULL;
     int n = ts_loved(&list);
     sl_log("loved: %d songs", n);
-    char b[32];
-    snprintf(b, sizeof b, "%d SONGS", n);
+    char b[64];
+    sl_count(b, sizeof b, n, "%s SONG", "%s SONGS");
     tracks_page("Loved", "Your Spotify likes, your swipes, your favourites", IC_HEART, "Nothing loved yet", "Swipe right on songs under "
                 "Your taste, like them on Spotify or play your favourites, and they collect here.", list, n, b);
 }
@@ -694,8 +694,8 @@ static void picks_page(void)
     int *list = NULL;
     int n = ts_picks(&list);
     sl_log("picked for you: %d songs", n);
-    char b[32];
-    snprintf(b, sizeof b, "%d SONGS", n);
+    char b[64];
+    sl_count(b, sizeof b, n, "%s SONG", "%s SONGS");
     tracks_page("Picked for you", "Songs your swipes say you'll like", IC_FORYOU, "Nothing picked yet",
                 "Swipe a few songs under Your taste and the ones it thinks you'll like show up here.", list, n, b);
 }
@@ -2462,4 +2462,170 @@ static void hidden_page(void)
     lv_obj_add_event_cb(p, hidden_deleted, LV_EVENT_DELETE, NULL);
     hidden_fill();
     page_push(p);
+}
+
+/* ------------------------------------------------- star ratings */
+/* One to five stars a song, given by holding the heart on Now Playing.
+ * Loved is five: five stars put a song in Loved, fewer take it out, and a
+ * loved song without stars of its own reads as five. Kept by path in
+ * ratings.txt, a line a song ("4<tab>/Music/A/01 x.flac"), read into a byte
+ * a song once the library is in and again when it is read anew; a song not
+ * in the library keeps its line. */
+#define RT_FILE ROCKBOX_DIR "/sloppy/ratings.txt"
+static unsigned char *rt_stars;              /* sl_lib.n_tracks bytes, 0 none */
+static int rt_n;
+static unsigned rt_epoch;                    /* lib_epoch + 1 it was read for; 0 never */
+static bool rt_line(const char *l) { return l[0] >= '1' && l[0] <= '5' && l[1] == '\t' && l[2] == '/'; }
+static void rt_load(void)
+{
+    if (rt_epoch == lib_epoch + 1 && rt_n == sl_lib.n_tracks) return;
+    free(rt_stars);
+    rt_stars = NULL;
+    rt_n = sl_lib.n_tracks;
+    rt_epoch = lib_epoch + 1;
+    if (!rt_n || !(rt_stars = calloc(rt_n, 1))) return;
+    int fd = open(RT_FILE, O_RDONLY);
+    if (fd < 0) return;
+    char line[MAX_PATH + 8];
+    while (read_line(fd, line, sizeof line - 1) > 0)
+    {
+        if (!rt_line(line)) continue;
+        int t = sl_lib_find_path(line + 2);
+        if (t >= 0 && t < rt_n) rt_stars[t] = (unsigned char)(line[0] - '0');
+    }
+    close(fd);
+}
+static void rt_save(void)
+{
+    char line[MAX_PATH + 8], p[MAX_PATH];
+    mkdir(ROCKBOX_DIR "/sloppy");
+    int in = open(RT_FILE, O_RDONLY);
+    int fd = open(RT_FILE ".tmp", O_WRONLY | O_CREAT | O_TRUNC, 0666);
+    bool ok = fd >= 0;
+    while (ok && in >= 0 && read_line(in, line, sizeof line - 1) > 0)
+        if (rt_line(line) && sl_lib_find_path(line + 2) < 0)   /* not in the library now: kept as it was */
+        {
+            size_t n = strlen(line);
+            line[n++] = '\n';
+            ok = write(fd, line, n) == (ssize_t)n;
+        }
+    if (in >= 0) close(in);
+    for (int t = 0; ok && t < rt_n; t++)
+        if (rt_stars[t])
+        {
+            int n = snprintf(line, sizeof line, "%d\t%s\n", rt_stars[t], sl_track_path(t, p, sizeof p));
+            ok = n < (int)sizeof line && write(fd, line, n) == n;
+        }
+    if (ok) ok = fsync(fd) == 0;
+    if (fd >= 0 && close(fd) < 0) ok = false;
+    if (!ok || rename(RT_FILE ".tmp", RT_FILE) < 0) { remove(RT_FILE ".tmp"); toast_warn("Could not save that"); }
+}
+/* song t's stars: its own, or five when it is loved */
+static int rt_get(int t)
+{
+    rt_load();
+    if (!rt_stars || t < 0 || t >= rt_n) return 0;
+    if (rt_stars[t]) return rt_stars[t];
+    return ts_rating(t) == 1 ? 5 : 0;
+}
+/* Songs > Sort by > Top rated: by_title's n songs again with the most
+ * stars first, the loved ones with no stars of their own after the fives
+ * (as on For you > Top rated), each run in the order it came. One block:
+ * the n songs, then a byte a row for its stars; NULL with no memory. */
+static int *rt_song_order(const int *by_title, int n)
+{
+    rt_load();
+    int *order = malloc(n * sizeof *order + n);
+    unsigned char *of = calloc(sl_lib.n_tracks ? sl_lib.n_tracks : 1, 1);
+    if (!order || !of) { free(order); free(of); return NULL; }
+    unsigned char *stars = (unsigned char *)(order + n);
+    int *loved = NULL, nl = ts_loved(&loved), m = 0;
+    for (int t = 0; rt_stars && t < rt_n && t < sl_lib.n_tracks; t++) of[t] = (unsigned char)(rt_stars[t] * 2);
+    for (int i = 0; i < nl; i++)
+        if (loved[i] >= 0 && loved[i] < sl_lib.n_tracks && !of[loved[i]]) of[loved[i]] = 9;
+    free(loved);
+    static const unsigned char turn[] = { 10, 9, 8, 6, 4, 2, 0 };
+    for (unsigned k = 0; k < sizeof turn; k++)
+        for (int i = 0; i < n; i++)
+            if (by_title[i] >= 0 && by_title[i] < sl_lib.n_tracks && of[by_title[i]] == turn[k])
+            {
+                stars[m] = (unsigned char)((turn[k] + 1) / 2);
+                order[m++] = by_title[i];
+            }
+    for (; m < n; m++) { stars[m] = 0; order[m] = by_title[0]; }   /* never: every song has a turn */
+    free(of);
+    return order;
+}
+static void rt_set(int t, int stars)
+{
+    rt_load();
+    if (!rt_stars || t < 0 || t >= rt_n || stars < 0 || stars > 5) return;
+    rt_stars[t] = (unsigned char)stars;
+    rt_save();
+    if ((stars == 5) != (ts_rating(t) == 1)) ts_love(t, stars == 5);
+}
+/* Hold the heart: five stars in a row, the song's lit, and Clear */
+static int rt_sheet_track = -1;
+static void np_love_paint(void);
+static void rt_star_cb(lv_event_t *e)
+{
+    int stars = (int)(intptr_t)lv_event_get_user_data(e);
+    int t = rt_sheet_track;
+    acts_close();
+    if (t < 0) return;
+    rt_set(t, stars);
+    sfx_play(stars ? SFX_UI_ON : SFX_UI_OFF);
+    if (np_love) np_love_paint();
+    char b[48];
+    if (stars) snprintf(b, sizeof b, stars == 1 ? sl_tr("%d star") : sl_tr("%d stars"), stars);
+    toast(stars ? b : "Stars cleared");
+}
+static void rt_sheet(int t)
+{
+    if (t < 0) return;
+    rt_sheet_track = t;
+    int cur = rt_get(t);
+    acts_begin();
+    lv_obj_t *hd = text(acts, "Rate this song", &ss_semibold_18, C_SUB);
+    lv_obj_set_style_pad_all(hd, 12, 0);
+    lv_obj_t *row = box(acts);
+    lv_obj_set_size(row, lv_pct(100), 80);
+    lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(row, LV_FLEX_ALIGN_SPACE_EVENLY, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_base_dir(row, sl_ui_rtl() ? LV_BASE_DIR_RTL : LV_BASE_DIR_LTR, 0);
+    for (int k = 1; k <= 5; k++)
+    {
+        lv_obj_t *b = box(row);
+        lv_obj_set_size(b, 72, 72);
+        lv_obj_set_style_radius(b, SL_R_FULL, 0);
+        lv_obj_set_style_bg_color(b, lv_color_hex(C_TEXT), LV_STATE_PRESSED);
+        lv_obj_set_style_bg_opa(b, LV_OPA_10, LV_STATE_PRESSED);
+        lv_obj_t *s = sl_icon(b, IC_STAR, 44, k <= cur ? C_ACCENT_UI : C_TEXT, 0x000000);
+        lv_obj_set_style_opa_layered(s, k <= cur ? LV_OPA_COVER : LV_OPA_30, 0);   /* the icon draws itself: plain opa never reached it */
+        lv_obj_center(s);
+        on_click(b, rt_star_cb, (void *)(intptr_t)k);
+        lv_obj_remove_flag(b, LV_OBJ_FLAG_EVENT_BUBBLE);
+    }
+    if (cur) acts_row_cb(LV_SYMBOL_CLOSE, "Clear", rt_star_cb, 0);
+    acts_show();
+}
+/* For you > Top rated: four and five stars, the most first; loved ones too */
+static void top_rated_page(void)
+{
+    rt_load();
+    int *loved = NULL, nl = ts_loved(&loved);
+    int cap = rt_n + (nl > 0 ? nl : 0), n = 0;
+    int *list = cap ? malloc(cap * sizeof *list) : NULL;
+    for (int stars = 5; list && stars >= 4; stars--)
+    {
+        for (int t = 0; t < rt_n; t++)
+            if (rt_stars && rt_stars[t] == stars) list[n++] = t;
+        for (int i = 0; stars == 5 && i < nl; i++)          /* loved, no stars of their own */
+            if (loved[i] >= 0 && loved[i] < rt_n && rt_stars && !rt_stars[loved[i]]) list[n++] = loved[i];
+    }
+    free(loved);
+    char b[32];
+    sl_count(b, sizeof b, n, "%s SONG", "%s SONGS");
+    tracks_page("Top rated", "Songs you gave four or five stars, and the ones you love", IC_STAR, "Nothing rated yet",
+                "Touch and hold the heart on Now Playing to give a song stars.", list, n, b);
 }

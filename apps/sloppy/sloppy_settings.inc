@@ -285,6 +285,9 @@ static lv_obj_t *set_action_sub(lv_obj_t *g, const char *sym, uint32_t tint, con
     int lw = SET_INNER - tx - SL_INSET - set_chevron_w() - SL_SP_S;
     int lh1 = lv_font_get_line_height(&ss_semibold_21), lh2 = lv_font_get_line_height(&ss_regular_16);
     int deep = sl_line_h(&ss_regular_16) - lh2;
+    /* a line too long for one goes on to a second, not cut short (Doom's at the largest text) */
+    const char *s2 = t2 ? sl_tr(t2) : "";
+    if (s2[0] && set_text_h(s2, &ss_regular_16, lw) > lh2 * 3 / 2) lh2 *= 2;
     int h = LV_MAX(SET_ROW_H + SL_GUTTER, lh1 + lh2 + deep + 2 * SET_PAD_V), y = (h - lh1 - lh2 - deep) / 2;
     lv_obj_t *r = set_row_box(g, h);
     lv_obj_t *a = text(r, t1, &ss_semibold_21, C_TEXT);
@@ -294,6 +297,13 @@ static lv_obj_t *set_action_sub(lv_obj_t *g, const char *sym, uint32_t tint, con
     sl_label_deep(a);
     set_place(a, tx, y, lw);
     lv_obj_t *b = text(r, t2 ? t2 : "", &ss_regular_16, C_SUB);
+    const char *gap = strrchr(s2, ' ');
+    if (lh2 > lv_font_get_line_height(&ss_regular_16) && gap)
+    {
+        char kept[256];   /* on two lines, the last two words go together: "program" had sat alone */
+        snprintf(kept, sizeof kept, "%.*s\xc2\xa0%s", (int)(gap - s2), s2, gap + 1);
+        lv_label_set_text(b, kept);
+    }
     lv_obj_set_size(b, lw, lh2);
     lv_label_set_long_mode(b, LV_LABEL_LONG_DOT);
     set_align(b);
@@ -382,6 +392,42 @@ static lv_obj_t *set_info(lv_obj_t *g, const char *sym, uint32_t tint, const cha
     lv_obj_remove_flag(r, LV_OBJ_FLAG_CLICKABLE);
     if (!sl_zune()) lv_obj_add_flag(lv_obj_get_child(r, (t2 || sub ? 2 : 1) + (sym ? 1 : 0)), LV_OBJ_FLAG_HIDDEN);   /* the chevron */
     return r;
+}
+/* Rows that do nothing for now (Line out, Untouched hold them): dimmed and
+ * still, each as it was set, and back as they were when the hold ends. A
+ * card's rows dim, not the card; a header or a note dims itself. */
+static lv_obj_tree_walk_res_t set_held_walk(lv_obj_t *o, void *on)
+{
+    lv_obj_set_state(o, LV_STATE_DISABLED, on != NULL);
+    return LV_OBJ_TREE_WALK_NEXT;
+}
+static void set_held_opa(lv_obj_t *o, bool on)
+{
+    if (on) lv_obj_set_style_opa(o, LV_OPA_40, 0);
+    else lv_obj_remove_local_style_prop(o, LV_STYLE_OPA, 0);
+}
+static void set_held(lv_obj_t *o, bool on)
+{
+    if (!o) return;
+    lv_obj_tree_walk(o, set_held_walk, on ? o : NULL);
+    uint32_t n = lv_obj_get_child_count(o);
+    for (uint32_t i = 0; i < n; i++) set_held_opa(lv_obj_get_child(o, i), on);
+    if (!n) set_held_opa(o, on);
+}
+/* With Untouched on, a page of what it holds back says so first (kept:
+ * what comes back), and untouched_hold_below() dims all under it. */
+static lv_obj_t *untouched_note(lv_obj_t *body, const char *kept)
+{
+    if (!global_settings.sloppy_untouched) return NULL;
+    set_info(set_group(body, NULL), LV_SYMBOL_AUDIO, 0x66738a, "Untouched is on", NULL, false);
+    opt_note(body, kept);
+    return lv_obj_get_child(body, -1);
+}
+static void untouched_hold_below(lv_obj_t *body, lv_obj_t *note)
+{
+    if (!note) return;
+    for (uint32_t i = lv_obj_get_index(note) + 1; i < lv_obj_get_child_count(body); i++)
+        set_held(lv_obj_get_child(body, i), true);
 }
 /* A row that resets or forgets: red words, its icon, no chevron. */
 static lv_obj_t *set_danger(lv_obj_t *g, const char *sym, const char *t1, lv_event_cb_t cb, void *ud)
@@ -499,16 +545,40 @@ static void opt_row_toggle_cb(lv_event_t *e)
 /* A name, a line on it when given, and a switch; a tap anywhere on the row
  * flips it (the switch is 5 mm wide on the R1's 311 ppi panel). Children:
  * name, line (when given), switch. Returns the switch. */
+/* a name ending in brackets, "DSD gain compensation (+6 dB)": them and the
+ * word before them kept together (no-break spaces), or at the largest text
+ * "(+6 dB)" sat alone on the last line; s itself when it has none */
+static const char *set_bind_tail(const char *s, char *b, size_t n)
+{
+    size_t len = strlen(s);
+    const char *o = strrchr(s, '(');
+    if (!len || !o || o == s || s[len - 1] != ')') return s;
+    const char *from = o;
+    while (from > s && from[-1] == ' ') from--;
+    while (from > s && from[-1] != ' ') from--;   /* the word before them */
+    size_t k = 0;
+    for (const char *p = s; *p; p++)
+    {
+        if (k + 3 > n) return s;
+        if (*p == ' ' && p >= from) { b[k++] = '\xc2'; b[k++] = '\xa0'; }
+        else b[k++] = *p;
+    }
+    b[k] = '\0';
+    return b;
+}
 static lv_obj_t *set_switch_ex(lv_obj_t *g, const char *sym, uint32_t tint, const char *label, const char *note,
                                bool on, opt_apply_fn apply)
 {
     int tx = sym && !sl_zune() ? SET_TEXT_X : SL_INSET;
     int w = SET_INNER - tx - SL_INSET - SET_SWITCH_W - SL_GUTTER;
     const char *s1 = sl_tr(label), *s2 = note ? sl_tr(note) : NULL;
+    char kept[160];
+    s1 = set_bind_tail(s1, kept, sizeof kept);
     int h1 = set_text_h(s1, &ss_semibold_21, w), h2 = s2 ? set_text_h(s2, &ss_regular_16, w) : 0;
     int body = h1 + (s2 ? SL_SP_XS + h2 : 0), h = LV_MAX(SET_ROW_H, body + 2 * SET_PAD_V), y = (h - body) / 2;
     lv_obj_t *r = set_row_box(g, h);
     lv_obj_t *l = text(r, label, &ss_semibold_21, C_TEXT);
+    lv_label_set_text(l, s1);
     lv_obj_set_width(l, w);
     lv_label_set_long_mode(l, LV_LABEL_LONG_WRAP);
     set_align(l);
@@ -606,6 +676,9 @@ static lv_obj_t *opt_chips(lv_obj_t *c, const char *const *names, int n, int sel
         lv_obj_set_style_bg_opa(chip, LV_OPA_COVER, 0);
         press_motion(chip);
         lv_obj_t *l = text(chip, names[i], &ss_semibold_18, C_TEXT);
+        /* a Hebrew or Arabic name that starts with a Latin word ("DAC ב-USB") reads from the right all the same */
+        for (const unsigned char *q = (const unsigned char *)lv_label_get_text(l); set_rtl() && *q; q++)
+            if (*q >= 0xd6 && *q <= 0xdb) { lv_obj_set_style_base_dir(l, LV_BASE_DIR_RTL, 0); break; }
         lv_obj_center(l);
         sl_label_deep(l);
         on_click(chip, opt_chip_cb, (void *)(intptr_t)i);
@@ -1298,6 +1371,18 @@ static void system_page(void)
 static void appearance_page(void)
 {
     lv_obj_t *p, *body = page_new("Customization", &p);
+    if (santa_month())   /* not everyone keeps Christmas: the switch is there in December only */
+    {
+        /* its line's last two words kept together in whatever language it is in: "screen", "הנעילה" and
+         * "verrouillé" each sat alone on a line of their own */
+        static char line[240];
+        const char *tr = sl_tr("Snow on the home screen and Santa on the lock screen");
+        const char *sp = strrchr(tr, ' ');
+        if (sp && sp != strchr(tr, ' ') && strlen(tr) + 2 < sizeof line)
+            snprintf(line, sizeof line, "%.*s\xc2\xa0%s", (int)(sp - tr), tr, sp + 1);
+        else strlcpy(line, tr, sizeof line);
+        set_switch(set_group(body, "December"), "Happy Holiday mode", line, global_settings.sloppy_holiday != 0, holiday_apply);
+    }
     set_hub(body, set_custom_sections, ARRAYLEN(set_custom_sections), set_custom_entries, ARRAYLEN(set_custom_entries));
     page_push(p);
 }
@@ -1694,6 +1779,12 @@ static void snd_mono(int on)
     snd_channels_apply(on);
     if (snd_width_row) lv_obj_update_flag(snd_width_row, LV_OBJ_FLAG_HIDDEN, on);   /* one channel has no width */
 }
+/* left and right swapped, on top of mono or the width (lib/rbcodec/dsp/channel_mode.c) */
+static void snd_swap(int on)
+{
+    global_settings.sloppy_swap_channels = on;
+    channel_mode_set_swap(on);
+}
 static void snd_width_row_deleted(lv_event_t *e) { (void)e; snd_width_row = NULL; }
 /* Crossfeed: Rockbox's own (Meier's), or its custom one, where the listener
  * sets how loud each ear's own side stays, how much of the other side comes
@@ -1847,6 +1938,205 @@ static const struct opt_slider snd_cf_direct_o = { snd_cf_direct, fmt_half_db, t
                                snd_cf_hf_o = { snd_cf_hf, fmt_half_db, true, -32 },
                                snd_cf_cut_o = { snd_cf_cut, fmt_cf_hz, true, 7 };
 
+/* Your headphones, your sound: each output (the jack, the USB DAC, each
+ * pair of Bluetooth headphones by its address) keeps its own EQ, headphone
+ * profile, crossfeed and impulse response, in sound-by-output.txt. One met
+ * for the first time keeps the sound on now, so nothing changes until it
+ * is tuned. The file's first line names the output the live settings are
+ * for. Off (Equalizer > Each output its own sound): one sound for all. */
+#define SND_OUT_FILE ROCKBOX_DIR "/sloppy/sound-by-output.txt"
+#define SND_OUT_MAX 12
+#define SND_OUT_NUMS (8 + EQ_NUM_BANDS * 4)
+struct snd_out
+{
+    char key[18];                           /* "jack", "usb" or a Bluetooth address */
+    char profile[64], ir[64];
+    int n[SND_OUT_NUMS];
+};
+static struct snd_out snd_outs[SND_OUT_MAX];
+static int snd_n_outs;
+static char snd_out_live[18];               /* the output the settings in use are for */
+static bool snd_out_read;
+static void snd_out_capture(struct snd_out *o, const char *key)
+{
+    eq_profile_load();
+    strlcpy(o->key, key, sizeof o->key);
+    strlcpy(o->profile, eq_profile, sizeof o->profile);
+    strlcpy(o->ir, (const char *)global_settings.sloppy_ir_file, sizeof o->ir);
+    int *n = o->n;
+    *n++ = global_settings.eq_enabled;
+    *n++ = global_settings.eq_precut;
+    *n++ = global_settings.crossfeed;
+    *n++ = global_settings.crossfeed_direct_gain;
+    *n++ = global_settings.crossfeed_cross_gain;
+    *n++ = global_settings.crossfeed_hf_attenuation;
+    *n++ = global_settings.crossfeed_hf_cutoff;
+    *n++ = global_settings.sloppy_ir_on;
+    for (int i = 0; i < EQ_NUM_BANDS; i++)
+    {
+        const struct eq_band_setting *b = &global_settings.eq_band_settings[i];
+        *n++ = b->cutoff; *n++ = b->q; *n++ = b->gain; *n++ = b->type;
+    }
+}
+static void snd_out_put(const struct snd_out *o)
+{
+    const int *n = o->n;
+    global_settings.eq_enabled = *n++ != 0;
+    global_settings.eq_precut = *n++;
+    global_settings.crossfeed = *n++;
+    global_settings.crossfeed_direct_gain = *n++;
+    global_settings.crossfeed_cross_gain = *n++;
+    global_settings.crossfeed_hf_attenuation = *n++;
+    global_settings.crossfeed_hf_cutoff = *n++;
+    global_settings.sloppy_ir_on = *n++;
+    for (int i = 0; i < EQ_NUM_BANDS; i++)
+    {
+        struct eq_band_setting *b = &global_settings.eq_band_settings[i];
+        b->cutoff = *n++; b->q = *n++; b->gain = *n++; b->type = *n++;
+    }
+    strlcpy((char *)global_settings.sloppy_ir_file, o->ir, sizeof global_settings.sloppy_ir_file);
+    eq_profile_save(o->profile);
+    eq_apply_all();
+    dsp_set_crossfeed_type(global_settings.crossfeed);
+    dsp_set_crossfeed_direct_gain(global_settings.crossfeed_direct_gain);
+    snd_cf_cross_apply();
+    ir_apply(NULL);                         /* a file gone from the card: nothing runs, as at start */
+    if (eq_page_obj)                        /* the Equalizer open: it shows the sound that came on */
+    {
+        if (eq_sw) lv_obj_set_state(eq_sw, LV_STATE_CHECKED, global_settings.eq_enabled);
+        eq_refresh();
+    }
+    settings_save();
+}
+static bool snd_out_same(const struct snd_out *a, const struct snd_out *b)
+{
+    return !memcmp(a->n, b->n, sizeof a->n) && !strcmp(a->profile, b->profile) && !strcmp(a->ir, b->ir);
+}
+static void snd_out_load(void)
+{
+    static char b[SND_OUT_MAX * 480];
+    snd_out_read = true;
+    snd_n_outs = 0;
+    snd_out_live[0] = '\0';
+    int fd = open(SND_OUT_FILE, O_RDONLY);
+    ssize_t got = fd >= 0 ? read(fd, b, sizeof b - 1) : -1;
+    if (fd >= 0) close(fd);
+    if (got <= 0) return;
+    b[got] = '\0';
+    char *line = b, *next;
+    next = line + strcspn(line, "\n");
+    if (*next) *next++ = '\0';
+    strlcpy(snd_out_live, line, sizeof snd_out_live);
+    for (line = next; *line && snd_n_outs < SND_OUT_MAX; line = next)
+    {
+        next = line + strcspn(line, "\n");
+        if (*next) *next++ = '\0';
+        /* key, profile, impulse response, then the numbers, tab apart */
+        char *f[4];
+        int k = 0;
+        for (char *s = line; k < 4; k++)
+        {
+            f[k] = s;
+            if (k == 3) break;
+            s = strchr(s, '\t');
+            if (!s) break;
+            *s++ = '\0';
+        }
+        if (k < 3 || !f[0][0]) continue;
+        struct snd_out *o = &snd_outs[snd_n_outs];
+        strlcpy(o->key, f[0], sizeof o->key);
+        strlcpy(o->profile, f[1], sizeof o->profile);
+        strlcpy(o->ir, f[2], sizeof o->ir);
+        char *q = f[3];
+        int i = 0;
+        for (; i < SND_OUT_NUMS; i++)
+        {
+            char *end;
+            long v = strtol(q, &end, 10);
+            if (end == q) break;
+            o->n[i] = (int)v;
+            q = end;
+        }
+        if (i == SND_OUT_NUMS) snd_n_outs++;
+    }
+}
+static void snd_out_write(void)
+{
+    static char b[SND_OUT_MAX * 480];
+    int len = snprintf(b, sizeof b, "%s\n", snd_out_live);
+    for (int k = 0; k < snd_n_outs && len < (int)sizeof b; k++)
+    {
+        const struct snd_out *o = &snd_outs[k];
+        len += snprintf(b + len, sizeof b - len, "%s\t%s\t%s\t", o->key, o->profile, o->ir);
+        for (int i = 0; i < SND_OUT_NUMS && len < (int)sizeof b; i++)
+            len += snprintf(b + len, sizeof b - len, "%d%s", o->n[i], i + 1 < SND_OUT_NUMS ? " " : "\n");
+    }
+    if (len >= (int)sizeof b) { sl_log("sound by output: too long, not saved"); return; }
+    mkdir(ROCKBOX_DIR "/sloppy");
+    int fd = open(SND_OUT_FILE ".tmp", O_WRONLY | O_CREAT | O_TRUNC, 0666);
+    bool ok = fd >= 0 && write(fd, b, len) == len && fsync(fd) == 0;
+    if (fd >= 0 && close(fd) < 0) ok = false;
+    if (!ok || rename(SND_OUT_FILE ".tmp", SND_OUT_FILE) < 0) { remove(SND_OUT_FILE ".tmp"); sl_log("sound by output: not saved"); }
+}
+static struct snd_out *snd_out_find(const char *key)
+{
+    for (int k = 0; k < snd_n_outs; k++) if (!strcmp(snd_outs[k].key, key)) return &snd_outs[k];
+    return NULL;
+}
+/* the sound in use, kept for its output: the oldest other output gives way */
+static void snd_out_keep(const char *key)
+{
+    struct snd_out *o = snd_out_find(key);
+    if (!o)
+    {
+        if (snd_n_outs == SND_OUT_MAX)
+        {
+            memmove(&snd_outs[0], &snd_outs[1], (SND_OUT_MAX - 1) * sizeof snd_outs[0]);
+            snd_n_outs--;
+        }
+        o = &snd_outs[snd_n_outs++];
+    }
+    else if (o != &snd_outs[snd_n_outs - 1])   /* the last used goes last, the oldest first */
+    {
+        struct snd_out t = *o;
+        memmove(o, o + 1, (size_t)(&snd_outs[snd_n_outs - 1] - o) * sizeof *o);
+        o = &snd_outs[snd_n_outs - 1];
+        *o = t;
+    }
+    snd_out_capture(o, key);
+}
+/* From the Bluetooth watch (sl_bt_volume_follow), every pass: the output
+ * now. A change keeps the sound for the one left and brings back the new
+ * one's, if it has one of its own that differs. */
+static void snd_out_follow(const char *key)
+{
+    if (!snd_out_read)
+    {
+        snd_out_load();
+        if (!snd_out_live[0]) strlcpy(snd_out_live, key, sizeof snd_out_live);
+    }
+    if (!strcmp(snd_out_live, key)) return;
+    if (!global_settings.sloppy_sound_by_output) { strlcpy(snd_out_live, key, sizeof snd_out_live); return; }
+    snd_out_keep(snd_out_live);
+    const struct snd_out *now = &snd_outs[snd_n_outs - 1], *want = snd_out_find(key);
+    strlcpy(snd_out_live, key, sizeof snd_out_live);
+    if (want && !snd_out_same(want, now))
+    {
+        struct snd_out w = *want;           /* snd_out_put saves settings; keep a copy apart from the table */
+        snd_out_put(&w);
+        sl_log("sound by output: %s's own EQ and crossfeed", !strcmp(key, "jack") ? "the jack" : !strcmp(key, "usb") ? "the USB DAC" : "a pair of headphones");
+        if (!global_settings.sloppy_untouched)   /* held back: nothing to hear yet */
+            toast(!strcmp(key, "jack") ? "Your sound for the jack" : !strcmp(key, "usb") ? "Your sound for the USB DAC"
+                                                                                           : "Your sound for these headphones");
+    }
+    snd_out_write();
+}
+static void snd_by_output(int on)
+{
+    global_settings.sloppy_sound_by_output = on;
+    if (on && snd_out_read) { snd_out_keep(snd_out_live); snd_out_write(); }   /* from now, the sound on is this output's */
+}
+
 static void rg_type(int i)
 {
     static const int types[] = { REPLAYGAIN_OFF, REPLAYGAIN_TRACK, REPLAYGAIN_ALBUM, REPLAYGAIN_SHUFFLE };
@@ -1880,7 +2170,8 @@ static void speed_set(int pct)
         global_settings.timestretch_enabled = true;
         dsp_timestretch_enable(true);
     }
-    dsp_set_timestretch((int32_t)pct * PITCH_SPEED_PRECISION);
+    if (!global_settings.sloppy_untouched)   /* held at 1x: kept for when it ends */
+        dsp_set_timestretch((int32_t)pct * PITCH_SPEED_PRECISION);
     global_status.resume_speed = (int32_t)pct * PITCH_SPEED_PRECISION;   /* settings_startup restores it */
     status_save(true);
 }
@@ -1891,6 +2182,12 @@ static void speed_next(void)
     speed_set(speed_steps[i % ARRAYLEN(speed_steps)]);
 }
 static void speed_chip(int i) { speed_set(speed_steps[i]); }
+/* the speed chosen, also while Untouched plays at 1x */
+static int speed_kept_pct(void)
+{
+    if (!global_settings.sloppy_untouched) return speed_pct();
+    return (int)((global_status.resume_speed + PITCH_SPEED_PRECISION / 2) / PITCH_SPEED_PRECISION);
+}
 
 /* volume: the limit and a fixed level at power-on, as a share of the range */
 static int vol_from_pct(int p) { return volume_from_pct(p); }
@@ -1951,6 +2248,7 @@ static void vol_boot_fixed(int on)
 static void vol_boot_row_deleted(lv_event_t *e) { (void)e; vol_boot_row = NULL; }
 static void vol_rows_deleted(lv_event_t *e) { (void)e; vol_limit_row = vol_step_row = NULL; }
 static int vol_edit_step(void) { return sl_out_step(vol_edit_out); }
+static void lo_held_show(void);
 /* the sliders show the chosen output's own values */
 static void vol_edit_pick(int i)
 {
@@ -1965,15 +2263,107 @@ static void vol_edit_pick(int i)
         lv_label_set_text(lv_obj_get_child(rows[k], 1), b);
         lv_slider_set_value(lv_obj_get_child(rows[k], 2), vals[k], LV_ANIM_OFF);
     }
+    lo_held_show();                      /* Line out holds the jack's, not the others' */
 }
 
 /* output level on the R1's own headphone jack */
-#ifndef FIIO_M6_LINUX
 static void out_gain(int i) { global_settings.sloppy_gain = i; setvol(); }
 static void out_digital_max(int on) { global_settings.sloppy_digital_max = on; setvol(); }
 static void out_dsd_gain(int on) { global_settings.sloppy_dsd_gain = on; }
-#endif
 static void out_dither(int on) { global_settings.dithering_enabled = on; dsp_dither_enable(on); }
+
+/* Rows the two switches below hold, while the Sound page is open */
+static lv_obj_t *lo_sw, *lo_held[5], *ut_held[12], *ut_line;
+static int ut_n;
+static void snd_held_deleted(lv_event_t *e)
+{
+    (void)e;
+    lo_sw = ut_line = NULL;
+    memset(lo_held, 0, sizeof lo_held);
+    ut_n = 0;
+}
+/* Line out: the jack at full level for an amplifier or powered speakers
+ * (setvol, and the DAC at 0 dB in hibylinux_codec.c), the volume fixed.
+ * It asks first, since headphones would be very loud, and keeps the jack's
+ * level, which comes back when it ends. Bluetooth and the USB DAC keep
+ * their own volume. */
+static void lo_held_show(void)
+{
+    bool on = global_settings.sloppy_line_out;
+    set_held(lo_held[0], on && vol_edit_out == SL_OUT_JACK);   /* the jack's maximum and step */
+    set_held(lo_held[1], on && vol_edit_out == SL_OUT_JACK);
+    for (int i = 2; i < (int)ARRAYLEN(lo_held); i++) set_held(lo_held[i], on);   /* power-on, gain, digital maximum */
+}
+/* Line out ends: the jack's kept level back. Also at power-on and before
+ * Reset all settings, so the jack never starts at full level unasked
+ * (headphones may be in it by then). The caller sets the volume. */
+static void line_out_end(void)
+{
+    int v = global_status.sloppy_line_out_volume;
+    if (!sl_volume_valid(v)) v = volume_from_pct(SL_BT_FIRST_VOLUME_PCT);   /* none kept: half, never full */
+    global_settings.sloppy_line_out = 0;
+    if (global_status.sloppy_volume_on_bt == SL_OUT_JACK) global_status.volume = v;
+    else global_status.sloppy_jack_volume = v;
+    global_status.sloppy_line_out_volume = 1;
+}
+static void line_out_set(bool on)
+{
+    bool jack = global_status.sloppy_volume_on_bt == SL_OUT_JACK;
+    if (on == (global_settings.sloppy_line_out != 0)) return;
+    if (on)
+    {
+        global_status.sloppy_line_out_volume = jack ? global_status.volume : global_status.sloppy_jack_volume;
+        global_settings.sloppy_line_out = 1;
+    }
+    else line_out_end();
+    setvol();
+    statusbar_update();
+    if (settings_save() != 0) toast_warn("Could not save settings");
+    if (lo_sw) lv_obj_set_state(lo_sw, LV_STATE_CHECKED, on);
+    lo_held_show();
+}
+static void line_out_keep_cb(lv_event_t *e) { (void)e; page_pop(); }
+static void line_out_go_cb(lv_event_t *e) { (void)e; line_out_set(true); page_pop(); }
+static void out_line_out(int on)
+{
+    if (!on) { line_out_set(false); return; }
+    if (lo_sw) lv_obj_remove_state(lo_sw, LV_STATE_CHECKED);   /* on only after the yes */
+    lv_obj_t *p, *body = page_new("Line out?", &p);
+    set_confirm(body, "Line out",
+                "The jack plays at full level and the volume buttons stop working until you turn this off. "
+                "Headphones would be very loud.",
+                "Keep it off", "Your volume stays as it is", line_out_keep_cb,
+                "Turn on line out", "For an amplifier or speakers", line_out_go_cb, false);
+    page_push(p);
+}
+
+/* Untouched: one switch holds back everything in the player that changes
+ * the music: the DSP's stages and dither (dsp_set_untouched), the crossfade
+ * (pcmbuf.c), bass and treble (tone_shelves_apply) and the speed. No
+ * setting changes, so each comes back as it was. A book or a podcast keeps
+ * its own speed. */
+static void ut_held_show(void)
+{
+    bool on = global_settings.sloppy_untouched;
+    for (int i = 0; i < ut_n; i++) set_held(ut_held[i], on);
+    if (ut_line) lv_obj_update_flag(lv_obj_get_parent(ut_line), LV_OBJ_FLAG_HIDDEN, !on);
+}
+static void sl_untouched_apply(void)
+{
+    bool on = global_settings.sloppy_untouched;
+    dsp_set_untouched(on);
+    tone_shelves_apply();
+    if (global_settings.timestretch_enabled && !sl_book_now())
+        dsp_set_timestretch(on || global_status.resume_speed <= 0 ? PITCH_SPEED_100 : global_status.resume_speed);
+    ut_held_show();
+}
+static void snd_untouched(int on)
+{
+    global_settings.sloppy_untouched = on;
+    sl_untouched_apply();
+    sl_log("untouched %s", on ? "on" : "off");
+}
+static void ut_hold(lv_obj_t *o) { if (o && ut_n < (int)ARRAYLEN(ut_held)) ut_held[ut_n++] = o; }
 
 /* The CS43131's own digital filter, set through the driver's "Digital
  * Filter" control. Only the responses the driver accepts are offered. */
@@ -1982,8 +2372,6 @@ static int dac_filters(void)
 {
 #ifdef SIMULATOR
     return 5;
-#elif defined(FIIO_M6_LINUX)
-    return 0; /* M6 has no verified DAC filter control. */
 #else
     return hiby_dac_filter_count();
 #endif
@@ -1999,8 +2387,6 @@ static bool dac_has_nos(void)
 {
 #ifdef SIMULATOR
     return true;
-#elif defined(FIIO_M6_LINUX)
-    return false;
 #else
     return hiby_dac_has_nos();
 #endif
@@ -2008,7 +2394,7 @@ static bool dac_has_nos(void)
 static void dac_nos(int on)
 {
     global_settings.sloppy_dac_nos = on;
-#if !defined(SIMULATOR) && !defined(FIIO_M6_LINUX)
+#ifndef SIMULATOR
     hiby_dac_set_nos(on);
 #endif
     if (dac_filter_row) lv_obj_update_flag(dac_filter_row, LV_OBJ_FLAG_HIDDEN, on);
@@ -2021,27 +2407,13 @@ static void fmt_khz(char *b, int n, unsigned long hz)
     if (hz % 1000) snprintf(b, n, "%lu.%lu kHz", hz / 1000, hz % 1000 / 100);
     else snprintf(b, n, "%lu kHz", hz / 1000);
 }
-/* The M6 exposes the jack only as a switch: state 0 is nothing plugged in.
- * This says what is known and never claims a route it cannot see. */
-#ifdef FIIO_M6_LINUX
-#include "fiio_m6/button-fiio-m6.h"
-#endif
-static void m6_output_text(char *b, size_t n)
-{
-    if (m6_headphones_inserted()) strlcpy(b, "Output: wired headphones, 16-bit into the M6 DAC.", n);
-    else strlcpy(b, "Output: nothing plugged into the headphone jack.", n);
-}
 static void signal_path_text(char *b, int n)
 {
     struct mp3entry *id3 = (audio_status() & AUDIO_STATUS_PLAY) ? audio_current_track() : NULL;
     if (!id3 || !id3->frequency)
     {
-#ifdef FIIO_M6_LINUX
-        strlcpy(b, "Nothing playing. Each song opens the M6 output at its own sample rate.", n);
-#else
         strlcpy(b, "Nothing playing. Each song opens the DAC at its own sample rate, "
                    "from 44.1 up to 192 kHz, so nothing is converted on the way.", n);
-#endif
         return;
     }
     char src[20], out[20];
@@ -2064,18 +2436,22 @@ static void signal_path_text(char *b, int n)
     if (len < 0 || len >= n) return;
     b[len++] = '\n';
     b[len] = '\0';
-    if (sl_bt_known && sl_bt_state.routed)
+    bool held = global_settings.sloppy_untouched;
+    if (held && sl_bt_known && sl_bt_state.routed)
+        strlcpy(b + len, sl_tr("Untouched, then re-encoded by Bluetooth."), n - len);
+    else if (sl_bt_known && sl_bt_state.routed)
     {
         if (sl_bt_state.codec[0]) snprintf(b + len, n - len, sl_tr("Then over Bluetooth as %s."), sl_bt_state.codec);
         else strlcpy(b + len, sl_tr("Then over Bluetooth."), n - len);
     }
+    else if (held && id3->codectype == AFMT_DSD)
+        strlcpy(b + len, sl_tr("DSD is still converted to PCM."), n - len);
+    else if (held && id3->frequency == rate)   /* resampled, the line above has said so */
+        strlcpy(b + len, sl_tr("Untouched: a 16-bit file reaches the DAC bit for bit. 24-bit files are rounded "
+                               "to 16 bits, the most the player's audio path takes."), n - len);
     else
-#ifdef FIIO_M6_LINUX
-        m6_output_text(b + len, n - len);
-#else
         strlcpy(b + len, sl_tr("Then 16-bit into the CS43131, which sets the volume "
                                "itself and drives the headphone jack."), n - len);
-#endif
 }
 static void signal_path_tick(lv_timer_t *t)
 {
@@ -2099,12 +2475,10 @@ static void tone_snd_row_deleted(lv_event_t *e) { (void)e; tone_snd_row = NULL; 
 static void sound_page(void)
 {
     lv_obj_t *p, *body = page_new("Sound", &p);
+    lv_obj_add_event_cb(p, snd_held_deleted, LV_EVENT_DELETE, NULL);
     /* what is changed most first; how the sound gets to the DAC last */
     lv_obj_t *c;
     c = opt_card(body, "Volume", NULL);
-#ifdef FIIO_M6_LINUX
-    vol_edit_out = SL_OUT_JACK;
-#else
     vol_edit_out = global_status.sloppy_volume_on_bt;
 #ifdef HAVE_HOST_USB_AUDIO
     static const char *const out_names[] = { "Headphone jack", "Bluetooth", "USB DAC" };
@@ -2113,59 +2487,70 @@ static void sound_page(void)
 #endif
     if (vol_edit_out < 0 || vol_edit_out >= (int)ARRAYLEN(out_names)) vol_edit_out = SL_OUT_JACK;
     opt_chips(c, out_names, ARRAYLEN(out_names), vol_edit_out, vol_edit_pick);
-#endif
     vol_limit_row = opt_slider(c, "Maximum volume", 10, 100, sl_out_limit_pct(vol_edit_out), &vol_limit_o);
     vol_step_row = opt_slider(c, "Volume button step", 1, 10, vol_edit_step(), &vol_step_o);
     lv_obj_add_event_cb(vol_limit_row, vol_rows_deleted, LV_EVENT_DELETE, NULL);
-#ifdef FIIO_M6_LINUX
-    opt_note(body, "M6 headphone jack; the boot audio route owns the DAC and Rockbox adjusts PCM volume.");
-#elif defined(HAVE_HOST_USB_AUDIO)
+#ifdef HAVE_HOST_USB_AUDIO
     opt_note(body, "Each output keeps its own level, maximum and button step, and the player changes over as Bluetooth headphones come and go. As a USB DAC it starts at least 30 dB below full scale.");
 #else
     opt_note(body, "Each output keeps its own maximum and button step, and the player changes over as Bluetooth headphones come and go.");
 #endif
-    c = opt_card(body, "Power-on", NULL);
+    lo_held[0] = vol_limit_row;
+    lo_held[1] = vol_step_row;
+    c = lo_held[2] = opt_card(body, "Power-on", NULL);
     bool fixed = global_settings.sloppy_boot_volume >= 0;
     opt_switch(c, "Fixed power-on volume", fixed, vol_boot_fixed);
     vol_boot_row = opt_slider(c, "Power-on volume", 0, 100, fixed ? global_settings.sloppy_boot_volume : volume_pct(), &vol_boot_o);
     lv_obj_add_event_cb(vol_boot_row, vol_boot_row_deleted, LV_EVENT_DELETE, NULL);
     lv_obj_update_flag(vol_boot_row, LV_OBJ_FLAG_HIDDEN, !fixed);
 
-#ifndef FIIO_M6_LINUX
     c = opt_card(body, "Output", NULL);
+    lo_sw = set_switch(c, "Line out", "Full level on the headphone jack, for an amplifier or powered speakers. "
+                                      "The volume stays fixed while it's on.", global_settings.sloppy_line_out, out_line_out);
     static const char *const gain_names[] = { "Low gain", "High gain" };
-    opt_chips(c, gain_names, 2, global_settings.sloppy_gain ? 1 : 0, out_gain);
-    opt_switch(c, "Maximum digital volume", global_settings.sloppy_digital_max, out_digital_max);
+    lo_held[3] = opt_chips(c, gain_names, 2, global_settings.sloppy_gain ? 1 : 0, out_gain);
+    lo_held[4] = lv_obj_get_parent(opt_switch(c, "Maximum digital volume", global_settings.sloppy_digital_max, out_digital_max));
     opt_switch(c, "DSD gain compensation (+6 dB)", global_settings.sloppy_dsd_gain, out_dsd_gain);
-#endif
+    lo_held_show();
+
+    c = opt_card(body, NULL, NULL);   /* no heading: it only said the row's own name again */
+    set_switch(c, "Untouched", "Plays the file exactly as it is: nothing in the player changes the sound. "
+                               "Volume and balance stay; the DAC sets them itself.", global_settings.sloppy_untouched, snd_untouched);
+    ut_line = set_text(c, "Held back: EQ, Tone tuning, bass and treble, ReplayGain, speed, mono, swap, stereo width, "
+                          "crossfeed, impulse response, dither and crossfade. Each comes back as it was when you turn this off.", C_SUB);
 
     c = opt_card(body, "Tone", NULL);
     tone_snd_row = set_row(c, LV_SYMBOL_AUDIO, 0xf0602f, "Tone tuning", tone_row_text(), 0x2001f);
     lv_obj_add_event_cb(tone_snd_row, tone_snd_row_deleted, LV_EVENT_DELETE, NULL);
+    ut_hold(tone_snd_row);
 #ifdef AUDIOHW_HAVE_BASS
-    opt_slider(c, "Bass", sound_min(SOUND_BASS), sound_max(SOUND_BASS), global_settings.bass, &snd_bass_o);
+    ut_hold(opt_slider(c, "Bass", sound_min(SOUND_BASS), sound_max(SOUND_BASS), global_settings.bass, &snd_bass_o));
 #endif
 #ifdef AUDIOHW_HAVE_TREBLE
-    opt_slider(c, "Treble", sound_min(SOUND_TREBLE), sound_max(SOUND_TREBLE), global_settings.treble, &snd_treble_o);
+    ut_hold(opt_slider(c, "Treble", sound_min(SOUND_TREBLE), sound_max(SOUND_TREBLE), global_settings.treble, &snd_treble_o));
 #endif
     opt_slider(c, "Balance", sound_min(SOUND_BALANCE), sound_max(SOUND_BALANCE), global_settings.balance, &snd_balance_o);
 
 
     c = opt_card(body, "ReplayGain", NULL);
+    ut_hold(c);
     static const char *const rg_names[] = { "Off", "Track", "Album", "Smart" };
     opt_chips(c, rg_names, 4, rg_choice(), rg_type);
     opt_slider(c, "Preamp", -12, 12, global_settings.replaygain_settings.preamp / 10, &rg_preamp_o);
     opt_switch(c, "Prevent clipping", global_settings.replaygain_settings.noclip, rg_noclip);
 
     c = opt_card(body, "Playback speed", NULL);
+    ut_hold(c);
     static const char *const speed_names[] = { "0.75x", "1x", "1.25x", "1.5x", "2x" };
     int sel = 1;
     for (int i = 0; i < (int)ARRAYLEN(speed_steps); i++)
-        if (speed_steps[i] == speed_pct()) sel = i;
+        if (speed_steps[i] == speed_kept_pct()) sel = i;
     opt_chips(c, speed_names, ARRAYLEN(speed_steps), sel, speed_chip);
 
     c = opt_card(body, "Soundfield", NULL);
+    ut_hold(c);
     opt_switch(c, "Mono", global_settings.channel_config == SOUND_CHAN_MONO, snd_mono);
+    opt_switch(c, "Swap left and right", global_settings.sloppy_swap_channels, snd_swap);
     snd_width_row = opt_slider(c, "Stereo width", sound_min(SOUND_STEREO_WIDTH), sound_max(SOUND_STEREO_WIDTH),
                                global_settings.stereo_width, &snd_width_o);
     lv_obj_add_event_cb(snd_width_row, snd_width_row_deleted, LV_EVENT_DELETE, NULL);
@@ -2186,11 +2571,7 @@ static void sound_page(void)
     }
 
     /* the DAC: NOS and its filter (each when the driver has it) and dither, together */
-#ifdef FIIO_M6_LINUX
-    c = opt_card(body, "Audio processing", NULL);
-#else
     c = opt_card(body, "DAC", NULL);
-#endif
     bool nos = dac_has_nos();
     if (nos) set_switch(c, "NOS", "Turns off the DAC's oversampling filter", global_settings.sloppy_dac_nos, dac_nos);
 #ifdef AUDIOHW_HAVE_FILTER_ROLL_OFF
@@ -2204,7 +2585,8 @@ static void sound_page(void)
         lv_obj_update_flag(dac_filter_row, LV_OBJ_FLAG_HIDDEN, nos && global_settings.sloppy_dac_nos);
     }
 #endif
-    opt_switch(c, "Dither to 16-bit", global_settings.dithering_enabled, out_dither);
+    ut_hold(lv_obj_get_parent(opt_switch(c, "Dither to 16-bit", global_settings.dithering_enabled, out_dither)));
+    ut_held_show();                      /* the held rows dim, the held line shows */
 
     signal_path_card(body);
     page_push(p);
@@ -2633,7 +3015,9 @@ static void mu_arrange_page(void)
     page_push(p);
 }
 
-/* Arrange apps and games: the Cards home's list, dragged into order */
+/* Arrange apps and games: the home's list, dragged into order; a tap or the
+ * eye hides one from the home screen, or shows it again, as Arrange Music
+ * does (an owner: "How to hide or remove games? I don't want them.") */
 static struct sdl haa;
 static void haa_fill(void);
 static void haa_move(struct sdl *d, int a, int b)
@@ -2703,6 +3087,7 @@ static void ha_arrange_page(void)
 static void tp_clock(int h24) { global_settings.timeformat = h24 ? 0 : 1; statusbar_update(); }
 static void tp_clock_pos(int pos) { global_settings.sloppy_clock_pos = pos; statusbar_update(); }
 static void tp_battery(int on) { global_settings.battery_display = on; statusbar_update(); }
+static void tp_sleep(int on) { global_settings.sloppy_deep_sleep = on; }
 static const int tp_off_minutes[] = { 0, 5, 10, 15, 30, 60 };
 static void tp_poweroff(int i)
 {
@@ -2766,6 +3151,8 @@ static void time_power_page(void)
     for (int i = 0; i < (int)ARRAYLEN(tp_off_minutes); i++)
         if (tp_off_minutes[i] == global_settings.poweroff) sel = i;
     opt_chips(c, off_names, ARRAYLEN(tp_off_minutes), sel, tp_poweroff);
+    opt_switch(c, "Sleep when the screen is off", global_settings.sloppy_deep_sleep != 0, tp_sleep);
+    opt_note(body, "Dark and silent for five minutes, the player sleeps and uses far less battery. The power key wakes it, a tap does not.");
 
     c = set_group(body, "In the car");
     set_link(c, LV_SYMBOL_CHARGE, 0x2d7ff0, "Car mode", set_v_car(), tp_car_cb, NULL);
@@ -3052,19 +3439,24 @@ static void scr_apply(void);
 /* Applied once when GabagoolOS starts. */
 static void settings_startup(void)
 {
+    if (global_settings.repeat_mode == REPEAT_AB) global_settings.repeat_mode = REPEAT_OFF;   /* A-B markers die with the power */
     sl_text_step = global_settings.sloppy_text_size;
     if (sl_text_step < 0 || sl_text_step >= SL_TEXT_STEPS) sl_text_step = 0;
     wifi_startup();
     sloppy_boot_mark("wifi");            /* this step took 1.6 s of a start (26 Nov): which part? */
     if (scr_any()) scr_apply();
+    bool line_out_was = global_settings.sloppy_line_out;
+    if (line_out_was) line_out_end();    /* off at power-on: asked again before the jack goes to full level */
     sl_out_volume_startup();
     sl_bt_volume_startup();
+    if (line_out_was) setvol();
 #if defined(HAVE_HIBY_BLUETOOTH) && !defined(SIMULATOR)
     sl_bt_startup();                     /* left on: back on, and the last headphones looked for */
 #endif
     sloppy_boot_mark("bluetooth");
     tone_apply_all();                    /* Tone tuning and the EQ's preamp ride on what Rockbox set up */
     ir_apply(NULL);                      /* and the impulse response, when one was in use */
+    channel_mode_set_swap(global_settings.sloppy_swap_channels);
     sloppy_boot_mark("tone");
     if (global_settings.sloppy_boot_volume >= 0)
     {
@@ -3074,6 +3466,7 @@ static void settings_startup(void)
     /* the speed last chosen; Rockbox restores it only from its own menus */
     if (global_status.resume_speed != PITCH_SPEED_100 && global_settings.timestretch_enabled)
         dsp_set_timestretch(global_status.resume_speed);
+    if (global_settings.sloppy_untouched) sl_untouched_apply();   /* everything held back, as it was left */
 #ifdef BUTTON_WAKE_SWALLOWS
     button_set_wake_swallows(!global_settings.sloppy_keys_dark);
 #endif

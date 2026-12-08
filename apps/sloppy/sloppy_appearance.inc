@@ -209,12 +209,13 @@ static void wallpaper_nexus_tap_at(int x, int y)
 
 static void wallpaper_nexus_tap_cb(lv_event_t *e)
 {
-    if (wallpaper_id(false) != 8) return;
     lv_indev_t *indev = lv_indev_active();
     if (!indev) return;
     lv_point_t point;
     lv_area_t area;
     lv_indev_get_point(indev, &point);
+    snow_puff(point.x, point.y);
+    if (wallpaper_id(false) != 8) return;
     lv_obj_get_coords(lv_event_get_current_target(e), &area);
     wallpaper_nexus_tap_at(point.x - area.x1, point.y - area.y1);
 }

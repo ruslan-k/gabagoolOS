@@ -28,6 +28,9 @@ extern void led_hw_on(void);
 extern void led_hw_off(void);
 extern void led_hw_charging(void);
 extern void led_hw_charged(void);
+#ifdef HIBY_R1
+extern void led_hw_power(bool cable);   /* a cable is in or out: the charging light */
+#endif
 
 #endif /* HAVE_GENERAL_PURPOSE_LED */
 

@@ -8,6 +8,7 @@ static bool sv_shown(void);
 static void sv_touch_down(void);
 static bool car_keeps_lit(void);          /* car mode (sloppy_car.inc) */
 static bool sl_power_running;
+static uint32_t sl_sleep_woke_ms;          /* sleep when dark lit the screen on waking (sloppy.c) */
 static bool sl_power_suspended;
 static bool sl_power_wake_pending;
 static int sl_power_applied_mode = -1, sl_power_applied_level = -1;
@@ -286,6 +287,7 @@ static void sl_power_set_drawing(bool on)
 
 /* What woke a dark screen, and when it went dark: for the log, so a tap
  * that stopped waking it (minutes in, Tap to wake on) shows up there */
+static void santa_wake(const char *by);   /* sloppy_santa.inc */
 static const char *sl_power_by = "something";
 static uint32_t sl_power_dark_ms;
 static void sl_power_apply(void)
@@ -316,11 +318,13 @@ static void sl_power_apply(void)
         else if (sl_power_applied_mode >= 0)
             sl_log("power: %s -> %s", names[sl_power_applied_mode], names[sl_power.mode]);
         if (sl_power.mode == SL_POWER_DARK) sl_power_dark_ms = sl_ms();
+        const char *woken_by = sl_power_by;
         sl_power_by = "something";
         bool was_locked = sl_power_applied_mode >= SL_POWER_LOCKED;
         if (sl_power_applied_mode >= 0 && was_locked != sl_power_is_locked())
             sfx_play(was_locked ? SFX_UI_UNLOCK : SFX_UI_LOCK);
         sl_power_overlay_show(sl_power_is_locked());
+        if (was_dark && sl_power.mode == SL_POWER_LOCKED) santa_wake(woken_by);
         if (sl_power.mode == SL_POWER_DARK)
         {
             sl_power_wake_pending = false;
@@ -693,6 +697,11 @@ static bool sl_power_filter_button(long btn)
         }
         return true;
     }
+    /* the press that woke the system from suspend arrives cut in half,
+     * or the person presses again because nothing seemed to happen (on
+     * our R1 the press came through 1 to 3.6 s after the wake): the
+     * screen is lit already, so for 4 s the key does nothing more */
+    if (key == BUTTON_POWER && sl_sleep_woke_ms && sl_ms() - sl_sleep_woke_ms < 4000) return true;
     if (key == BUTTON_POWER)
     {
         /* with the slider up, a press of its own puts it away; the hold

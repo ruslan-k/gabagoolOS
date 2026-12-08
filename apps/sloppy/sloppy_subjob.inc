@@ -9,7 +9,13 @@
  * The password is the token's only ingredient: each request carries
  * md5(password + salt) and a new salt (or the OpenSubsonic API key the
  * server offers), and the password itself is never logged or sent, except
- * to a server that takes no tokens over HTTPS, the API's old way. */
+ * to a server that takes no tokens over HTTPS, the API's old way.
+ *
+ * Jellyfin and Emby speak their own API (the sj_jf_ part below): the
+ * password goes once, to sign in, and what is kept is the key the server
+ * gives back, sent in a header (in the address only for a download, which
+ * wget fetches). Their answers fill the same lists, so the pages, the
+ * cache and everything after are the same for all three. */
 #include "sloppy_subsonic.h"
 #include "sloppy_lastfm_state.h"           /* MD5 */
 
@@ -44,7 +50,7 @@ struct sj_song {
     char *f[SF_N];                        /* f[0] is the block */
 };
 struct sj_dl { struct sj_song s; unsigned session; bool pin; uint32_t est_kb; };
-struct sj_srv { struct sl_sub_server pub; char secret[160]; };
+struct sj_srv { struct sl_sub_server pub; char secret[160]; char uid[40], dev[20]; };   /* Jellyfin's and Emby's: the user's id, ours */
 struct sj_pin { uint32_t server; uint8_t kind; char id[48], name[96]; int n; char *ids; };   /* ids: NUL separated */
 struct sj_scrob { uint32_t server, when; bool sub; char id[48]; };
 struct sj_job {
@@ -138,6 +144,19 @@ static void sj_salt(char out[17])
     unsigned char b[8];
     for (int i = 0; i < 8; i++) { x ^= x << 13; x ^= x >> 17; x ^= x << 5; b[i] = (unsigned char)(x >> 8) ^ (unsigned char)(++k * 37); }
     sj_hex(out, b, 8);
+}
+/* a JSON string's inside: quotes, backslashes and control characters escaped */
+static void sj_json_str(char *out, size_t n, const char *s)
+{
+    size_t k = 0;
+    for (; s && *s && k + 7 < n; s++)
+    {
+        unsigned char c = (unsigned char)*s;
+        if (c == '"' || c == '\\') { out[k++] = '\\'; out[k++] = (char)c; }
+        else if (c < 32) k += (size_t)snprintf(out + k, n - k, "\\u%04x", c);
+        else out[k++] = (char)c;
+    }
+    out[k] = '\0';
 }
 void sl_sub_token(const char *secret, const char *salt, char out[33])
 {
@@ -454,10 +473,14 @@ static void sj_srv_load(void)
         snprintf(v->pub.user, sizeof v->pub.user, "%s", pj_next(&f));
         int flags = atoi(pj_next(&f));
         v->pub.api_key = flags & 1; v->pub.plain = flags & 2; v->pub.open = flags & 4;
+        v->pub.family = flags & 8 ? SL_SUB_JELLYFIN : flags & 16 ? SL_SUB_EMBY : SL_SUB_SUBSONIC;
         snprintf(v->pub.kind, sizeof v->pub.kind, "%s", pj_next(&f));
         snprintf(v->pub.version, sizeof v->pub.version, "%s", pj_next(&f));
         snprintf(v->pub.name, sizeof v->pub.name, "%s", pj_next(&f));
-        if (v->pub.id && v->pub.url[0] && sj_unhex(v->secret, sizeof v->secret, pj_next(&f))) sj.n_srv++;
+        const char *hex = pj_next(&f);
+        snprintf(v->uid, sizeof v->uid, "%s", pj_next(&f));    /* an older line has neither: "" */
+        snprintf(v->dev, sizeof v->dev, "%s", pj_next(&f));
+        if (v->pub.id && v->pub.url[0] && sj_unhex(v->secret, sizeof v->secret, hex)) sj.n_srv++;
     }
     memset(b, 0, len);
     free(b);
@@ -476,9 +499,10 @@ static bool sj_srv_save(void)
         const struct sj_srv *v = &sj.srv[i];
         char a[4][200], hex[2 * sizeof v->secret + 1];
         sj_hex(hex, (const unsigned char *)v->secret, strlen(v->secret));
-        pj_add(&o, "%08x\t%s\t%s\t%d\t%s\t%s\t%s\t%s\n", (unsigned)v->pub.id, v->pub.url, pj_f(v->pub.user, a[0], sizeof a[0]),
-               (v->pub.api_key ? 1 : 0) | (v->pub.plain ? 2 : 0) | (v->pub.open ? 4 : 0), pj_f(v->pub.kind, a[1], 24),
-               pj_f(v->pub.version, a[2], 16), pj_f(v->pub.name, a[3], sizeof a[3]), hex);
+        pj_add(&o, "%08x\t%s\t%s\t%d\t%s\t%s\t%s\t%s\t%s\t%s\n", (unsigned)v->pub.id, v->pub.url, pj_f(v->pub.user, a[0], sizeof a[0]),
+               (v->pub.api_key ? 1 : 0) | (v->pub.plain ? 2 : 0) | (v->pub.open ? 4 : 0) |
+               (v->pub.family == SL_SUB_JELLYFIN ? 8 : v->pub.family == SL_SUB_EMBY ? 16 : 0), pj_f(v->pub.kind, a[1], 24),
+               pj_f(v->pub.version, a[2], 16), pj_f(v->pub.name, a[3], sizeof a[3]), hex, v->uid, v->dev);
         memset(hex, 0, sizeof hex);
     }
     bool ok = false;
@@ -741,6 +765,427 @@ static bool sj_pinned_song(uint32_t server, const char *id)
     return false;
 }
 
+/* ---------------------------------------------------------------- Jellyfin and Emby
+ * One API, two names for its headers. Every list asks /Items (or
+ * /Artists, /Playlists/<id>/Items) and its answer, {"Items":[...],
+ * "TotalRecordCount":n}, is read as it comes into the same sl_sub_list
+ * the Subsonic answers fill. The key goes in a header; a download, which
+ * wget fetches and which takes no header, carries it in its address.
+ * Pictures need no key on either. */
+#define SJ_JF_VER "1.1"
+#define SJ_JF_F "&Fields=ChildCount&EnableImageTypes=Primary&ImageTypeLimit=1&EnableUserData=true"
+enum { SJF_NONE, SJF_INFO, SJF_AUTH, SJF_LIST };
+struct sj_jfb {
+    struct sl_sub_list *l;
+    int mode, kind;                       /* kind: what a list's items are when they don't say */
+    bool head, got_head;                  /* the first item is the list's head (an album's, a playlist's) */
+    int item_d;                           /* the item open: its depth */
+    struct sl_sub_item cur;
+    bool aa, aa_id, prim, al_prim;        /* the item's album artist seen, by name and id; its own picture; its album's */
+    long total;
+    char product[32], version[16], id[40];   /* /System/Info/Public */
+    char token[160], uid[40];             /* a sign-in's */
+    char raw[96];                         /* an error's words */
+    size_t rawn;
+};
+struct sj_jf_sink { struct sj_json j; struct sj_jfb b; };
+static bool sj_list_room(struct sl_sub_list *l);
+static void sjf_open(void *cb, struct sj_json *j)
+{
+    struct sj_jfb *b = cb;
+    int d = j->d;
+    if (b->mode != SJF_LIST || b->item_d || d != 3 || !j->st[d].obj || j->st[d - 1].obj || strcmp(j->st[d].name, "Items")) return;
+    b->item_d = d;
+    memset(&b->cur, 0, sizeof b->cur);
+    b->cur.kind = (uint8_t)b->kind;
+    b->aa = b->aa_id = b->prim = b->al_prim = false;
+}
+static void sjf_close(void *cb, struct sj_json *j)
+{
+    struct sj_jfb *b = cb;
+    if (!b->item_d || j->d != b->item_d) return;
+    b->item_d = 0;
+    struct sl_sub_item *it = &b->cur;
+    struct sl_sub_list *l = b->l;
+    /* its picture: a song's is its album's when the album has one (one cover, not one a song) */
+    if (b->al_prim && it->album_id && (it->kind == SL_SUB_SONG || !b->prim)) it->cover = it->album_id;
+    else if (b->prim) it->cover = it->id;
+    if (!it->kind || !it->id) return;
+    if (b->head) { if (!b->got_head) { l->head = *it; b->got_head = true; } return; }
+    if (l->n >= SL_SUB_LIST_MAX || !sj_list_room(l)) return;
+    l->it[l->n++] = *it;
+}
+/* "mov,mp4,m4a,m4b,3gp" is an m4a; else the first */
+static void sjf_suffix(char *out, size_t n, const char *v)
+{
+    char b[64];
+    snprintf(b, sizeof b, ",%s,", v);
+    if (strstr(b, ",m4a,")) { snprintf(out, n, "m4a"); return; }
+    snprintf(out, n, "%.*s", (int)strcspn(v, ","), v);
+}
+static void sjf_field(struct sj_jfb *b, const char *k, const char *v)
+{
+    struct sl_sub_list *l = b->l;
+    struct sl_sub_item *it = &b->cur;
+    long num = atol(v);
+    if (!strcmp(k, "Id")) it->id = sj_pool(l, v);
+    else if (!strcmp(k, "Name")) it->title = sj_pool(l, v);
+    else if (!strcmp(k, "Type"))
+        it->kind = (uint8_t)(!strcmp(v, "Audio") ? SL_SUB_SONG : !strcmp(v, "MusicAlbum") ? SL_SUB_ALBUM :
+                             !strcmp(v, "MusicArtist") ? SL_SUB_ARTIST : !strcmp(v, "Playlist") ? SL_SUB_PLAYLIST : 0);
+    else if (!strcmp(k, "AlbumArtist")) { it->artist = sj_pool(l, v); b->aa = true; }
+    else if (!strcmp(k, "Album")) it->album = sj_pool(l, v);
+    else if (!strcmp(k, "AlbumId")) it->album_id = sj_pool(l, v);
+    else if (!strcmp(k, "AlbumPrimaryImageTag")) b->al_prim = v[0] != '\0';
+    else if (!strcmp(k, "IndexNumber")) it->track = (uint16_t)(num > 0 && num < 65535 ? num : 0);
+    else if (!strcmp(k, "ParentIndexNumber")) it->disc = (uint16_t)(num > 0 && num < 65535 ? num : 0);
+    else if (!strcmp(k, "ProductionYear")) it->year = (uint16_t)(num > 0 && num < 65535 ? num : 0);
+    else if (!strcmp(k, "RunTimeTicks"))
+    {
+        /* ten million a second, past 2^31 for a song of four minutes: long long, and no floats */
+        long long t = strtoll(v, NULL, 10) / 10000000LL;
+        it->dur = (uint32_t)(t > 0 && t < 0x7fffffffLL ? t : 0);
+    }
+    else if (!strcmp(k, "ChildCount") || !strcmp(k, "AlbumCount") || !strcmp(k, "SongCount"))
+    { if (num > 0) it->count = (uint16_t)(num < 65535 ? num : 65535); }
+    else if (!strcmp(k, "Container")) { char x[24]; sjf_suffix(x, sizeof x, v); it->suffix = sj_pool(l, x); }
+}
+/* a key or an id from the server goes into headers, paths and our file: only what such a thing is made of */
+static bool sjf_clean(const char *v) { for (; *v; v++) if (!isalnum((unsigned char)*v) && !strchr("-_.", *v)) return false; return true; }
+static void sjf_value(void *cb, struct sj_json *j, const char *v, bool quoted)
+{
+    struct sj_jfb *b = cb;
+    int d = j->d;
+    const char *k = j->st[d].obj ? j->st[d].key : j->st[d].name;
+    if (!quoted && !strcmp(v, "null")) return;
+    if (d == 1)
+    {
+        if (b->mode == SJF_INFO && !strcmp(k, "ProductName")) snprintf(b->product, sizeof b->product, "%s", v);
+        else if (b->mode == SJF_INFO && !strcmp(k, "Version")) snprintf(b->version, sizeof b->version, "%s", v);
+        else if (b->mode == SJF_INFO && !strcmp(k, "Id")) snprintf(b->id, sizeof b->id, "%s", v);
+        else if (b->mode == SJF_AUTH && !strcmp(k, "AccessToken") && sjf_clean(v)) snprintf(b->token, sizeof b->token, "%s", v);
+        else if (!strcmp(k, "TotalRecordCount")) b->total = atol(v);
+        return;
+    }
+    if (b->mode == SJF_AUTH && d == 2 && j->st[d].obj && !strcmp(j->st[d].name, "User") && !strcmp(k, "Id") && sjf_clean(v))
+        snprintf(b->uid, sizeof b->uid, "%s", v);
+    if (!b->item_d || d < b->item_d) return;
+    struct sl_sub_item *it = &b->cur;
+    const char *in = j->st[d].name;
+    if (d == b->item_d) sjf_field(b, k, v);
+    else if (d == b->item_d + 1 && j->st[d].obj && !strcmp(in, "UserData") && !strcmp(k, "IsFavorite")) it->starred = !strcmp(v, "true");
+    else if (d == b->item_d + 1 && j->st[d].obj && !strcmp(in, "ImageTags") && !strcmp(k, "Primary")) b->prim = v[0] != '\0';
+    else if (d == b->item_d + 1 && !j->st[d].obj && !strcmp(in, "Artists") && !b->aa && !it->artist) it->artist = sj_pool(b->l, v);
+    else if (d == b->item_d + 2 && j->st[d].obj && !strcmp(k, "Id"))
+    {
+        /* the artist to open from it: the first album artist, else the first of the song's own */
+        if (!strcmp(in, "AlbumArtists") && !b->aa_id) { it->artist_id = sj_pool(b->l, v); b->aa_id = true; }
+        else if (!strcmp(in, "ArtistItems") && !it->artist_id) it->artist_id = sj_pool(b->l, v);
+    }
+}
+static bool sjf_sink(void *ctx, const char *data, size_t n)
+{
+    struct sj_jf_sink *m = ctx;
+    if (m->b.rawn + 1 < sizeof m->b.raw)
+    {
+        size_t k = n < sizeof m->b.raw - 1 - m->b.rawn ? n : sizeof m->b.raw - 1 - m->b.rawn;
+        memcpy(m->b.raw + m->b.rawn, data, k);
+        m->b.rawn += k;
+        m->b.raw[m->b.rawn] = '\0';
+    }
+    sj_feed(&m->j, NULL, data, n);
+    return !m->j.bad;
+}
+/* who we are, and the key when there is one: Jellyfin's header, or Emby's two */
+static void sj_jf_auth(char *out, size_t n, const struct sj_srv *s, bool key)
+{
+    bool emby = s->pub.family == SL_SUB_EMBY;
+    snprintf(out, n, "%s: %s Client=\"GabagoolOS\", Device=\"HiBy R1\", DeviceId=\"%s\", Version=\"" SJ_JF_VER "\"%s%s%s\r\n%s%s%s",
+             emby ? "X-Emby-Authorization" : "Authorization", emby ? "Emby" : "MediaBrowser", s->dev,
+             key && !emby ? ", Token=\"" : "", key && !emby ? s->secret : "", key && !emby ? "\"" : "",
+             key && emby ? "X-Emby-Token: " : "", key && emby ? s->secret : "", key && emby ? "\r\n" : "");
+}
+/* one request, read as it comes into *b; the error. why: the server's words when it refused */
+static int sj_jf_call(const struct sj_srv *s, const char *method, const char *path, const char *body, bool key, struct sj_jfb *b,
+                      char *why, size_t wn)
+{
+    char url[1200], hdr[600];
+    if (snprintf(url, sizeof url, "%s%s", s->pub.url, path) >= (int)sizeof url) return SL_SUB_E_ADDRESS;
+    struct sj_jf_sink *m = calloc(1, sizeof *m);
+    if (!m) return SL_SUB_E_NOMEM;
+    sj_jf_auth(hdr, sizeof hdr, s, key);
+    m->b = *b;
+    m->j.cb = &m->b;
+    m->j.cb_open = sjf_open;
+    m->j.cb_close = sjf_close;
+    m->j.cb_value = sjf_value;
+    struct sl_net_req r;
+    memset(&r, 0, sizeof r);
+    r.method = method; r.url = url; r.ua = SL_SUB_UA; r.headers = hdr; r.body = body;
+    r.timeout_ms = 20000; r.stop = &sj.stop_job; r.sink = sjf_sink; r.ctx = m;
+    int status = sl_net_http_req(&r);
+    memset(hdr, 0, sizeof hdr);
+    memset(url, 0, sizeof url);
+    if (m->j.in_lit) sj_lit_end(&m->j, NULL);
+    int err = status >= 200 && status < 300 ? SL_SUB_OK : status == 401 || status == 403 ? SL_SUB_E_AUTH :
+              status == 404 ? SL_SUB_E_NOTFOUND : status < 0 ? SL_SUB_E_NET : SL_SUB_E_SERVER;
+    if (why && wn)
+    {
+        /* a line of plain words, not a page or JSON, cut back to a whole letter */
+        const char *t = m->b.raw;
+        while (*t == ' ' || *t == '\r' || *t == '\n') t++;
+        size_t k = err == SL_SUB_E_SERVER && *t != '{' && *t != '<' ? strcspn(t, "\r\n") : 0;
+        if (k >= wn) k = wn - 1;
+        while (k && ((unsigned char)t[k] & 0xc0) == 0x80) k--;
+        snprintf(why, wn, "%.*s", (int)k, t);
+    }
+    *b = m->b;
+    memset(m, 0, sizeof *m);              /* a sign-in's answer holds the key */
+    free(m);
+    return err;
+}
+/* Jellyfin 10.9 moved the user's id from the path to the query; the old paths may go */
+static bool sj_jf_new(const struct sj_srv *s)
+{
+    int a = 0, b = 0;
+    return s->pub.family == SL_SUB_JELLYFIN && sscanf(s->pub.version, "%d.%d", &a, &b) == 2 && (a > 10 || (a == 10 && b >= 9));
+}
+/* who it is: /System/Info/Public, at the address or under /emby (Emby behind its own path); false: neither */
+static bool sj_jf_probe(struct sj_srv *t, int *err)
+{
+    for (int pass = 0; pass < 2; pass++)
+    {
+        struct sj_jfb b;
+        memset(&b, 0, sizeof b);
+        b.mode = SJF_INFO;
+        *err = sj_jf_call(t, "GET", pass ? "/emby/System/Info/Public" : "/System/Info/Public", NULL, false, &b, NULL, 0);
+        if (*err == SL_SUB_E_NET) return false;
+        if (*err || !b.version[0] || !b.id[0]) continue;
+        size_t ul = strlen(t->pub.url);
+        if (pass && snprintf(t->pub.url + ul, sizeof t->pub.url - ul, "/emby") >= (int)(sizeof t->pub.url - ul)) { *err = SL_SUB_E_ADDRESS; return false; }
+        bool jf = strstr(b.product, "Jellyfin") != NULL;
+        t->pub.open = false;
+        t->pub.family = jf ? SL_SUB_JELLYFIN : SL_SUB_EMBY;
+        snprintf(t->pub.kind, sizeof t->pub.kind, "%s", jf ? "Jellyfin" : "Emby");
+        snprintf(t->pub.version, sizeof t->pub.version, "%s", b.version);
+        return true;
+    }
+    *err = SL_SUB_E_NOTSUB;
+    return false;
+}
+/* signed in: with the password (typed, or a Subsonic server's being moved here) the server's key comes
+ * back for it; with none, the saved key is tried. t->secret is the key after; the password is wiped.
+ * keep: the key is saved after. A sign-in on a device ends that device's older keys on the server, the
+ * saved one too, so one that is not kept (Test connection) goes as a device of its own and signs out */
+static int sj_jf_signin(struct sj_srv *t, bool typed, bool keep)
+{
+    int err;
+    if (typed && !keep) memset(t->dev, 0, sizeof t->dev);
+    if (!t->dev[0]) sj_salt(t->dev);      /* our device id, kept for good: two players on one account stay two */
+    if (!sj_jf_probe(t, &err)) return err;
+    if (!typed)
+    {
+        if (!t->uid[0] || !t->secret[0]) return SL_SUB_E_AUTH;
+        char p[120], u[100];
+        lj_enc(u, sizeof u, t->uid);
+        snprintf(p, sizeof p, "/Users/%s", u);
+        struct sj_jfb b;
+        memset(&b, 0, sizeof b);
+        return sj_jf_call(t, "GET", p, NULL, true, &b, NULL, 0) == SL_SUB_OK ? SL_SUB_OK : SL_SUB_E_AUTH;
+    }
+    char u[200], pw[400], body[700];
+    sj_json_str(u, sizeof u, t->pub.user);
+    sj_json_str(pw, sizeof pw, t->secret);
+    snprintf(body, sizeof body, "{\"Username\":\"%s\",\"Pw\":\"%s\"}", u, pw);
+    memset(pw, 0, sizeof pw);
+    memset(t->secret, 0, sizeof t->secret);
+    struct sj_jfb *b = calloc(1, sizeof *b);
+    if (!b) { memset(body, 0, sizeof body); return SL_SUB_E_NOMEM; }
+    b->mode = SJF_AUTH;
+    err = sj_jf_call(t, "POST", "/Users/AuthenticateByName", body, false, b, NULL, 0);
+    memset(body, 0, sizeof body);
+    if (!err && (!b->token[0] || !b->uid[0])) err = SL_SUB_E_SERVER;
+    if (!err)
+    {
+        snprintf(t->secret, sizeof t->secret, "%s", b->token);
+        snprintf(t->uid, sizeof t->uid, "%s", b->uid);
+    }
+    memset(b, 0, sizeof *b);
+    if (!err && !keep) sj_jf_call(t, "POST", "/Sessions/Logout", "", true, b, NULL, 0);
+    free(b);
+    return err;
+}
+/* a list call into l: a page of items, or (head) the first as the list's own */
+static int sj_jf_items(const struct sj_srv *s, const char *path, int kind, bool head, struct sl_sub_list *l, long *total)
+{
+    struct sj_jfb *b = calloc(1, sizeof *b);
+    if (!b) return SL_SUB_E_NOMEM;
+    b->l = l;
+    b->mode = SJF_LIST;
+    b->kind = kind;
+    b->head = head;
+    int err = sj_jf_call(s, "GET", path, NULL, true, b, l->why, sizeof l->why);
+    if (!err && head && !b->got_head) err = SL_SUB_E_NOTFOUND;
+    if (total) *total = b->total;
+    free(b);
+    return err;
+}
+/* Recently played: the songs played last, folded into their albums in that order */
+static int sj_jf_recent(const struct sj_srv *s, const char *u, struct sl_sub_list *l)
+{
+    char p[600];
+    snprintf(p, sizeof p, "/Items?UserId=%s&IncludeItemTypes=Audio&Recursive=true&Filters=IsPlayed&SortBy=DatePlayed"
+             "&SortOrder=Descending&Limit=200" SJ_JF_F, u);
+    struct sl_sub_list *t = calloc(1, sizeof *t);
+    if (!t) return SL_SUB_E_NOMEM;
+    int err = sj_jf_items(s, p, SL_SUB_SONG, false, t, NULL);
+    for (int i = 0; !err && i < t->n && l->n < SL_SUB_PAGE_N; i++)
+    {
+        const struct sl_sub_item *x = &t->it[i];
+        const char *al = sl_sub_s(t, x->album_id);
+        bool seen = !al[0];
+        for (int k = 0; k < l->n && !seen; k++) seen = !strcmp(sl_sub_s(l, l->it[k].id), al);
+        if (seen || !sj_list_room(l)) continue;
+        struct sl_sub_item *it = &l->it[l->n++];
+        memset(it, 0, sizeof *it);
+        it->kind = SL_SUB_ALBUM;
+        it->id = sj_pool(l, al);
+        it->title = sj_pool(l, sl_sub_s(t, x->album));
+        it->artist = sj_pool(l, sl_sub_s(t, x->artist));
+        it->artist_id = sj_pool(l, sl_sub_s(t, x->artist_id));
+        it->cover = x->cover ? sj_pool(l, sl_sub_s(t, x->cover)) : 0;
+        it->year = x->year;
+    }
+    sl_sub_list_free(t);
+    free(t);
+    return err;
+}
+/* the job's list from a Jellyfin or Emby server (Subsonic's: sj_call) */
+static int sj_jf_list(const struct sj_srv *s, const struct sj_job *j, struct sl_sub_list *l)
+{
+    char p[900], a[300], u[100];
+    lj_enc(a, sizeof a, j->arg);
+    lj_enc(u, sizeof u, s->uid);
+    long total = 0;
+    int err = SL_SUB_E_SERVER;
+    switch (j->what)
+    {
+        case SL_SUB_Q_ARTISTS:
+            snprintf(p, sizeof p, "/Artists/AlbumArtists?UserId=%s&SortBy=SortName&Limit=%d" SJ_JF_F, u, SL_SUB_LIST_MAX);
+            return sj_jf_items(s, p, SL_SUB_ARTIST, false, l, NULL);
+        case SL_SUB_Q_ARTIST: case SL_SUB_Q_ALBUM: case SL_SUB_Q_PLAYLIST:
+            /* the head first (its name, cover, year), then what is in it */
+            snprintf(p, sizeof p, "/Items?UserId=%s&Ids=%s" SJ_JF_F, u, a);
+            if ((err = sj_jf_items(s, p, 0, true, l, NULL))) return err;
+            if (j->what == SL_SUB_Q_ARTIST)
+                snprintf(p, sizeof p, "/Items?UserId=%s&AlbumArtistIds=%s&IncludeItemTypes=MusicAlbum&Recursive=true"
+                         "&SortBy=ProductionYear,SortName" SJ_JF_F, u, a);
+            else if (j->what == SL_SUB_Q_ALBUM)
+                snprintf(p, sizeof p, "/Items?UserId=%s&ParentId=%s&IncludeItemTypes=Audio&Recursive=true"
+                         "&SortBy=ParentIndexNumber,IndexNumber,SortName&Limit=%d" SJ_JF_F, u, a, SL_SUB_LIST_MAX);
+            else snprintf(p, sizeof p, "/Playlists/%s/Items?UserId=%s&Limit=%d" SJ_JF_F, a, u, SL_SUB_LIST_MAX);
+            err = sj_jf_items(s, p, j->what == SL_SUB_Q_ARTIST ? SL_SUB_ALBUM : SL_SUB_SONG, false, l, NULL);
+            if (!err && j->what != SL_SUB_Q_ARTIST && !l->head.count) l->head.count = (uint16_t)l->n;
+            return err;
+        case SL_SUB_Q_ALBUMS:
+        {
+            if (!strcmp(j->arg, "recent")) return j->offset ? SL_SUB_OK : sj_jf_recent(s, u, l);
+            const char *by = !strcmp(j->arg, "newest") ? "&SortBy=DateCreated,SortName&SortOrder=Descending" :
+                             !strcmp(j->arg, "random") ? "&SortBy=Random" :
+                             !strcmp(j->arg, "starred") ? "&Filters=IsFavorite&SortBy=SortName" : "&SortBy=SortName";
+            snprintf(p, sizeof p, "/Items?UserId=%s&IncludeItemTypes=MusicAlbum&Recursive=true%s&StartIndex=%d&Limit=%d" SJ_JF_F,
+                     u, by, j->offset, SL_SUB_PAGE_N);
+            err = sj_jf_items(s, p, SL_SUB_ALBUM, false, l, &total);
+            l->more = !err && (long)j->offset + l->n < total && l->n > 0;
+            return err;
+        }
+        case SL_SUB_Q_PLAYLISTS:
+            snprintf(p, sizeof p, "/Items?UserId=%s&IncludeItemTypes=Playlist&MediaTypes=Audio&Recursive=true&SortBy=SortName" SJ_JF_F, u);
+            return sj_jf_items(s, p, SL_SUB_PLAYLIST, false, l, NULL);
+        case SL_SUB_Q_SEARCH: case SL_SUB_Q_STARRED:
+        {
+            /* artists, albums, songs: as many as Subsonic's search3 gives (starred: all) */
+            bool fav = j->what == SL_SUB_Q_STARRED;
+            char q[360];
+            snprintf(q, sizeof q, fav ? "Filters=IsFavorite" : "SearchTerm=%s", a);
+            snprintf(p, sizeof p, "/Artists?UserId=%s&%s&Limit=%d" SJ_JF_F, u, q, fav ? 500 : 10);
+            if ((err = sj_jf_items(s, p, SL_SUB_ARTIST, false, l, NULL))) return err;
+            snprintf(p, sizeof p, "/Items?UserId=%s&%s&IncludeItemTypes=MusicAlbum&Recursive=true&Limit=%d" SJ_JF_F, u, q, fav ? 500 : 20);
+            if ((err = sj_jf_items(s, p, SL_SUB_ALBUM, false, l, NULL))) return err;
+            snprintf(p, sizeof p, "/Items?UserId=%s&%s&IncludeItemTypes=Audio&Recursive=true&Limit=%d" SJ_JF_F, u, q, fav ? 500 : 40);
+            return sj_jf_items(s, p, SL_SUB_SONG, false, l, NULL);
+        }
+    }
+    return err;
+}
+/* the formats Rockbox plays as they are; another comes made into an MP3 */
+static bool sj_jf_playable(const char *ext)
+{
+    static const char *const ok[] = { "flac", "mp3", "ogg", "oga", "opus", "m4a", "m4b", "aac", "wav", "aif", "aiff", "ape", "wv",
+                                      "mpc", "wma", "dsf", "dff" };
+    for (size_t i = 0; ext && i < sizeof ok / sizeof ok[0]; i++) if (!strcasecmp(ext, ok[i])) return true;
+    return false;
+}
+/* a song's address, from the file it is to become (its name was chosen by the quality when it was
+ * asked for): the server's own file when that is it, else the "universal" one, which sends it as it
+ * is when it fits and makes it smaller (an MP3 or an Opus) when not. suffix: the server's file's */
+static bool sj_jf_dl_url(char *out, size_t n, const struct sj_srv *s, const char *id, const char *suffix, const char *rel)
+{
+    char i[160], k[400];
+    lj_enc(i, sizeof i, id);
+    lj_enc(k, sizeof k, s->secret);
+    const char *key = s->pub.family == SL_SUB_EMBY ? "api_key" : "ApiKey", *ext = strrchr(rel, '.');
+    ext = ext ? ext + 1 : "";
+    int r;
+    if (!strcasecmp(ext, suffix) && sj_jf_playable(suffix))
+        r = snprintf(out, n, "%s/Audio/%s/stream?static=true&%s=%s", s->pub.url, i, key, k);
+    else
+    {
+        bool opus = !strcasecmp(ext, "opus");
+        r = snprintf(out, n, "%s/Audio/%s/universal?Container=%s&AudioCodec=%s&TranscodingContainer=%s&TranscodingProtocol=http"
+                     "&MaxStreamingBitrate=%d&%s=%s", s->pub.url, i, opus ? "opus" : "mp3", opus ? "opus" : "mp3",
+                     opus ? "ogg" : "mp3", opus ? 128000 : 320000, key, k);
+    }
+    memset(k, 0, sizeof k);
+    return r > 0 && r < (int)n;
+}
+/* a song's file's ending, as it will come: what the server makes, or the file's own */
+static const char *sj_jf_ext(const char *suffix, int quality)
+{
+    if (quality == SL_SUB_Q_OPUS) return "opus";
+    if (quality == SL_SUB_Q_MP3 || !sj_jf_playable(suffix)) return "mp3";
+    return suffix;
+}
+/* a star on or off; a play counted (Jellyfin takes the time as ISO 8601, Emby as yyyyMMddHHmmss) */
+static int sj_jf_star(const struct sj_srv *s, const char *id, bool on)
+{
+    char p[300], i[160], u[100];
+    lj_enc(i, sizeof i, id);
+    lj_enc(u, sizeof u, s->uid);
+    if (sj_jf_new(s)) snprintf(p, sizeof p, "/UserFavoriteItems/%s?UserId=%s", i, u);
+    else snprintf(p, sizeof p, "/Users/%s/FavoriteItems/%s", u, i);
+    struct sj_jfb b;
+    memset(&b, 0, sizeof b);
+    return sj_jf_call(s, on ? "POST" : "DELETE", p, on ? "" : NULL, true, &b, NULL, 0);
+}
+static int sj_jf_played(const struct sj_srv *s, const char *id, uint32_t when)
+{
+    char p[340], i[160], u[100], d[32];
+    lj_enc(i, sizeof i, id);
+    lj_enc(u, sizeof u, s->uid);
+    time_t w = (time_t)when;
+    struct tm tm;
+    memset(&tm, 0, sizeof tm);
+    gmtime_r(&w, &tm);
+    snprintf(d, sizeof d, s->pub.family == SL_SUB_EMBY ? "%04d%02d%02d%02d%02d%02d" : "%04d-%02d-%02dT%02d%%3A%02d%%3A%02dZ",
+             tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday, tm.tm_hour, tm.tm_min, tm.tm_sec);
+    if (sj_jf_new(s)) snprintf(p, sizeof p, "/UserPlayedItems/%s?UserId=%s&DatePlayed=%s", i, u, d);
+    else snprintf(p, sizeof p, "/Users/%s/PlayedItems/%s?DatePlayed=%s", u, i, d);
+    struct sj_jfb b;
+    memset(&b, 0, sizeof b);
+    return sj_jf_call(s, "POST", p, "", true, &b, NULL, 0);
+}
+
 /* ---------------------------------------------------------------- downloads */
 static void sj_q_drop(int k)
 {
@@ -848,6 +1293,19 @@ static bool sj_url(char *out, size_t n, const struct sj_srv *s, const char *meth
     memset(auth, 0, sizeof auth);
     return k > 0 && k < (int)n;
 }
+/* a cover's address, px wide at most: Jellyfin's and Emby's need no key */
+static bool sj_art_url(char *out, size_t n, const struct sj_srv *s, const char *cover, int px)
+{
+    char params[200], id[160];
+    lj_enc(id, sizeof id, cover);
+    if (s->pub.family)
+    {
+        int k = snprintf(out, n, "%s/Items/%s/Images/Primary?maxWidth=%d&maxHeight=%d&format=Jpg", s->pub.url, id, px, px);
+        return k > 0 && k < (int)n;
+    }
+    snprintf(params, sizeof params, "id=%s&size=%d", id, px);
+    return sj_url(out, n, s, "getCoverArt", params, false);
+}
 static void sj_dl_start_next(void)
 {
     if (sj.dl_on || !sj.n_q || sj.hold || !sj.online || (sj.dl_retry_at && (int32_t)(sj_ms() - sj.dl_retry_at) < 0)) return;
@@ -872,12 +1330,14 @@ static void sj_dl_start_next(void)
     if (sj.prefs.quality == SL_SUB_Q_MP3) snprintf(params, sizeof params, "id=%s&format=mp3&maxBitRate=320", id);
     else if (sj.prefs.quality == SL_SUB_Q_OPUS) snprintf(params, sizeof params, "id=%s&format=opus&maxBitRate=128", id);
     else snprintf(params, sizeof params, "id=%s&format=raw", id);
-    if (!sj_url(url, sizeof url, s, "stream", params, false) || !sj_dest_real(q->s.f[SF_REL], part, sizeof part, true))
+    bool addr = s->pub.family ? sj_jf_dl_url(url, sizeof url, s, q->s.f[SF_ID], q->s.f[SF_SUFFIX], q->s.f[SF_REL]) :
+                                sj_url(url, sizeof url, s, "stream", params, false);
+    if (!addr || !sj_dest_real(q->s.f[SF_REL], part, sizeof part, true))
     { sj_q_drop(0); return; }
     snprintf(rb, sizeof rb, "%s/%s", sl_sub_folder, q->s.f[SF_REL]);
     char *sl = strrchr(rb, '/');
     if (sl) { *sl = '\0'; pj_mkdirs(rb); }
-    bool started = sl_net_dl_start(&sj.dl, url, SL_SUB_UA, part);
+    bool started = sl_net_dl_start_checked(&sj.dl, url, SL_SUB_UA, part);
     memset(url, 0, sizeof url);
     if (!started) { sj.dl_fails++; sj.dl_retry_at = sj_ms() + 30000; return; }
     sj.dl_on = true;
@@ -904,19 +1364,17 @@ static char *sj_tmp_read(const char *path, size_t cap, size_t *n)
 static void sj_folder_cover(const struct sj_srv *s, const char *rel, const char *cover)
 {
     if (!cover[0]) return;
-    char rb[600], real[700], tmp[720], params[200], id[160], url[1024];
+    char rb[600], real[700], tmp[720], url[1024];
     snprintf(rb, sizeof rb, "%s/%s", sl_sub_folder, rel);
     char *sl = strrchr(rb, '/');
     if (!sl) return;
     snprintf(sl, sizeof rb - (size_t)(sl - rb), "/cover.jpg");
     struct stat st;
     if (!pj_real(real, sizeof real, rb) || !stat(real, &st)) return;
-    lj_enc(id, sizeof id, cover);
-    snprintf(params, sizeof params, "id=%s&size=500", id);
     /* into memory (wget writes where it is told, past the card's guard), then onto the card
      * while it is ours: USB mode can start at any time during the download */
     snprintf(tmp, sizeof tmp, "/tmp/sloppy-sub-cover.part");
-    if (!sj_url(url, sizeof url, s, "getCoverArt", params, false)) return;
+    if (!sj_art_url(url, sizeof url, s, cover, 500)) return;
     pthread_mutex_unlock(&sj_lock);
     int status = sl_net_http_get(url, SL_SUB_UA, NULL, 0, tmp, 15000);
     size_t n = 0;
@@ -1077,8 +1535,9 @@ static void sj_signin(struct sj_job *j)
     int err = SL_SUB_OK;
     pthread_mutex_lock(&sj_lock);
     struct sj_srv *old = j->id ? sj_srv_find(j->id) : NULL;
+    bool typed = j->secret[0] != '\0', keep = j->save && !sj.hold;
     if (!j->secret[0] && old) snprintf(j->secret, sizeof j->secret, "%s", old->secret);
-    if (old) t.pub = old->pub;
+    if (old) { t.pub = old->pub; memcpy(t.uid, old->uid, sizeof t.uid); memcpy(t.dev, old->dev, sizeof t.dev); }
     /* its id, kept: the lock is let go for the pings, and a server removed meanwhile moves the list under old */
     uint32_t old_id = old ? old->pub.id : 0;
     bool had_old = old != NULL;
@@ -1091,11 +1550,15 @@ static void sj_signin(struct sj_job *j)
     t.pub.api_key = t.pub.plain = false;
     struct sj_build b;
     memset(&b, 0, sizeof b);
-    if (!err) err = sj_call(&t, "ping", NULL, false, NULL, &b);
+    /* a Jellyfin or Emby server saved: its own way. Else Subsonic's ping, as ever, and theirs only
+     * when something answers that is not Subsonic (a password typed, or a Subsonic one's) */
+    bool jf = t.pub.family != SL_SUB_SUBSONIC;
+    if (!err && jf) err = sj_jf_signin(&t, typed, keep);
+    else if (!err) err = sj_call(&t, "ping", NULL, false, NULL, &b);
     /* an OpenSubsonic server may take an API key where the password goes: tried when it refuses
      * tokens for this user, or over HTTPS after a wrong password (a key is long; over plain http
      * a mistyped password would travel as it is, so not there) */
-    if (err == SL_SUB_E_TOKEN || (err == SL_SUB_E_AUTH && !strncasecmp(t.pub.url, "https://", 8) && strlen(t.secret) >= 16))
+    if (!jf && (err == SL_SUB_E_TOKEN || (err == SL_SUB_E_AUTH && !strncasecmp(t.pub.url, "https://", 8) && strlen(t.secret) >= 16)))
     {
         struct sj_build x;
         memset(&x, 0, sizeof x);
@@ -1107,7 +1570,7 @@ static void sj_signin(struct sj_job *j)
             else t.pub.api_key = false;
         }
     }
-    if (err == SL_SUB_E_TOKEN && !strncasecmp(t.pub.url, "https://", 8) && sl_net_tls_checked())
+    if (!jf && err == SL_SUB_E_TOKEN && !strncasecmp(t.pub.url, "https://", 8) && sl_net_tls_checked())
     {
         /* no tokens (an LDAP account): the old way, the password itself, only ever over HTTPS that
          * checks who the server is: otherwise anyone in the way could answer "no tokens" to get it */
@@ -1115,14 +1578,16 @@ static void sj_signin(struct sj_job *j)
         if (sj_call(&t, "ping", NULL, false, NULL, &b) == SL_SUB_OK) err = SL_SUB_OK;
         else t.pub.plain = false;
     }
-    if (!err)
+    if (!err && !jf)
     {
         snprintf(t.pub.kind, sizeof t.pub.kind, "%s", b.kind);
         snprintf(t.pub.version, sizeof t.pub.version, "%s", b.version);
         t.pub.open = b.open;
     }
+    else if (!jf && err == SL_SUB_E_NOTSUB) err = sj_jf_signin(&t, true, keep);
     pthread_mutex_lock(&sj_lock);
     sj.st.test_err = err;
+    sj.st.test_family = t.pub.family;
     sj.st.test_api_key = t.pub.api_key;
     sj.st.test_plain = t.pub.plain;
     sj.st.test_open = t.pub.open;
@@ -1361,7 +1826,7 @@ static void sj_list(struct sj_job *j)
     lj_enc(a, sizeof a, j->arg);
     const char *method = NULL;
     p[0] = '\0';
-    switch (j->what)
+    switch (s.pub.family ? 0 : j->what)
     {
         case SL_SUB_Q_ARTISTS: method = "getArtists"; break;
         case SL_SUB_Q_ARTIST: method = "getArtist"; snprintf(p, sizeof p, "id=%s", a); break;
@@ -1372,7 +1837,9 @@ static void sj_list(struct sj_job *j)
         case SL_SUB_Q_SEARCH: method = "search3"; snprintf(p, sizeof p, "query=%s&artistCount=10&albumCount=20&songCount=40", a); break;
         case SL_SUB_Q_STARRED: method = "getStarred2"; break;
     }
-    l.err = method ? sj_call(&s, method, p, false, &l, NULL) : SL_SUB_E_SERVER;
+    bool paged = s.pub.family != SL_SUB_SUBSONIC;      /* Jellyfin's and Emby's say how many there are */
+    if (paged) l.err = sj_jf_list(&s, j, &l);
+    else l.err = method ? sj_call(&s, method, p, false, &l, NULL) : SL_SUB_E_SERVER;
     memset(&s, 0, sizeof s);
     if (l.err == SL_SUB_E_NET && (j->what == SL_SUB_Q_ALBUM || j->what == SL_SUB_Q_PLAYLIST))
     {
@@ -1385,7 +1852,7 @@ static void sj_list(struct sj_job *j)
         pthread_mutex_unlock(&sj_lock);
         l.err = e ? SL_SUB_E_NET : SL_SUB_OK;
     }
-    if (!l.err && j->what == SL_SUB_Q_ALBUMS) l.more = l.n >= SL_SUB_PAGE_N;
+    if (!l.err && j->what == SL_SUB_Q_ALBUMS && !paged) l.more = l.n >= SL_SUB_PAGE_N;
 done:
     pthread_mutex_lock(&sj_lock);
     if (!l.err) sj_mark(&l);
@@ -1407,10 +1874,8 @@ static void sj_art(const char *cover)
     if (sv) s = *sv;
     pthread_mutex_unlock(&sj_lock);
     if (!sv || !cover[0]) return;
-    char params[200], id[160], url[1400];
-    lj_enc(id, sizeof id, cover);
-    snprintf(params, sizeof params, "id=%s&size=300", id);
-    bool ok = sj_url(url, sizeof url, &s, "getCoverArt", params, false);
+    char url[1400];
+    bool ok = sj_art_url(url, sizeof url, &s, cover, 300);
     memset(&s, 0, sizeof s);
     if (!ok) return;
     struct pj_mem m = { malloc(SJ_ART_CAP), 0, SJ_ART_CAP };
@@ -1443,7 +1908,8 @@ static void sj_star(struct sj_job *j)
         char p[200], a[160];
         lj_enc(a, sizeof a, j->arg);
         snprintf(p, sizeof p, "%s=%s", j->what == SL_SUB_ALBUM ? "albumId" : j->what == SL_SUB_ARTIST ? "artistId" : "id", a);
-        err = sj_call(&s, j->on ? "star" : "unstar", p, false, NULL, NULL);
+        if (s.pub.family) err = sj_jf_star(&s, j->arg, j->on);
+        else err = sj_call(&s, j->on ? "star" : "unstar", p, false, NULL, NULL);
         memset(&s, 0, sizeof s);
     }
     pthread_mutex_lock(&sj_lock);
@@ -1508,7 +1974,8 @@ static bool sj_scrob_send(void)
     char p[240], a[160];
     lj_enc(a, sizeof a, c.id);
     snprintf(p, sizeof p, "id=%s&time=%llu000&submission=%s", a, (unsigned long long)c.when, c.sub ? "true" : "false");
-    int err = sj_call(&s, "scrobble", p, false, NULL, NULL);
+    /* Jellyfin and Emby: a play counted marks it played, then; "playing now" is not theirs to hear this way */
+    int err = !s.pub.family ? sj_call(&s, "scrobble", p, false, NULL, NULL) : c.sub ? sj_jf_played(&s, c.id, c.when) : SL_SUB_OK;
     memset(&s, 0, sizeof s);
     pthread_mutex_lock(&sj_lock);
     if (err == SL_SUB_E_NET) { sj.scrob_retry_at = sj_ms() + 60000; return false; }
@@ -1884,6 +2351,11 @@ static bool sj_song_of(const struct sl_sub_list *l, int i, struct sj_song *e, in
     const struct sl_sub_item *it = &l->it[i];
     if (it->kind != SL_SUB_SONG || !it->id) return false;
     const char *ext = quality == SL_SUB_Q_MP3 ? "mp3" : quality == SL_SUB_Q_OPUS ? "opus" : sl_sub_s(l, it->suffix);
+    /* Jellyfin's and Emby's: what the server will send (a file Rockbox can't play comes as an MP3); the
+     * cache keeps the server's own kind of file beside it, which says how to ask for it */
+    const struct sj_srv *sv = sj_srv_find(l->server);
+    bool jf = sv && sv->pub.family;
+    if (jf) ext = sj_jf_ext(sl_sub_s(l, it->suffix), quality);
     char a[100], al[100], fn[160], rel[400];
     const char *artist = l->head.kind == SL_SUB_ALBUM && l->head.artist ? sl_sub_s(l, l->head.artist) : sl_sub_s(l, it->artist);
     sl_pod_clean_name(a, sizeof a, artist[0] ? artist : "Unknown artist");
@@ -1899,7 +2371,7 @@ static bool sj_song_of(const struct sl_sub_list *l, int i, struct sj_song *e, in
         snprintf(rel, sizeof rel, "%s/%s/%s %.8s.%s", a, al, fn, sl_sub_s(l, it->id), ext[0] ? ext : "mp3");
     }
     const char *v[SF_N] = { sl_sub_s(l, it->id), sl_sub_s(l, it->album_id), sl_sub_s(l, it->cover), sl_sub_s(l, it->title),
-                            sl_sub_s(l, it->artist), sl_sub_s(l, it->album), ext, rel };
+                            sl_sub_s(l, it->artist), sl_sub_s(l, it->album), jf ? sl_sub_s(l, it->suffix) : ext, rel };
     memset(e, 0, sizeof *e);
     e->server = l->server;
     e->track = it->track;
@@ -2160,9 +2632,11 @@ bool sl_sub_scrobble(const char *path, uint32_t when, bool submission)
     pthread_mutex_lock(&sj_lock);
     sj_scrob_load();
     const struct sj_song *e = sj_cache_rel(path + strlen(sl_sub_folder) + 1);
+    const struct sj_srv *sv = e ? sj_srv_find(e->server) : NULL;
     if (!sj.scrob) sj.scrob = calloc(SJ_SCROB_MAX, sizeof *sj.scrob);
     bool ok = e && sj.scrob;
-    if (ok)
+    bool told = submission || !sv || !sv->pub.family;     /* Jellyfin and Emby hear only plays counted */
+    if (ok && told)
     {
         /* a "playing now" is worth nothing later: only the latest waits */
         if (!submission)
@@ -2241,6 +2715,25 @@ int sl_sub_test_parse(const char *json, size_t slice, int what, struct sl_sub_li
     for (size_t at = 0; at < n; at += slice) sj_feed(&m->j, &m->b, json + at, n - at < slice ? n - at : slice);
     if (m->j.in_lit) sj_lit_end(&m->j, &m->b);
     int r = !m->b.resp ? SL_SUB_E_NOTSUB : m->b.failed ? m->b.code : 0;
+    free(m);
+    return r;
+}
+int sl_sub_test_jf_parse(const char *json, size_t slice, int kind, struct sl_sub_list *out)
+{
+    memset(out, 0, sizeof *out);
+    struct sj_jf_sink *m = calloc(1, sizeof *m);
+    if (!m) return -1;
+    m->b.l = out;
+    m->b.mode = SJF_LIST;
+    m->b.kind = kind;
+    m->j.cb = &m->b;
+    m->j.cb_open = sjf_open;
+    m->j.cb_close = sjf_close;
+    m->j.cb_value = sjf_value;
+    size_t n = strlen(json);
+    for (size_t at = 0; at < n; at += slice) sjf_sink(m, json + at, n - at < slice ? n - at : slice);
+    if (m->j.in_lit) sj_lit_end(&m->j, NULL);
+    int r = m->j.bad ? -1 : (int)m->b.total;
     free(m);
     return r;
 }

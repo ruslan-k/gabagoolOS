@@ -74,7 +74,7 @@ static int np_neighbour(int step)
 {
     int n = playlist_amount(), cur = q_cur();
     if (n <= 0 || cur < 0) return -1;
-    int mode = global_settings.repeat_mode;
+    int mode = np_repeat_base();         /* an A-B loop ends with the skip */
     if (mode != REPEAT_OFF && !(mode == REPEAT_SHUFFLE && n > 1))
         return ((cur + step) % n + n) % n;   /* round: all, one (a skip leaves it), a one-song shuffle */
     int r = q_rot(cur) + step;
