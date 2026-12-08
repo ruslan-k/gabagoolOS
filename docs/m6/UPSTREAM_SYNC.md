@@ -67,12 +67,12 @@ its own commit series with RED/GREEN tests.
 | # | Group | Upstream files | Priority | Initial status |
 |---|-------|----------------|----------|----------------|
 | G1 | Host test harness + new test suites (abrepeat, album shuffle, artist art, playlist reorder, NES stubs) | `apps/sloppy/tests/*` | P1 | PLANNED |
-| G2 | Playback correctness: faster track switching, recovery after repeatedly failing track | `sloppy_playback.inc`, `playback.c`, `pcmbuf.c` | P1 | PLANNED |
-| G3 | HTTPS certificate verification | `sloppy_net.c` | P1 | PLANNED |
-| G4 | Library/metadata correctness (tagcache, rbcodec) | `tagcache.c`, `lib/rbcodec/*` | P1 | IN_PROGRESS - original release year shipped (`9bd3193`); rest of the rbcodec diff is the same feature |
+| G2 | Playback correctness: faster track switching, recovery after repeatedly failing track | `sloppy_playback.inc`, `playback.c`, `pcmbuf.c` | P1 | PARTIAL - recovery code and host test ported; device regression pending |
+| G3 | HTTPS certificate verification | `sloppy_net.c` | P1 | CODE PRESENT in `sloppy_net.c`; test/review pending |
+| G4 | Library/metadata correctness (tagcache, rbcodec) | `tagcache.c`, `lib/rbcodec/*` | P1 | DONE - original release year shipped (`9bd3193`), host test passes; rest of the rbcodec diff is the same feature |
 | G5 | Memory/resource optimisations | `apps/sloppy/*` | P1 | PLANNED |
 | G6 | Bluetooth recovery | `sloppy_bluetooth.inc` | P1 | PLANNED |
-| G7 | Star ratings, top rated, shuffle albums, A-B repeat | `sloppy_playback.inc`, `sloppy.c`, `tagcache` | P2 | PLANNED |
+| G7 | Star ratings, top rated, shuffle albums, A-B repeat | `sloppy_playback.inc`, `sloppy.c`, `tagcache` | P2 | A-B core REVIEWED NO-GO and reverted; test preserved on `abrepeat-review-d28b749` |
 | G8 | Artist photos, original release year, multi-disc compilations | `sloppy_art.c`, `tagcache.c` | P2 | PLANNED |
 | G9 | Jellyfin/Emby, hide apps and games, Control Centre, gestures, music count, translations | `sloppy_net.c`, `sloppy.c`, `lang/*` | P2 | PLANNED |
 | G10 | Sleep with screen off (battery) | `sloppy_power.inc` | P2 | PLANNED — R1 numbers do not transfer, needs M6 measurement first |
@@ -80,6 +80,17 @@ its own commit series with RED/GREEN tests.
 | G12 | NES emulator | `apps/sloppy/nes/*` | P3 | DEFERRED |
 | G13 | Cosmetic: snow, Santa, holiday mode | `sloppy.c` | P3 | DEFERRED |
 | G14 | Infra: `.export-rev`, `lib/lvgl`, `docs/`, README | misc | P3 | PLANNED (docs part) |
+
+### G7 A-B repeat review
+
+The upstream core was ported in `d28b749` and its 260-line host test passed,
+but the independent review returned **NO-GO**: P0 for the PCM/DSP flush on an
+internal turn and for an MP3 frame lost at the loop boundary; P1 for a pending
+turn surviving marker changes, the 1000 ms seek heuristic, markers not owned by
+their track, and a synthetic harness that never exercises the real seek/codec
+paths. It was reverted in `b9e4fb1`; the work and test are preserved on branch
+`abrepeat-review-d28b749`. Re-land only after those findings are fixed and the
+test covers MP3/FLAC and the M6 config.
 
 ## Method
 

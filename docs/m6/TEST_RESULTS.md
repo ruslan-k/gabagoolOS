@@ -1701,3 +1701,21 @@ should be created by the init or by mounting devtmpfs, not by each harness.
 
 Physical mute and analog output are still `BLOCKED_EXTERNAL`: this run proves
 the build, the display, and the PCM ring, not what leaves the DAC.
+
+## 2026-12-08 - A-B repeat: the test passed, the review said NO-GO, it was reverted
+
+The upstream decoder-accurate A-B core was ported in `d28b749`: the codec
+turns back to A when it decodes B, with no flush and no gap, and the upstream
+260-line synthetic test passed (`abrepeat: PASS`). The full host suite passed
+with one expected Mac-only skip, and the simulator built clean.
+
+The independent review returned **NO-GO**, with two P0s: an unconditional
+PCM/DSP flush and seek handshake on an internal turn, and an MP3 frame lost at
+the loop boundary because `mpa.c` reports elapsed before inserting the frame
+and the seek path resets `framelength`. Four P1s followed: a pending turn
+surviving marker changes or repeat-off, the 1000 ms window misreading a short
+explicit seek as a decode crossing, markers not owned by their track, and a
+synthetic harness that never exercises the real seek/codec paths or the M6
+config. The port was reverted in `b9e4fb1`; the work and test are preserved on
+`abrepeat-review-d28b749` for a corrected attempt. Nothing from it is in the
+alpha.4 lineage.
