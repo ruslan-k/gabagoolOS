@@ -1782,3 +1782,17 @@ without checking the remote size; 206 does not validate `Content-Range`; an
 empty 200 leaves a stale part; and the fake HTTP layer never exercises real TLS
 certificate rejection or cancellation. The work is preserved on
 `g3-checked-download-review` (`10f385b`), not merged into the M6 line.
+
+## 2026-12-08 - album shuffle layout and its property test
+
+Imported upstream's `sloppy_albumshuf.h` and `album_shuffle_test.c` unchanged,
+with the runner adapted to this host's sanitizer layout. The test lays out
+3/12/60/400 albums (38 to 3,560 songs), checks one play per song, disc/track
+order inside an album, the playing album first, repeatability from the same
+seed, the single-album refusal, folder-name track parsing and the
+`playlist_reorder` index walk. `run-album-shuffle-test.sh` passes under
+ASan+UBSan; the full host suite is green.
+
+This is the layout core only: `sloppy_shuffle_albums`, the three-state shuffle
+control and the queue/UI wiring are not in the M6 tree yet, so it is
+HOST_VERIFIED and not user-visible.
