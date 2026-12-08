@@ -1866,6 +1866,15 @@ that case in addition to fixed units, 9 mA, zero, negative, missing current
 and the existing discharge case; `run-power-profile-test.sh` passes. No real
 discharge baseline exists yet; the unit remains on USB.
 
+## 2026-12-08 - six generated codecs play to the end on the simulator
+
+`HOST_VERIFIED`. `tests/run-sim-playback-test.sh` generates MP3, FLAC, WAV,
+AAC/M4A, Vorbis and Opus files in a private root, starts its own simulator and
+runs `sim-playback-check.sh` over the scanned ids. All six report `PLAYED`,
+with the reported position reaching the end of the file (6/6, rc=0). The check
+is part of `run-all-host-tests.sh`; it proves the decoder and position path on
+the host, not analog output or the M6 device.
+
 ## 2026-12-08 - transport now runs against a freshly generated card
 
 `HOST_VERIFIED`. `tests/run-sim-transport-test.sh` generates six throwaway

@@ -15,6 +15,10 @@ This file predates the split and means by **VERIFIED** what [TEST_RESULTS.md](TE
   remaining difference needs a codec register dump from stock Android.
   Earlier note, kept as history: the owner reported hearing MP3 on 2026-12-05,
   before the current route was pinned down; that is not a fresh result.
+- **HOST_VERIFIED** - on a freshly generated card, six files (MP3, FLAC, WAV,
+  AAC/M4A, Vorbis, Opus) each advance from 0 to the end of their file
+  (`tests/run-sim-playback-test.sh`; 6/6 `PLAYED`). This is simulator evidence
+  for the decoder path, not device audio.
 - **DEVICE_VERIFIED** - transport verbs over the test channel: `play`, `pause`,
   `resume`, `seek`, `stop` (5/5 burst), plus `status`, `shot`, `tap`, `meta`.
 - **DEVICE_VERIFIED** - file tags through the scan's own reader: `meta` on a

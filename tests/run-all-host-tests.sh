@@ -22,6 +22,7 @@ for t in \
     tests/run-codec-test.sh \
     tests/run-saved-volume-test.sh \
     tests/run-sim-transport-test.sh \
+    tests/run-sim-playback-test.sh \
     utils/m6-hosted/tests/run-launcher-args-test.sh \
     tests/run-soak-monitor-test.sh \
     tests/run-m6-gate-test.sh \
