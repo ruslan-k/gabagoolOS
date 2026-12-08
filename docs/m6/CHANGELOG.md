@@ -4,6 +4,33 @@ M6 versions are their own scheme: `v<upstream>-m6-alpha.N`, then `-beta.N`,
 `-rc.N`, and only a fully verified build loses the suffix. A pre-release says
 what is unverified in its own notes; this file records what changed.
 
+## v1.2.9-m6-alpha.4 - 2026-12-08
+
+Pre-release. See `MANIFEST.txt` in the package for the exact source commit and
+player sha256.
+
+Changed:
+- Volume safety: 0 % now reaches `PCM_MUTE_LEVEL` (-740 cb on this codec), the
+  driver clamps to the codec's own range, and `postinit` starts silent instead
+  of at a cached zero. A saved level above `volume_limit` is clamped before the
+  first DAC write, and malformed `INT_MIN` saved values are clamped before the
+  whole-dB-to-centibel multiply (which would otherwise wrap to 0 dB). Volume is
+  applied before balance so the zero-initialised prescaler cannot run at full
+  scale. Host tests cover the mute boundary, the 101-position mapping, the
+  saved-limit boot path and both `INT_MIN` cases; a live simulator sweep of all
+  101 positions is monotonic with no gap larger than one position.
+- Power profiler: each sysfs node is read in its confirmed unit (9000 uA is
+  9 mA), raw uV/uA stay beside the converted columns, missing nodes stay empty,
+  discharge energy is accumulated in mWh, and the player is identified through
+  the supervisor's launcher. The host test passed three runs in a row.
+- Correctness: command files are taken by `rename()` and read whole, a take
+  left by a crash is replayed, and bad-track recovery counts real codec/load
+  errors instead of manual skips or valid short tracks.
+
+Independent review caught an interim dB/centibel regression before this
+release; the centibel boundary is the tested one. Physical mute and analog
+output remain unverified, so this stays a pre-release.
+
 ## v1.2.9-m6-alpha.3 - 2026-12-08
 
 Pre-release. Player binary sha256 `125ed75e...`, 11 427 036 bytes, commit
