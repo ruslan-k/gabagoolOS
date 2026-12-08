@@ -1804,3 +1804,12 @@ simulator: play, pause freezing the position, pause reporting stopped, resume
 moving it, volume down/up, next and prev across real tracks, shuffle both ways,
 repeat cycling, and seek. Every check reads `/api/now` after the command.
 HOST_VERIFIED; no device boot was involved.
+
+## 2026-12-08 - release packaging is checked, not assumed
+
+`tests/run-release-packaging-test.sh` builds a throwaway git repository, runs
+`make-release.sh` on a fake player and verifies the manifest's SHA-256, commit,
+upstream target, `SHA256SUMS`, the tarball member and that a dirty tree and a
+stable version name are refused. It avoids the real checkout so it also runs
+when that checkout has uncommitted work. HOST_VERIFIED; it does not prove an
+ARM binary boots.
