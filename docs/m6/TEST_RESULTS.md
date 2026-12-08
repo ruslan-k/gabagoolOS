@@ -2063,8 +2063,14 @@ Wi-Fi connected on 2.4 GHz (BSSID `fc:34:97:8b:0a:c0`, channel 2422,
 `device/power/control` to `on` made it worse (63% and 100% loss); both were
 restored to `N`/`auto`, followed by a reassociate. `wpa_cli get/set power_save`
 returns `FAIL`, so the driver exposes no power-save control through
-wpa_supplicant. This is high latency, not a disconnect, and no permanent
+`wpa_supplicant`. This is high latency, not a disconnect, and no permanent
 configuration change was made.
+
+A longer 300-packet A/B settled the parameter question: `lls_disabled=N` with
+`power/control=auto` gave 0% loss, 531 ms average and 89 duplicates;
+`lls_disabled=Y` gave 3% loss, 911 ms average and 44 duplicates. `N`/`auto` is
+retained. The latency and retransmissions remain, so Wi-Fi is connected and
+loss-free but not yet stable enough to call good.
 
 Bluetooth is not a userspace-only fix. `scsc_bt` is loaded as a built-in
 driver, but `/sys/class/bluetooth` is empty, there is no HCI device, and
