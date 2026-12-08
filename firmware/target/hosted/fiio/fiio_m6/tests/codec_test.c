@@ -63,5 +63,13 @@ int main(void)
     assert(l == -730 && r == -730);
     audiohw_set_volume(50, 1);
     assert(l == 0 && r == 0);                  /* above 0 clamps to the ceiling */
+    audiohw_set_volume(-2147483647 - 1, 2147483647);   /* no overflow at the edges */
+    assert(l == PCM_MUTE_LEVEL && r == 0);
+    audiohw_mute(true);
+    calls = 0;
+    audiohw_postinit();
+    assert(calls == 1 && l == PCM_MUTE_LEVEL && r == PCM_MUTE_LEVEL);
+    audiohw_mute(false);
+    assert(l == PCM_MUTE_LEVEL && r == 0);     /* restores the cached edges */
     return 0;
 }

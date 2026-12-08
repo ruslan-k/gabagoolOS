@@ -40,9 +40,10 @@ static const struct m6_mixer_item stock_route[] = {
 
 void audiohw_postinit(void)
 {
-    /* The ALSA mutex is ready only after preinit. audio_thread enters with
-     * pcm_mute asserted, so a muted start here would stay silent forever. */
-    pcm_set_master_volume(sw_vol(left), sw_vol(right));
+    /* No level cached yet: start silent.  sound_settings_apply() and the
+     * PCM start path set the real level and unmute. */
+    pcm_set_master_volume(muted ? PCM_MUTE_LEVEL : sw_vol(left),
+                          muted ? PCM_MUTE_LEVEL : sw_vol(right));
     m6_mixer_apply(stock_route, sizeof stock_route / sizeof stock_route[0]);
 }
 

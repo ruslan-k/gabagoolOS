@@ -961,12 +961,15 @@ void setvol(void)
     const int min_vol = sound_min(SOUND_VOLUME);
     const int max_vol = sound_max(SOUND_VOLUME);
     int volume = global_status.volume;
+    int limit = global_settings.volume_limit;
+    if (limit < min_vol)
+        limit = min_vol;
+    if (limit > max_vol)
+        limit = max_vol;
     if (volume < min_vol)
         volume = min_vol;
-    if (volume > max_vol)
-        volume = max_vol;
-    if (volume > global_settings.volume_limit)
-        volume = global_settings.volume_limit;
+    if (volume > limit)
+        volume = limit;
     /* keep the clamp: holding volume up at the top otherwise grew the
      * stored level past it, and the presses down that followed did nothing */
     global_status.volume = volume;

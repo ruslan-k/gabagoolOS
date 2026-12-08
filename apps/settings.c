@@ -830,18 +830,25 @@ void sound_settings_apply(void)
 #ifdef AUDIOHW_HAVE_TREBLE
     sound_set(SOUND_TREBLE, global_settings.treble);
 #endif
-    sound_set(SOUND_BALANCE, global_settings.balance);
+    /* volume first: the software balance applies the prescaler, and a
+     * prescaler at its zero-initialised level would be full scale */
 #ifndef PLATFORM_HAS_VOLUME_CHANGE
     {
         /* A saved volume above the configured limit must not reach the DAC
          * before setvol() gets a chance to clamp it. */
         int vol = global_status.volume;
-        if (vol > global_settings.volume_limit)
-            vol = global_settings.volume_limit;
+        int limit = global_settings.volume_limit;
+        if (limit < sound_min(SOUND_VOLUME))
+            limit = sound_min(SOUND_VOLUME);
+        if (limit > sound_max(SOUND_VOLUME))
+            limit = sound_max(SOUND_VOLUME);
+        if (vol > limit)
+            vol = limit;
         global_status.volume = vol;
         sound_set(SOUND_VOLUME, vol);
     }
 #endif
+    sound_set(SOUND_BALANCE, global_settings.balance);
     sound_set(SOUND_CHANNELS, global_settings.channel_config);
     sound_set(SOUND_STEREO_WIDTH, global_settings.stereo_width);
 #ifdef AUDIOHW_HAVE_BASS_CUTOFF
