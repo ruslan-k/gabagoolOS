@@ -136,7 +136,18 @@ the command after startup with a player-writable file instead.
 
 ## P0 - analog audio: compare the codec register file with stock Android
 
-Everything digital is proven (PCM running, codec unmuted, volume max, clocks
+### 2026-12-08 native-Linux update
+
+The hosted Android run is not the native boot. On the native candidate,
+`/proc/asound/cards` and `/dev/snd/pcmC0D0p` were visible, but the player still
+reported `M6 pcm: open ... fd=-1 errno=2`; `dma_start` then ran with `fd=-1`.
+A probe intended to run inside the launcher sandbox did not complete
+(`exit=137 deadline=1 display_ready=0 frames=0`), so the sandbox-side node set
+is still unproven. The candidate hook and `boot-once` marker were removed and
+the device was left in Android. Do not count the earlier hosted `fd=11` as
+native audio evidence.
+
+The hosted Android digital path was proven (PCM running, codec unmuted, volume max, clocks
 right, jack detected) and the headphone output stays silent even with the
 cups against a microphone.  The remaining discriminating test is to boot the
 stock Android side, play the same tone, and dump the same ES9018 registers
