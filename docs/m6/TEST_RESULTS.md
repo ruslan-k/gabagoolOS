@@ -1978,4 +1978,10 @@ darkened the screen, a synthetic touch-swipe reached `power: locked -> active`,
 and Play/Pause produced `sound within 46 ms of play` followed by `paused`.
 A Power+Volume-up screenshot was saved as a 480×800 PNG and read back over
 SSH; it showed the Wi-Fi page (`hellyeah`, `192.168.50.226`) and track
-`test48k`. Next/Previous and a fresh playback start remain to be verified.
+`test48k`.
+
+A touch on the mini-player Play button started the same track:
+`play: sound within 111 ms of resume`, PCM `RUNNING` at 44.1 kHz. A 60 s
+idle/playback sample kept the player alive at 4 threads and a constant
+`VmRSS=14084 kB`; the short test track then moved PCM to `SETUP` (`delay 0`).
+Next/Previous and a long-queue soak remain to be verified.
