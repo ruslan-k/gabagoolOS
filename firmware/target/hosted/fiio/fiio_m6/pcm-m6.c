@@ -33,6 +33,8 @@
 #include "debug.h"
 #include "kernel.h"
 #include "panic.h"
+#include "audio.h"
+#include "metadata.h"
 
 #ifndef SYS_clock_gettime
 #define SYS_clock_gettime 263   /* arm EABI time32; some musl headers hide it */
@@ -550,8 +552,10 @@ void pcm_dma_apply_settings(void) { }
 void pcm_play_dma_start(const void *addr, size_t size)
 {
     pcm_play_lock();
-    fprintf(stderr, "M6 pcm: dma_start addr=%p size=%zu rate=%lu fd=%d dev=%s\n",
-            addr, size, pcm_sampr, dsp_fd, playback_dev);
+    struct mp3entry *id3 = audio_current_track();
+    fprintf(stderr, "M6 pcm: dma_start addr=%p size=%zu rate=%lu fd=%d dev=%s track=%s codec=%u\n",
+            addr, size, pcm_sampr, dsp_fd, playback_dev,
+            id3 ? id3->path : "", id3 ? id3->codectype : 0);
     if (dsp_fd < 0 || !addr || !size || (size % M6_FRAME_BYTES))
     {
         pcm_play_unlock();

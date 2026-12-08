@@ -75,10 +75,10 @@ numbers.
 
 `pcm-m6.c` logs `dma_start` once per track but not which track, so no test can
 attribute a decode to a format, and `soak-monitor.sh` has no track-change
-signal. Add path and codec type to that line, rebuild the image, and re-run the
-seven single-format cards - the negative control must then differ from the real
-files. Unblocks: per-format playback (currently `NOT_TESTED`), soak track
-progress.
+signal. `dma_start` now carries the current `mp3entry` path and numeric codec
+type; the clean ARM build contains the new format string (SHA
+`e99cea5c…`). Unblocks: per-format playback (currently `NOT_TESTED`), soak track
+progress. Device playback with the new line is still `NOT_TESTED`.
 
 ## P0 — device safety, boot, playback, data
 
