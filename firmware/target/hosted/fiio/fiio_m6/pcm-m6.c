@@ -231,7 +231,9 @@ static void sleep_ms(long ms)
 
 static int m6_open(const char *path)
 {
-    int fd = open(path, O_RDWR | O_NONBLOCK | O_CLOEXEC);
+    /* Rockbox's open() rewrites /dev/... to the card root; the PCM node is
+       outside it, so go straight to the kernel with openat(). */
+    int fd = openat(AT_FDCWD, path, O_RDWR | O_NONBLOCK | O_CLOEXEC);
     if (fd < 0)
         return -1;
 
