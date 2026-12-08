@@ -1612,7 +1612,9 @@ raw value round-trips exactly (`raw -> pct -> raw`), and all 101 positions
 are exact on a 741-step grid. On the M6 several neighbouring percentages
 share a dB level; the readout canonicalises to the upper one, so the number
 can move by one without a loudness jump. The full host suite passes (`77`
-skips only the Mac-only art harness).
+skips only the Mac-only art harness). A live simulator sweep of all 101
+positions set each value and read it back: 0 -> 0, 100 -> 100, never more
+than +1 position, monotonic, no gaps.
 
 ### Saved volume vs volume_limit (fixed)
 
