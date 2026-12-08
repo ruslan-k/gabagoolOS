@@ -1684,6 +1684,10 @@ if [ -z "$rootdir" ]; then
   cd $now
 fi
 
+# Keep absolute source paths out of __FILE__ and debug info, so a clean
+# checkout in another directory produces the same binary (and hash).
+CCOPTS="$CCOPTS -ffile-prefix-map=$rootdir=/src"
+
 apps="apps"
 appsdir='$(ROOTDIR)/apps'
 toolsdir='$(ROOTDIR)/tools'
