@@ -1930,3 +1930,197 @@ stop, or half of a short track clears the count; a long track past 3 s clears
 it; error-counter restarts are safe. `apps/sloppy/tests/bad_track_test.c` and
 `tests/run-bad-track-test.sh` cover the skip, short-track, stop, repeat and
 counter-restart cases. The behaviour is not yet `DEVICE_VERIFIED`.
+
+## 2026-12-08 - native production gate starts and the player is audible
+
+`DEVICE_VERIFIED` for the native boot path, with one important correction: the
+earlier candidate runs were not this path. The candidate `::once` hook and the
+private Android root were removed; the selector then used
+`/etc/m6-gabagool-default` (mode 0600) and `/etc/m6-bootstrap-verified`.
+
+The production gate had no committed triple, so it held forever
+(`gate: held: no matching committed triple`) and the 180 s watchdog returned
+Android. A `RESTORED` baseline was created from the current live files, with
+`/data/m6-deploy/prod/committed.sha256` listing their SHA-256. This is not an
+`ACCEPTED` candidate and installs no new bytes.
+
+After the next cold boot the gate logged `gate: starting supervisor` and the
+player process was:
+
+```
+libc.so ./opt/gabagool/rockbox.m6
+Uid 0, Gid 1023, VmRSS 23028 kB, Threads 4
+```
+
+The PCM device was open and running:
+
+```
+state: RUNNING
+owner_pid: 1625
+format: S16_LE
+channels: 2
+rate: 44100
+buffer_size: 16384
+```
+
+The owner confirmed audible music; the selector stayed in Linux past its 180 s
+watchdog (uptime > 500 s). `/sys/class/graphics/fb0/{virtual_size,bits_per_pixel}`
+read `480,800` and `32`. Later the PCM moved to `SETUP` with `delay 0`, which is
+consistent with the queue ending, not a decoder failure; a new playback start
+is needed to distinguish idle from a stuck stream.
+
+Native `adb shell` cannot execute `/system/bin/sh` because the stock p42
+`/system` mount is `noexec`. Root is nevertheless available over USB SSH:
+`adb forward tcp:32222 tcp:2222` then `ssh -p 32222 root@127.0.0.1`
+(`uid=0`).
+
+A proposed evdev injector was rejected: `write()` to `/dev/input/event2`
+reports a full 16-byte write, but a second reader on that node sees no event
+(the player is the only consumer). A synthetic volume/power/touch sequence
+therefore cannot be credited as a control test. The screenshot that was
+read back is real and showed the Wi-Fi page (`hellyeah`,
+`192.168.50.226`) and track `test48k` at 480×800, and a 60 s sample after
+playback showed `VmRSS=14084 kB`, 4 threads and PCM `RUNNING` → `SETUP`; the
+trigger for both was not independently controlled. Physical buttons, touch
+navigation and a long-queue soak remain unverified.
+
+## 2026-12-08 - debug-manifest command channel controls a current player
+
+A separate debug manifest (`/data/m6-deploy/debug`) and a debug-only launcher
+carrying `M6_CMD=1` were used; the production manifest and production gate were
+not touched. The first debug run used the old production `rockbox.m6`, which
+answers only `voldown`; `play` was logged as `cmd: play 0 3` but did not create
+a queue. The current local ARM player (`m6-arm-active/rockbox.m6`, SHA-256
+`a525a66a…`) was then copied over the player path for the debug session only,
+with the original copied to `/run/rockbox.prod`
+(`fbc43810…`) and restored afterwards.
+
+With the current player the command channel reported:
+
+```
+library read finished: 3 songs, 2 albums
+cmd: play 3 from 0 of 3
+play 3 tracks from 0: /Music/Floor1.mp3
+track: /Music/Floor1.mp3
+play: sound within 1091 ms of a list started
+PCM state: RUNNING, owner_pid 17554
+next -> track: /Music/test48k.mp3
+play: sound within 404 ms of next
+next -> track: /Music/test44k.mp3
+play: sound within 332 ms of next
+cmd: voldown
+cmd: voldown
+cmd: volup
+screenshot saved: /Screenshots/gabagoolOS 2026-12-08 at 22.12.55.png
+```
+
+The screenshot read back shows the home screen with volume `95` (100 before
+two down and one up), battery 100%, Wi-Fi connected. `next` advanced through
+the three tracked files and the PCM stayed `RUNNING`; `prev` reached the start
+of the queue and the log ended with `track: -`. This is a controlled
+queue/volume/next/prev result, unlike the earlier evdev injection.
+
+The debug session was stopped and all debug files were removed. The original
+production player was restored (`fbc43810…`), `/etc/m6-brain.sh` was restored,
+and the production supervisor/launcher/player came back. The current player
+still has not been promoted; physical button/touch behaviour and a long soak
+remain unverified.
+
+A second debug session with the current player ran a 300 s queue soak. The
+queue was restarted every 30 s; the player stayed at 4 threads and
+`VmRSS=22604 kB` for all ten samples, with PCM `RUNNING` throughout. This is a
+5-minute soak, not a long-queue or thermal soak. The production triple was
+restored afterwards (`fbc43810…`, `e661581d…`, `88afa9d4…`) and the production
+player was running with PCM `RUNNING`.
+
+A third debug run exercised the current player's transport through the same
+command channel. `status` reported `flags=1` while playing; `toggle` changed it
+to `flags=3` and back to `1`; `seek 5000` moved the position; `voldown` changed
+`vol=95` to `92`, and `volup` returned it to `95`; `next` changed `track:` to
+`/Music/test48k.mp3` and `prev` returned to `/Music/Floor1.mp3`. PCM stayed
+`RUNNING` (`owner_pid 21614`) throughout. The debug session was then removed
+and production restored (`fbc43810…`, state `RESTORED`).
+
+## 2026-12-08 - physical controls confirmed by the user
+
+After the production restore, the user reported **"все работает"** for the
+requested physical set: power, volume up/down, play/pause, next/previous and a
+touch on a home-screen tile. This is `USER_VERIFIED`, not a tool-captured
+event: no SSH command or synthetic evdev write was involved. The production
+triple remained `fbc43810…` / `e661581d…` / `88afa9d4…` with
+`/data/m6-deploy/prod/state=RESTORED`.
+
+This closes the physical-button/touch gap for the current production player.
+It does not close the production `ACCEPTED` flow, installer/recovery tests or
+a long thermal soak.
+
+## 2026-12-08 - Wi-Fi latency and Bluetooth hard blocker
+
+Wi-Fi connected on 2.4 GHz (BSSID `fc:34:97:8b:0a:c0`, channel 2422,
+`RSSI=-25`, link speed 72 Mbit/s). The host's ping to the same AP averaged
+0.6 ms with 0% loss; the M6 averaged 738 ms over 100 pings with 0% loss, and a
+20-packet internet ping lost 5%. Changing `scsc_wlan/lls_disabled` to `Y` and
+`device/power/control` to `on` made it worse (63% and 100% loss); both were
+restored to `N`/`auto`, followed by a reassociate. `wpa_cli get/set power_save`
+returns `FAIL`, so the driver exposes no power-save control through
+`wpa_supplicant`. This is high latency, not a disconnect, and no permanent
+configuration change was made.
+
+A longer 300-packet A/B settled the parameter question: `lls_disabled=N` with
+`power/control=auto` gave 0% loss, 531 ms average and 89 duplicates;
+`lls_disabled=Y` gave 3% loss, 911 ms average and 44 duplicates. `N`/`auto` is
+retained. The latency and retransmissions remain, so Wi-Fi is connected and
+loss-free but not yet stable enough to call good.
+
+Bluetooth is not a userspace-only fix. `scsc_bt` is loaded as a built-in
+driver, but `/sys/class/bluetooth` is empty, there is no HCI device, and
+`/proc/kallsyms` has no `hci_register_dev`, `hci_alloc_dev` or `l2cap_init`.
+`/proc/config.gz` is absent, `/system` is not exposed, and the native tree has
+no hciattach/btattach/bluez tools. The kernel therefore lacks the Bluetooth
+core; enabling BT requires a kernel rebuild with `CONFIG_BT`/HCI support and
+the matching firmware, not a launcher or supplicant change.
+
+A 10-minute production soak completed during this check: all ten samples
+showed 4 threads, `VmRSS` settled at 21788 kB, and PCM `SETUP` after the queue
+ended at five minutes.
+
+## 2026-12-08 - Correction: Bluetooth works through raw H4; no kernel rebuild
+
+The previous "Bluetooth hard blocker" conclusion was too strong. `scsc_bt`
+does not register an HCI device, but it exposes `/dev/scsc_h4_0` (char 246:0,
+root-only). `/usr/sbin/m6-bt-snapshot --self-test` passed, and its real probe
+opened the char device, completed HCI Reset 0x1001, Read Local Version 0x1009
+and one bounded Classic Inquiry with status 0x00. No kernel Bluetooth core is
+needed for a userspace H4 host stack.
+
+A classic-only BlueKitchen BTstack build now drives that device through a
+custom `btstack_uart_scsc.c` (no termios, partial-write and fragment handling).
+It reached `HCI_STATE_WORKING` on `40:ED:98:11:11:4D`, completed inquiry, and
+paired with a Linux BlueZ sink. A2DP log evidence:
+
+```
+L2CAP_EVENT_CHANNEL_OPENED status 0x0 psm 0x19
+A2DP Source: Connected ...
+A2DP Source: Received SBC codec configuration, sampling frequency 44100
+A2DP Source: Stream established ...
+A2DP Source: Stream started ...
+```
+
+The host created a `bluez_input` stream and captured the TV monitor. Before
+fixing `btstack_audio_generator.c`, the 2-channel phase advance doubled the
+tone (888.9 Hz dominant, 441.0 almost absent). After moving phase advance
+outside the channel loop, the same capture had 654 DFT amplitude at 441 Hz
+versus 4.7 at 888.9 Hz. Wi-Fi stayed associated with 0% loss during the A2DP
+stream, although latency was still in the hundreds of milliseconds.
+
+Reproducible build and source are in `utils/m6-btstack/` (BTstack commit
+`24af56ab84093374973643715688701d93047475`, classic-only config, SCSC UART,
+phase fix, build script checked against a clean `git archive`). This is a
+transport/probe result, not a player feature: the GabagoolOS player does not
+route PCM to A2DP yet. The temporary host A2DP-sink config, pairing and
+discoverable state were removed after the test.
+
+The earlier Wi-Fi latency result remains unchanged: connected and loss-free at
+`N`/`auto`, but 531 ms average and 89 duplicates per 300 pings. Bluetooth and
+Wi-Fi coexistence during A2DP still needs a longer soak before either is called
+stable.

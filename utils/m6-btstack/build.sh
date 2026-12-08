@@ -1,0 +1,30 @@
+#!/bin/sh
+# Build the M6 BTstack A2DP-source probe from a clean BTstack checkout.
+# Usage: BTSTACK_DIR=~/m6-build/btstack ./build.sh <peer-bd-addr>
+set -eu
+
+BTSTACK_DIR=${BTSTACK_DIR:-$HOME/m6-build/btstack}
+PEER=${1:-}
+PREFIX=${CROSS_PREFIX:-$HOME/.hermes/cache/scratch/bootlin/armv7-eabihf--musl--stable-2024.02-1/bin/arm-buildroot-linux-musleabihf-}
+HERE=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+
+[ -n "$PEER" ] || { echo "usage: $0 <peer-bd-addr>" >&2; exit 2; }
+[ -d "$BTSTACK_DIR/src/classic" ] || { echo "not a BTstack checkout: $BTSTACK_DIR" >&2; exit 2; }
+
+echo "BTstack: $BTSTACK_DIR"
+echo "HEAD:    $(git -C "$BTSTACK_DIR" rev-parse --short HEAD 2>/dev/null || echo unknown)"
+echo "peer:    $PEER"
+
+git -C "$BTSTACK_DIR" apply "$HERE/patches/0001-classic-only.patch"
+cp "$HERE/platform/posix/btstack_uart_scsc.c" "$BTSTACK_DIR/platform/posix/"
+cp "$HERE/port/posix-h4/main-scsc.c" "$BTSTACK_DIR/port/posix-h4/"
+cp "$HERE/port/posix-h4/btstack_config.h" "$BTSTACK_DIR/port/posix-h4/"
+sed -i "s/#define REMOTE_ADDR_STRING \"00:1A:7D:DA:71:01\"/#define REMOTE_ADDR_STRING \"$PEER\"/" \
+    "$BTSTACK_DIR/example/a2dp_source_demo.c"
+
+make -C "$BTSTACK_DIR/port/posix-h4" clean
+make -C "$BTSTACK_DIR/port/posix-h4" -j4 \
+    CC="${PREFIX}gcc" AR="${PREFIX}ar" a2dp_source_demo
+
+echo "built: $BTSTACK_DIR/port/posix-h4/a2dp_source_demo"
+file "$BTSTACK_DIR/port/posix-h4/a2dp_source_demo"

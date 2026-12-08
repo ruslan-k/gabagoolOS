@@ -6,10 +6,12 @@ Two independent paths exist. Use the first one that matches the symptom.
 
 Normal boot chooses the default marker at `/etc/m6-gabagool-default` inside
 the internal root (`/cache/compasos/root`). With that file removed, the
-selector falls back to Android rescue. If Linux and its shell respond:
+selector falls back to Android rescue. Native Linux runs `m6-dropbear`; use
+it, not `adb shell` (Android's `/system/bin/sh` is on the `noexec` p42):
 
 ```sh
-adb -s <serial> shell 'su -c "rm -f /cache/compasos/root/etc/m6-gabagool-default; sync"'
+adb -s <serial> forward tcp:32222 tcp:2222
+ssh -p 32222 root@127.0.0.1 'rm -f /cache/compasos/root/etc/m6-gabagool-default; sync'
 adb -s <serial> reboot
 ```
 

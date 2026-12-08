@@ -6,6 +6,11 @@ on:
     branches-ignore: [main]
   pull_request:
 
+# A newer push to the same branch makes the older run stale. Cancel it instead
+# of paying for both; this does not shorten a single run.
+concurrency:
+  group: host-tests-${{ github.ref }}
+  cancel-in-progress: true
 jobs:
   host:
     runs-on: ubuntu-22.04
