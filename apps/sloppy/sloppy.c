@@ -78,6 +78,7 @@
 #include "sloppy_podcast.h"
 #include "sloppy_subsonic.h"
 #include "sloppy_abs.h"
+#include "sloppy_apps.h"
 #include "sloppy_epub.h"
 #include "sloppy_png.h"
 #if defined(HIBY_R1) && !defined(SIMULATOR)
@@ -7050,7 +7051,7 @@ static void appearance_reload_soon(bool settings_only);
  * in the order the user put them (Arrange apps and games), kept in apps.txt
  * as their places in ha_defs; one added since comes at the end. */
 #define HA_FILE ROCKBOX_DIR "/sloppy/apps.txt"
-#define HA_N 20
+#define HA_N SL_APPS_N
 static const struct { const char *name, *sub; int act, icon; uint32_t tint; } ha_defs[HA_N] = {
     { "Files", "Every folder on the card", ACT_FILES, IC_FILES, 0xa88a5c },
     { "Tamagotchi", "A little friend, always growing", ACT_PET, IC_PET, 0xb57c8f },
@@ -7074,6 +7075,7 @@ static const struct { const char *name, *sub; int act, icon; uint32_t tint; } ha
     { "Spacey Lines", "Draw into a spinning tunnel", ACT_SPACEY, IC_SPACEY, 0xb5568a },
 };
 static uint8_t ha_order[HA_N];
+static bool ha_hidden[HA_N];              /* kept off the home screen (Arrange apps and games); still in the Playroom and search */
 static bool ha_read, ha_dirty;
 static lv_obj_t *ha_body;               /* the home's list, its rows from ha_first on */
 static uint32_t ha_first;
@@ -7081,34 +7083,20 @@ static void ha_load(void)
 {
     if (ha_read) return;
     ha_read = true;
-    for (int i = 0; i < HA_N; i++) ha_order[i] = (uint8_t)i;
-    char b[16 + HA_N * 4];
+    for (int i = 0; i < HA_N; i++) { ha_order[i] = (uint8_t)i; ha_hidden[i] = false; }
+    char b[24 + HA_N * 8];
     int fd = open(HA_FILE, O_RDONLY);
     ssize_t got = fd >= 0 ? read(fd, b, sizeof b - 1) : -1;
     if (fd >= 0) close(fd);
-    if (got < 5 || strncmp(b, "SLA1\n", 5)) return;
+    if (got < 5) return;
     b[got] = '\0';
-    bool seen[HA_N] = { false };
-    uint8_t order[HA_N];
-    int n = 0;
-    for (char *q = b + 5; *q && n < HA_N; )
-    {
-        char *end;
-        long id = strtol(q, &end, 10);
-        if (end == q) break;
-        q = end;
-        if (id < 0 || id >= HA_N || seen[id]) continue;
-        seen[id] = true;
-        order[n++] = (uint8_t)id;
-    }
-    for (int i = 0; i < HA_N; i++) if (!seen[i]) order[n++] = (uint8_t)i;
-    memcpy(ha_order, order, sizeof ha_order);
+    sl_apps_parse(b, (int)got, ha_order, ha_hidden);
 }
 static void ha_save(void)
 {
-    char b[16 + HA_N * 4];
-    int len = snprintf(b, sizeof b, "SLA1\n");
-    for (int i = 0; i < HA_N; i++) len += snprintf(b + len, sizeof b - len, "%d\n", ha_order[i]);
+    char b[24 + HA_N * 8];
+    int len = sl_apps_format(b, sizeof b, ha_order, ha_hidden);
+    if (len < 0) return;
     mkdir(ROCKBOX_DIR "/sloppy");
     int fd = open(HA_FILE ".tmp", O_WRONLY | O_CREAT | O_TRUNC, 0666);
     if (fd < 0) return;
@@ -7122,6 +7110,7 @@ static void ha_rows(void)
     for (int i = 0; i < HA_N; i++)
     {
         int d = ha_order[i];
+        if (ha_hidden[d]) continue;
         sl_app_row(ha_body, ha_defs[d].name, ha_defs[d].sub, ha_defs[d].act, ha_defs[d].icon, ha_defs[d].tint);
     }
 }
@@ -8383,12 +8372,17 @@ static void m6_cmd_run(char *w);
  * both).  A take left by a crash is finished on the next pass. */
 static void m6_cmd_file(const char *path)
 {
-    int fd = open(path, O_RDONLY | O_CLOEXEC);
+    int fd = open(path, O_RDWR | O_CLOEXEC);
+    bool rw = fd >= 0;
+    if (!rw) fd = open(path, O_RDONLY | O_CLOEXEC);
     if (fd < 0) return;
     static char buf[4096];
     ssize_t n = read(fd, buf, sizeof buf - 1);
+    /* Truncate before unlinking: a power loss or a filesystem that refuses
+     * the unlink must not replay the same commands on the next pass. */
+    if (rw && n > 0) (void)ftruncate(fd, 0);
     close(fd);
-    unlink(path);
+    (void)unlink(path);
     if (n <= 0) return;
     if (n == (ssize_t)sizeof buf - 1)
         sl_log("cmd: file longer than %d bytes, tail dropped", (int)sizeof buf - 1);
@@ -8428,7 +8422,13 @@ static void m6_cmd_poll(void)
     const char *src = LOG_DIR "cmd";
     const char *take = LOG_DIR "cmd.take";
     int fd = open(take, O_RDONLY | O_CLOEXEC);
-    if (fd >= 0) { close(fd); m6_cmd_file(take); return; }   /* a take from a crash */
+    if (fd >= 0)
+    {
+        close(fd);
+        m6_cmd_file(take);   /* finishes a take left by a crash; truncates it */
+        /* Do not stop here: an empty or undeletable take must not block the
+         * next command.  The rename below replaces it atomically. */
+    }
     if (rename(src, take) != 0) return;
     m6_cmd_file(take);
 }

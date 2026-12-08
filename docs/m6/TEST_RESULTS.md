@@ -1894,3 +1894,23 @@ The clean Bootlin ARM build passes and contains the new format string; SHA-256
 `e99cea5c89ec704a68ced7189c73ec6a652e438943fa0da9ec0e649f09e345a6`. This gives
 the soak monitor a track-change signal and lets a format-specific test attribute
 a decode; no device playback was run with this binary yet.
+
+## 2026-12-08 - hide apps: file format and UI toggle now host-verified
+
+`HOST_VERIFIED` on the simulator. The v1.5 "hiding apps" behaviour is ported
+to the customized home: `apps.txt` keeps the existing order, then a `-` line,
+then the hidden ids. An older reader stops at `-`, so it still sees a valid
+order. `sloppy_apps.h` owns parsing and formatting, and
+`apps/sloppy/tests/apps_test.c` checks an old file without `-`, a new file with
+hidden ids, round-trip, duplicates, out-of-range ids and a refuse-to-truncate
+buffer; `tests/run-apps-test.sh` passes and is part of
+`run-all-host-tests.sh`.
+
+On a 480x800 simulator, tapping the Files row on "Arrange apps and games"
+dimmed the row, changed the eye to the closed glyph and wrote `-`/`0` to
+`apps.txt`; a restart kept Files hidden, and a second tap restored it. This
+also found and fixed a real test-channel defect: `m6_cmd_file()` now
+truncates the take before unlinking it, and `m6_cmd_poll()` no longer returns
+while an empty or undeletable take exists, so one command is not replayed many
+times. A two-second click at the row produced one `cmd: tap` line and one
+state change, not three. The UI path is not yet `DEVICE_VERIFIED`.

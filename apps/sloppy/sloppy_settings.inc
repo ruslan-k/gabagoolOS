@@ -2647,16 +2647,28 @@ static void haa_move(struct sdl *d, int a, int b)
     ha_save();
     ha_dirty = true;
 }
+static void haa_eye_cb(lv_event_t *e)
+{
+    int id = (int)(intptr_t)lv_event_get_user_data(e);
+    if (haa.drag) return;
+    ha_hidden[id] = !ha_hidden[id];
+    ha_save();
+    ha_dirty = true;
+    haa_fill();
+}
 static void haa_row(int id)
 {
-    int h = haa.row_h, lw = SET_INNER - SL_INSET - 52 - SL_SP_S;
+    int h = haa.row_h, lw = SET_INNER - SL_INSET - 52 - 48 - 2 * SL_SP_S;
     lv_obj_t *r = haa.rows[haa.n++] = set_row_box(haa.in, h);
-    lv_obj_t *a = text(r, ha_defs[id].name, &ss_semibold_21, C_TEXT);
+    lv_obj_t *a = text(r, ha_defs[id].name, &ss_semibold_21, ha_hidden[id] ? C_SUB : C_TEXT);
     lv_obj_set_width(a, lw);
     lv_label_set_long_mode(a, LV_LABEL_LONG_DOT);
     set_align(a);
     set_place(a, SL_INSET, (h - lv_font_get_line_height(&ss_semibold_21)) / 2, lw);
+    lv_obj_t *eye = icon_btn(r, ha_hidden[id] ? LV_SYMBOL_EYE_CLOSE : LV_SYMBOL_EYE_OPEN, 48, haa_eye_cb, (void *)(intptr_t)id);
+    sl_align(eye, LV_ALIGN_RIGHT_MID, -52, 0);
     sdl_handle(r, &haa);
+    on_click(r, haa_eye_cb, (void *)(intptr_t)id);
     set_sep(haa.in, r, SL_INSET);
 }
 static void haa_fill(void)
@@ -2676,7 +2688,7 @@ static void ha_arrange_page(void)
     ha_load();
     lv_obj_t *p, *body = page_new("Arrange apps and games", &p);
     lv_obj_add_event_cb(p, haa_gone, LV_EVENT_DELETE, NULL);
-    opt_note(body, "Drag one by its handle to move it. The home screen's list follows.");
+    opt_note(body, "Drag one by its handle to move it. Tap one to hide it from the home screen, or to show it\xc2\xa0""again.");
     haa.body = body;
     haa.row_h = LV_MAX(SET_ROW_H, lv_font_get_line_height(&ss_semibold_21) + 2 * SET_PAD_V);
     haa.drag = NULL;
