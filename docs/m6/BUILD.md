@@ -14,6 +14,10 @@ The two art tests compile with the current simulator's flags; when no
 as a skipped suite. With the simulator built they run, and both pass on the M6
 configuration.
 
+CI does that build itself: the workflow configures and makes the simulator in
+a sibling directory on Ubuntu 22.04, then runs the same suite. A skipped suite
+exits 77 and fails the job, so a green run means every suite actually ran.
+
 ## Simulator (headless)
 
 `sim-build/` builds with the host compiler; the container image is only a

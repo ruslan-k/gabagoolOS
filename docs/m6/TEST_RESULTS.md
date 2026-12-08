@@ -1738,3 +1738,19 @@ uses the same flags and passes all picture and boot-logo cases.
 **all host tests pass**, with no skips. The `ASAN=1` path now skips with a
 clear reason when the host has no AddressSanitizer runtime instead of failing
 at link time.
+
+## 2026-12-08 - CI builds the simulator; a skip now fails the job
+
+The GitHub workflow no longer runs on a bare runner with no `sim-build` and
+turns `rc=77` into a warning. It installs SDL2 and ffmpeg on Ubuntu 22.04,
+configures and makes `fiiom6linux` in a sibling `sim-build`, then runs
+`tests/run-all-host-tests.sh` with no skip tolerance.
+
+Run `48009535714` (commit `73b7015`): **green** in 4m4s, with the simulator
+build, the full regression suite and the documentation-link check all passing.
+Reaching that needed four host-portability fixes the Fedora machine had hidden:
+the art tests linked `strlcpy`/`strmemccpy` from the firmware tree, the
+metadata test did the same, the Vorbis consumer test generated its shared
+`/tmp/vorbis_tags.inc` when cold, and `sanflags.sh` prefers the extracted
+Fedora runtime before a GCC linker script that points at a missing
+`/usr/lib64`.
