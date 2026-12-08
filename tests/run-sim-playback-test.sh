@@ -43,8 +43,13 @@ for _ in $(seq 1 40); do
     sleep 1
 done
 sleep 12   # the audio path swallows a play sent before it is ready
-ids=$(curl -s -m 4 -b "gbtok=$TOK" "$B/api/search?q=t-" | grep -o '"t":[0-9]*' | cut -d: -f2)
-[ -n "$ids" ] || { echo "FAIL: the generated library did not scan"; tail -20 /tmp/m6-sim-playback.log; exit 1; }
+ids=
+for _ in $(seq 1 60); do
+    ids=$(curl -s -m 4 -b "gbtok=$TOK" "$B/api/search?q=t-" | grep -o '"t":[0-9]*' | cut -d: -f2)
+    [ -n "$ids" ] && break
+    sleep 1
+done
+[ -n "$ids" ] || { echo "FAIL: the generated library did not scan"; exit 1; }
 # shellcheck disable=SC2086
 if ! B=$B TOK=$TOK bash "$repo/tests/sim-playback-check.sh" $ids; then
     tail -20 /tmp/m6-sim-playback.log
