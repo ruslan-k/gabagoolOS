@@ -178,6 +178,16 @@ next session. That is the sandbox doing its job, not a player defect. What is
 still unproven is persistence in a *production* session, where the store is
 the card and nothing wipes it.
 
+## CLEARED - clean-checkout ARM build in CI
+
+`tools/configure --target=fiiom6linux --type=n` with Bootlin
+`armv7-eabihf--musl--stable-2024.02-1` builds `rockbox.m6` on a clean Ubuntu
+22.04 checkout. The `cross` job in `host-tests.yml` checks that the result is
+ARM ELF, non-empty, and free of the R1 updater guard strings. Run `48017610522`
+is green; local double-builds gave the same SHA-256
+`da10447f2e789d83ac86878249fce356890d51e83bba68a4fe7e03aebfea15fe`. The player
+has not been booted from this artifact.
+
 ## CLEARED - art tests build in CI from the simulator
 
 `run-art-*-test.sh` no longer need `compile-sloppy.log` or a hardcoded
