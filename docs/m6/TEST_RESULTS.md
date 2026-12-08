@@ -2053,3 +2053,27 @@ triple remained `fbc43810…` / `e661581d…` / `88afa9d4…` with
 This closes the physical-button/touch gap for the current production player.
 It does not close the production `ACCEPTED` flow, installer/recovery tests or
 a long thermal soak.
+
+## 2026-12-08 - Wi-Fi latency and Bluetooth hard blocker
+
+Wi-Fi connected on 2.4 GHz (BSSID `fc:34:97:8b:0a:c0`, channel 2422,
+`RSSI=-25`, link speed 72 Mbit/s). The host's ping to the same AP averaged
+0.6 ms with 0% loss; the M6 averaged 738 ms over 100 pings with 0% loss, and a
+20-packet internet ping lost 5%. Changing `scsc_wlan/lls_disabled` to `Y` and
+`device/power/control` to `on` made it worse (63% and 100% loss); both were
+restored to `N`/`auto`, followed by a reassociate. `wpa_cli get/set power_save`
+returns `FAIL`, so the driver exposes no power-save control through
+wpa_supplicant. This is high latency, not a disconnect, and no permanent
+configuration change was made.
+
+Bluetooth is not a userspace-only fix. `scsc_bt` is loaded as a built-in
+driver, but `/sys/class/bluetooth` is empty, there is no HCI device, and
+`/proc/kallsyms` has no `hci_register_dev`, `hci_alloc_dev` or `l2cap_init`.
+`/proc/config.gz` is absent, `/system` is not exposed, and the native tree has
+no hciattach/btattach/bluez tools. The kernel therefore lacks the Bluetooth
+core; enabling BT requires a kernel rebuild with `CONFIG_BT`/HCI support and
+the matching firmware, not a launcher or supplicant change.
+
+A 10-minute production soak completed during this check: all ten samples
+showed 4 threads, `VmRSS` settled at 21788 kB, and PCM `SETUP` after the queue
+ended at five minutes.
