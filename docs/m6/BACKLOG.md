@@ -188,9 +188,10 @@ is green; local double-builds gave the same SHA-256
 `da10447f2e789d83ac86878249fce356890d51e83bba68a4fe7e03aebfea15fe`. A local
 clean build of that SHA and the CI artifact `59ffcfda…` both booted as bounded
 candidates with `display_ready=1 frames=200` and returned to Android; see
-`TEST_RESULTS.md`. Analog audio and the production gate remain outside this
-proof. CI hashes still vary between runs, so bit-reproducibility is open even
-though the build itself is clean.
+`TEST_RESULTS.md`. A rerun of the same CI run produced the identical
+`59ffcfda…`, so the CI artifact is repeatable. A local build of the same source
+still differs from CI, so local/CI bit-reproducibility remains open. Analog
+audio and the production gate remain outside this proof.
 
 ## CLEARED - art tests build in CI from the simulator
 
