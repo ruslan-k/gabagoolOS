@@ -8,24 +8,25 @@ on:
 
 jobs:
   host:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
-      - name: Regression suite
-        # 77 means "everything that ran passed, but some suites were skipped":
-        # there is no simulator build and no compile-sloppy.log on a clean
-        # runner. That is a warning here, never a silent pass.
+      - name: Simulator dependencies
         run: |
-          set +e
-          bash tests/run-all-host-tests.sh
-          rc=$?
-          if [ "$rc" = 77 ]; then
-            echo "::warning::host tests passed with skipped suites (no simulator build in CI)"
-            exit 0
-          fi
-          exit "$rc"
-      # Skips are expected here: the simulator build (autoconf.h, rockboxui)
-      # and the saved compile-sloppy.log are not produced in CI.  The suite
-      # prints them as skips, never as passes.
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libsdl2-dev build-essential perl python3 ffmpeg
+      - name: Simulator build
+        # A sibling of the checkout, which is where the suite and the art test
+        # flags look for sim-build.
+        run: |
+          mkdir -p ../sim-build
+          cd ../sim-build
+          "$GITHUB_WORKSPACE/tools/configure" --target=fiiom6linux --type=s
+          make -j"$(nproc)"
+      - name: Regression suite
+        # With the simulator built, a skipped suite is a failure: every suite
+        # has what it needs here.
+        run: bash tests/run-all-host-tests.sh
       - name: Documentation links
         run: python3 tools/check-doc-links.py
