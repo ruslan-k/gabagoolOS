@@ -6,6 +6,7 @@
 #
 # Exit 77 when the simulator or ffmpeg is absent.
 set -eu
+trap 'echo "playback: failed at line $LINENO rc=$?"' ERR
 repo=$(cd "$(dirname "$0")/.." && pwd)
 bin=$repo/../sim-build/rockboxui
 [ -x "$bin" ] || { echo "SKIP: no simulator at $bin"; exit 77; }
@@ -49,6 +50,7 @@ for _ in $(seq 1 40); do
     sleep 1
 done
 sleep 12   # the audio path swallows a play sent before it is ready
+echo "playback: scan wait"
 ids=
 for _ in $(seq 1 60); do
     ids=$(curl -s -m 4 -b "gbtok=$TOK" "$B/api/search?q=t-" | grep -o '"t":[0-9]*' | cut -d: -f2)
@@ -56,6 +58,7 @@ for _ in $(seq 1 60); do
     sleep 1
 done
 [ -n "$ids" ] || { echo "FAIL: the generated library did not scan"; exit 1; }
+echo "playback: ids=$ids"
 # shellcheck disable=SC2086
 out=$(B=$B TOK=$TOK bash "$repo/tests/sim-playback-check.sh" $ids)
 rc=$?
