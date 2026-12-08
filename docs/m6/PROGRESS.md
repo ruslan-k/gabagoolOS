@@ -122,3 +122,9 @@ device are the same build. Read back after upload: `SHA256SUMS` byte-identical,
 `rockbox.m6` re-downloaded and hashed to `c2be6033...`.
 The notes lead with what is unverified (no analog audio, no installer, settings
 persistence untested, no 24 h soak) rather than burying it.
+
+## 2026-12-08 - pre-releases withdrawn
+
+The owner's release policy is stable-only. The public alpha releases and their
+tags were deleted; no pre-release is published. Packaging now requires a stable
+`vX.Y.Z-m6` name and `M6_STABLE_GATE=verified`.

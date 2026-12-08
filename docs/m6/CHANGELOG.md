@@ -1,8 +1,8 @@
 # Changelog
 
-M6 versions are their own scheme: `v<upstream>-m6-alpha.N`, then `-beta.N`,
-`-rc.N`, and only a fully verified build loses the suffix. A pre-release says
-what is unverified in its own notes; this file records what changed.
+M6 versions use a stable `v<upstream>-m6` name; only a fully verified build is
+published. The alpha sections below are historical evidence of withdrawn
+pre-releases, not download links.
 
 ## v1.2.9-m6-alpha.3 - 2026-12-08
 
