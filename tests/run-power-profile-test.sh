@@ -19,7 +19,7 @@ echo 4196000 > "$R/sys/class/power_supply/battery/voltage_now"
 echo "-123000" > "$R/sys/class/power_supply/battery/current_avg"
 echo 78        > "$R/sys/class/power_supply/battery/capacity"
 echo 252       > "$R/sys/class/power_supply/battery/temp"
-echo Full      > "$R/sys/class/power_supply/battery/status"
+echo Discharging > "$R/sys/class/power_supply/battery/status"
 echo 0         > "$R/sys/class/power_supply/ac/online"
 echo 4196      > "$R/sys/class/power_supply/sec-fuelgauge/voltage_avg"
 echo 34000     > "$R/sys/class/thermal/thermal_zone1/temp"
@@ -50,7 +50,7 @@ last=$(tail -n 1 "$OUT")
 [ "$(field "$row" 25)" = 4196000 ] || { echo "power-profile-test: FAIL raw uV: $row" >&2; exit 1; }
 [ "$(field "$row" 26)" = -123000 ] || { echo "power-profile-test: FAIL raw uA: $row" >&2; exit 1; }
 [ "$(field "$row" 28)" = 0 ] || { echo "power-profile-test: FAIL ac_online: $row" >&2; exit 1; }
-[ "$(field "$row" 29)" = Full ] || { echo "power-profile-test: FAIL battery status: $row" >&2; exit 1; }
+[ "$(field "$row" 29)" = Discharging ] || { echo "power-profile-test: FAIL battery status: $row" >&2; exit 1; }
 [ "$(field "$row" 30)" = 1 ] || { echo "power-profile-test: FAIL validity: $row" >&2; exit 1; }
 # accumulated discharge energy is a positive mWh figure, however many samples
 # the scheduler managed in the window
@@ -95,5 +95,16 @@ run "$OUT" "$work/log5" 1
 row=$(sed -n 2p "$OUT")
 [ -z "$(field "$row" 7)" ] && [ -z "$(field "$row" 8)" ] && [ "$(field "$row" 30)" = 0 ] \
     || { echo "power-profile-test: FAIL missing current: $row" >&2; exit 1; }
+
+# 6. charging is not discharge: a negative current while the gauge says
+#    Charging must not add energy (the M6 reports ac/online=0 while charging)
+OUT=$work/p6.csv
+echo Charging > "$R/sys/class/power_supply/battery/status"
+echo -123000 > "$R/sys/class/power_supply/battery/current_avg"
+run "$OUT" "$work/log6" 3
+last=$(tail -n 1 "$OUT")
+energy=$(field "$last" 31)
+awk -v e="$energy" 'BEGIN{exit !(e+0 == 0)}' \
+    || { echo "power-profile-test: FAIL charging energy: $last" >&2; exit 1; }
 
 echo "power-profile-test: ok ($rows rows; fixed units, small/zero/negative/missing currents, energy)"

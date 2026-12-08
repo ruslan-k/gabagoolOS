@@ -1854,3 +1854,14 @@ records `M6_CANDIDATE STARTUP exit=137 deadline=1 display_ready=1 frames=200`.
 Android boot `a1801dda-29dd-4304-8461-d5e0e1d01c8a` returned with
 `sys.boot_completed=1`; the one-shot marker was consumed and the temporary
 inittab line was removed. No analog audio was tested.
+
+## 2026-12-08 - power profiler: charging rows no longer add discharge energy
+
+`HOST_VERIFIED`. On the attached M6, `battery/status` was `Charging` while
+`ac/online` was 0, so `ac/online` cannot decide whether a row is a discharge
+sample. `power-profile.sh` now accumulates mWh only while
+`battery/status=Discharging`; a charging row with a negative current still
+keeps its valid mW sample but adds zero energy. The fake-sysfs test covers
+that case in addition to fixed units, 9 mA, zero, negative, missing current
+and the existing discharge case; `run-power-profile-test.sh` passes. No real
+discharge baseline exists yet; the unit remains on USB.
