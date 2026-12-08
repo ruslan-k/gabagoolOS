@@ -79,6 +79,7 @@
 #include "sloppy_subsonic.h"
 #include "sloppy_abs.h"
 #include "sloppy_apps.h"
+#include "sloppy_bad_track.h"
 #include "sloppy_epub.h"
 #include "sloppy_png.h"
 #if defined(HIBY_R1) && !defined(SIMULATOR)
@@ -9573,24 +9574,16 @@ static void sl_audio_watch(void)
  * be mistaken for a broken file. */
 static void sl_bad_track_watch(void)
 {
-    static unsigned seen_errors;
-    static int fails;
+    static struct sl_bad_track_state state;
     struct mp3entry *id3 = audio_current_track();
-    unsigned errors = audio_track_error_count();
 
-    if (errors != seen_errors)
-    {
-        unsigned n = errors - seen_errors;
-        seen_errors = errors;
-        fails += n > 3 ? 3 : (int)n;
-    }
-    if (id3 && id3->elapsed > 3000)
-        fails = 0;                  /* it played: the file is not broken */
-    if (!is_playing() || fails < 3)
+    if (!sl_bad_track_update(&state, is_playing(), id3 ? id3->path : NULL,
+                             audio_track_error_count(), id3 ? id3->elapsed : 0,
+                             id3 ? id3->length : 0))
         return;
 
-    sl_log("audio: %d decoder/load errors without 3 s of audio, stopping", fails);
-    fails = 0;
+    sl_log("audio: 3+ decoder/load errors without audio progress, stopping");
+    state.fails = 0;
     audio_stop();
 }
 

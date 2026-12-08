@@ -1917,3 +1917,14 @@ state change, not three. `tests/run-cmd-channel-test.sh` now starts its own
 simulator and proves one `status` command runs once and a two-line burst runs
 twice; it is part of `run-all-host-tests.sh`. The UI path is not yet
 `DEVICE_VERIFIED`.
+
+## 2026-12-08 - decoder watchdog is track-scoped
+
+`HOST_VERIFIED` for the state machine. `sl_bad_track_watch()` kept its failure
+counter across a track change, so three errors on one file could stop the next,
+healthy file after a manual skip. It also had no short-track rule and no reset
+on stop. The state machine now lives in `sloppy_bad_track.h`: a path change,
+stop, or half of a short track clears the count; a long track past 3 s clears
+it; error-counter restarts are safe. `apps/sloppy/tests/bad_track_test.c` and
+`tests/run-bad-track-test.sh` cover the skip, short-track, stop, repeat and
+counter-restart cases. The behaviour is not yet `DEVICE_VERIFIED`.
