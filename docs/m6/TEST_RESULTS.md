@@ -1818,20 +1818,21 @@ ARM binary boots.
 
 `tools/configure --target=fiiom6linux --type=n` plus the Bootlin
 `armv7-eabihf--musl--stable-2024.02-1` toolchain (GCC 12.3) builds
-`rockbox.m6` from a clean tree. Two runs produced the same 11,451,624-byte
+`rockbox.m6` from a clean tree. Two local runs produced the same 11,451,624-byte
 binary, SHA-256 `da10447f2e789d83ac86878249fce356890d51e83bba68a4fe7e03aebfea15fe`;
-`file` says ARM EABI5, and the R1 updater guard strings are absent.
+`file` says ARM EABI5, and the R1 updater guard strings are absent. The CI job
+maps checkout and build paths out of `__FILE__`, but its artifacts are still not
+bit-identical across runs: `5eadd812…`, `28c85ef5…`, `59ffcfda…`. Full
+reproducibility is therefore still open; the clean build itself is not.
 
 One portability fix was needed: Bootlin's musl headers hide the time32
 `SYS_clock_gettime`, so `pcm-m6.c` defines it as 263, the M6 kernel's actual
 clock syscall. The new `cross` CI job performs this build and runs the guard.
-At build time this was SOURCE/HOST verified only; the next entry records the
-device boot.
 
-## 2026-12-08 - the clean CI-built player boots and draws on the M6
+## 2026-12-08 - the clean-build player boots and draws on the M6
 
-`DEVICE_VERIFIED` for startup and display only. The exact `rockbox.m6` built by
-the new clean cross job, SHA-256
+`DEVICE_VERIFIED` for startup and display only. A local build with the same
+clean recipe, SHA-256
 `da10447f2e789d83ac86878249fce356890d51e83bba68a4fe7e03aebfea15fe`, was copied
 to the candidate path, launched by a one-shot `::once:` inittab line under the
 native init, and returned to Android on its own. The session log records
@@ -1840,3 +1841,14 @@ native init, and returned to Android on its own. The session log records
 `4e131392-0e8f-482b-b89f-bc51016800ce` came back with
 `sys.boot_completed=1`; `/cache/compasos/boot-once` was consumed and the
 temporary inittab line was removed. No analog audio was tested.
+
+## 2026-12-08 - the CI artifact itself boots and draws on the M6
+
+`DEVICE_VERIFIED` for startup and display only. Downloaded the `m6-rockbox`
+artifact from CI run `48021224150`, SHA-256
+`59ffcfdaeaa00f8d787df68e1bf24413ea15e0cf6644f2c9d53f1adc52ef41bb`, installed
+it at the candidate path and booted it the same bounded way. The session log
+records `M6_CANDIDATE STARTUP exit=137 deadline=1 display_ready=1 frames=200`.
+Android boot `a1801dda-29dd-4304-8461-d5e0e1d01c8a` returned with
+`sys.boot_completed=1`; the one-shot marker was consumed and the temporary
+inittab line was removed. No analog audio was tested.
