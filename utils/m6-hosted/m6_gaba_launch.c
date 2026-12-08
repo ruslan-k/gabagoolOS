@@ -655,8 +655,15 @@ int main(int argc,char **argv) {
          * same read-only remount, but nothing of theirs is even readable. */
         if(card_src) {
             struct statfs fs;
-            if(statfs(card_src,&fs)<0||fs.f_type!=0x4d44||mount(card_src,p,NULL,MS_BIND,NULL)<0)
-                fail("bind synthetic card");
+            /* Report the step that actually failed: directory() above leaves
+             * errno at EEXIST, so a single combined test printed "File exists"
+             * for a card that was merely not a vfat mount. */
+            if(statfs(card_src,&fs)<0) fail("statfs synthetic card");
+            if(fs.f_type!=0x4d44) {
+                fprintf(stderr,"synthetic card is not a vfat mount\n");
+                exit(1);
+            }
+            if(mount(card_src,p,NULL,MS_BIND,NULL)<0) fail("mount synthetic card");
             bound=1;
         }
         for(unsigned i = 0; i < sizeof src / sizeof *src && !bound; i++) {

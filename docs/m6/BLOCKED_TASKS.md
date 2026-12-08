@@ -44,20 +44,16 @@ All four review requirements are now in the launcher:
 - read-only card (`7e1ce7f`): a candidate's card mount is remounted
   `MS_RDONLY`.
 
-What is left before the first physical run is no longer code: a candidate build
-has to be placed under the device root, and the device has to be reachable
-(load 275 at last contact, needs a reboot the operator has to perform).
-Nothing here writes a production marker, so a session cannot look like an
-ACCEPTED state.
+## P0-1 [CLEARED 2026-12-08] first physical run of the real player binary
 
-Clears when: either
-1. the session uses `m6-gaba-launch`'s own supervision (it already forks,
-   waits and forwards signals) and the gate only needs to start it under a
-   hold — then one host test per behaviour is enough; or
-2. a hosted smoke test under Android proves the port runs at all, which
-   removes the need for a native test mode before the first device run.
+The candidate ran under the native init on the device: `display_ready=1`,
+`frames=200`, PCM `dma_start` and `source ended`, and a tagcache scan of
+`/Music`. The recipe is in `TEST_RESULTS.md`; the static `/dev` needed
+`mknod /dev/mmcblk1p1 b 179 33` and a read-only vfat mount of the real card.
+Nothing wrote a production marker or an ACCEPTED state.
 
-Prototype for reference: `~/.hermes/cache/scratch/m6-app-wip/` (not committed).
+Still external: physical mute and analog output by ear or meter. The digital
+path and the UI are device-verified; they are not an analog proof.
 
 ## P0-2 24-hour playback soak — blocked by P0-1
 
