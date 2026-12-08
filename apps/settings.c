@@ -832,7 +832,15 @@ void sound_settings_apply(void)
 #endif
     sound_set(SOUND_BALANCE, global_settings.balance);
 #ifndef PLATFORM_HAS_VOLUME_CHANGE
-    sound_set(SOUND_VOLUME, global_status.volume);
+    {
+        /* A saved volume above the configured limit must not reach the DAC
+         * before setvol() gets a chance to clamp it. */
+        int vol = global_status.volume;
+        if (vol > global_settings.volume_limit)
+            vol = global_settings.volume_limit;
+        global_status.volume = vol;
+        sound_set(SOUND_VOLUME, vol);
+    }
 #endif
     sound_set(SOUND_CHANNELS, global_settings.channel_config);
     sound_set(SOUND_STEREO_WIDTH, global_settings.stereo_width);
