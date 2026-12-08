@@ -1583,3 +1583,54 @@ Now a shorter file resets the offset to zero and the run reads it from the top.
 `tests/run-soak-monitor-test.sh` has a case that prefills a 60-line log, rotates
 it, writes only an XRUN into the new file, and asks for the abort: it fails
 (`got '0' want '1'`) against the old script and passes with the fix.
+
+## 2026-12-08 - volume mute was never reached on the M6
+
+`HOST_VERIFIED` for the fix; physical mute/audio still pending.
+
+Reviewing `audiohw-m6.c` against `fiiom6_codec.h` found the codec's raw range
+is whole dB (`-74..0`), while the mute test compared against `-740` (the
+ibasso 0.1 dB scale). The comparison could never be true from the player's
+own range, so 0 % was -74 dB, not `PCM_MUTE_LEVEL`. The driver now compares
+against `sound_min(SOUND_VOLUME)` and clamps to the codec's own min/max;
+`audiohw_postinit()` uses the same path, so its pre-setting value is silent.
+
+`tests/run-codec-test.sh` builds the real driver with stubbed ALSA/mixer and
+checks -74 maps to `PCM_MUTE_LEVEL`, -73 stays a level, values below/above
+clamp, and unmute restores the stored level: PASS.
+
+The 101-position slider cannot be one-to-one on a 75-step attenuator. The
+pure mapping is now in `apps/sloppy/sloppy_volume.h` and
+`tests/run-volume-mapping-test.sh` proves: 0 % = bottom, 100 % = old
+ceiling, monotonic, no jump over one percent, every reachable raw value
+round-trips exactly (`raw -> pct -> raw`), and all 101 positions are exact
+on a 741-step grid. On the M6 several neighbouring percentages share a dB
+level; the readout canonicalises to the upper one, so the number can move
+by one without a loudness jump. The full host suite passes (`77` skips only
+the Mac-only art harness).
+
+## 2026-12-08 - one-shot Linux boot and the production gate
+
+`DEVICE_VERIFIED` for selector/boot/watchdog; player launch not reached.
+
+Armed `/cache/compasos/boot-once` (`M6_LINUX_ONCE_V1`, root:root 0600),
+rebooted, and pulled `/proc/1/comm` = `init` with boot id
+`e198decb-14ec-4668-9d58-96c2f1780708`; the root is p43 mounted at
+`/compasos/root`. ADB was up; `/run/dropbear.pid` and the WiFi/DHCP service
+logs existed. No player UI: `/data/m6-gate.log` repeated
+`gate: held: no matching committed triple`, so the production gate refused
+the uncommitted artifact, as designed. No marker bypass was attempted.
+
+The selector consumed the flag; the 180 s watchdog returned to Android
+boot `9ea03352-edeb-4fad-8efe-3b7729a553b1` with `/cache/compasos/boot-once`
+absent. The default marker is still 0644 and therefore ignored. To run a
+candidate player, use the committed deployment or App mode, not the gate.
+
+## 2026-12-08 - profiler units and a stable host test
+
+`HOST_VERIFIED`. The profiler reads each sysfs node in its confirmed unit
+(9000 uA = 9 mA), keeps raw uV/uA beside converted columns, leaves absent
+nodes empty and measured zero as zero, accumulates discharge energy in mWh,
+and identifies the player through the supervisor's launcher. The host test
+now waits for a stable sample window; three consecutive runs and the full
+suite pass.
