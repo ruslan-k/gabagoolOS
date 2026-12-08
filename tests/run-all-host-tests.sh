@@ -36,7 +36,7 @@ do
         0)  echo ok ;;
         77) echo SKIP ; skipped=$((skipped+1)) ;;
         *)  echo "FAIL (rc=$rc)"; fail=1
-            printf '%s\n' "$out" | grep -E "FAIL|failure" | head -5 | sed 's/^/      /' ;;
+            printf '%s\n' "$out" | tail -12 | sed 's/^/      /' ;;
     esac
 done
 python3 -m unittest discover -s utils/m6-native/tests -p 'test_*.py' >/dev/null 2>&1 \
