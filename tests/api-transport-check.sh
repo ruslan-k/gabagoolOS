@@ -32,7 +32,7 @@ export SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy   # no window, no sound card 
 # so the player must be started from its build tree, not from wherever we were called
 ( cd "$(dirname "$bin")" && exec "$bin" --root "$root" >/tmp/api-transport.log 2>&1 </dev/null ) &
 pid=$!
-trap 'kill $pid 2>/dev/null; wait $pid 2>/dev/null' EXIT
+trap 'kill $pid 2>/dev/null; for i in $(seq 1 20); do kill -0 $pid 2>/dev/null || break; sleep 0.1; done; kill -9 $pid 2>/dev/null; wait $pid 2>/dev/null' EXIT
 
 for _ in $(seq 1 40); do j /api/hello >/dev/null 2>&1 && break; sleep 1; done
 sleep 12   # the audio path swallows a play sent before it is ready
