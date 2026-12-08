@@ -185,8 +185,10 @@ the card and nothing wipes it.
 22.04 checkout. The `cross` job in `host-tests.yml` checks that the result is
 ARM ELF, non-empty, and free of the R1 updater guard strings. Run `48017610522`
 is green; local double-builds gave the same SHA-256
-`da10447f2e789d83ac86878249fce356890d51e83bba68a4fe7e03aebfea15fe`. The player
-has not been booted from this artifact.
+`da10447f2e789d83ac86878249fce356890d51e83bba68a4fe7e03aebfea15fe`. That
+artifact was also booted on the M6 as a bounded candidate: `display_ready=1
+frames=200`, then automatic return to Android; see `TEST_RESULTS.md`. Analog
+audio and the production gate remain outside this proof.
 
 ## CLEARED - art tests build in CI from the simulator
 
