@@ -9,9 +9,10 @@ toolchain from the environment.
 bash tests/run-all-host-tests.sh
 ```
 
-Two art tests skip themselves when the saved `compile-sloppy.log` is missing
-(`exit 77`): a skip is not a pass, and the suite reports it as one skipped
-suite on purpose.
+The two art tests compile with the current simulator's flags; when no
+`sim-build/` is present they exit 77 with a reason, and the suite reports that
+as a skipped suite. With the simulator built they run, and both pass on the M6
+configuration.
 
 ## Simulator (headless)
 
