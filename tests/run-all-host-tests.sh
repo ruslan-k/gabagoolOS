@@ -6,6 +6,8 @@ set -u
 cd "$(dirname "$0")/.."
 fail=0
 skipped=0
+# the saved-volume boot test needs the simulator; skip cleanly without it
+[ -x ../sim-build/rockboxui ] && export SIM=../sim-build/rockboxui
 for t in \
     tests/run-art-suites.sh \
     tests/run-ogg-library-test.sh \
@@ -16,6 +18,7 @@ for t in \
     tests/run-power-profile-test.sh \
     tests/run-volume-mapping-test.sh \
     tests/run-codec-test.sh \
+    tests/run-saved-volume-test.sh \
     utils/m6-hosted/tests/run-launcher-args-test.sh \
     tests/run-soak-monitor-test.sh \
     tests/run-m6-gate-test.sh \

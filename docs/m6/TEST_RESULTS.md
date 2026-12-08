@@ -1614,14 +1614,18 @@ share a dB level; the readout canonicalises to the upper one, so the number
 can move by one without a loudness jump. The full host suite passes (`77`
 skips only the Mac-only art harness).
 
-### Open P1 found in the same review (source only)
+### Saved volume vs volume_limit (fixed)
 
-`apps/settings.c:sound_settings_apply()` applies the saved
+`apps/settings.c:sound_settings_apply()` applied the saved
 `global_status.volume` without clamping it to `global_settings.volume_limit`.
 The M6 does not define `PLATFORM_HAS_VOLUME_CHANGE`, so that path runs at
 boot; a saved volume above the configured limit could start louder than the
-limit before the UI's `setvol()` clamps. Not fixed yet; needs a targeted
-boot test with synthetic config.
+limit before the UI's `setvol()` clamps. It now clamps before `sound_set()`.
+
+`tests/run-saved-volume-test.sh` boots the simulator with a synthetic
+`config.cfg` (`volume: 0`, `volume limit: -37`): before the fix `/api/now`
+read 100 %, after it reads 50 %. The test skips cleanly when no simulator is
+present.
 
 ## 2026-12-08 - one-shot Linux boot and the production gate
 
