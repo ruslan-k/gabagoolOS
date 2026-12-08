@@ -1624,8 +1624,16 @@ limit before the UI's `setvol()` clamps. It now clamps before `sound_set()`.
 
 `tests/run-saved-volume-test.sh` boots the simulator with a synthetic
 `config.cfg` (`volume: 0`, `volume limit: -37`): before the fix `/api/now`
-read 100 %, after it reads 50 %. The test skips cleanly when no simulator is
-present.
+read 100 %, after it reads 50 %. It also boots with a saved `INT_MIN` volume
+and an `INT_MIN` limit and expects 0 %, not a wrapped 0 dB. The test skips
+cleanly when no simulator is present.
+
+The follow-up review found the matching overflow: `sound_value_to_cb()`
+multiplies by 10, so an unvalidated `INT_MIN` saved level would overflow.
+`sound_set_volume()` now clamps to `sound_min/max` before the conversion,
+`setvol()` clamps the limit to the codec range, and `sound_settings_apply()`
+applies volume before balance so the zero-initialised prescaler never runs at
+full scale. `audiohw_postinit()` also respects an already asserted mute.
 
 ## 2026-12-08 - one-shot Linux boot and the production gate
 
