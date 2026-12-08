@@ -107,4 +107,15 @@ energy=$(field "$last" 31)
 awk -v e="$energy" 'BEGIN{exit !(e+0 == 0)}' \
     || { echo "power-profile-test: FAIL charging energy: $last" >&2; exit 1; }
 
-echo "power-profile-test: ok ($rows rows; fixed units, small/zero/negative/missing currents, energy)"
+# 7. a positive current while the gauge says Discharging is still energy:
+#    the status owns the direction, not the sign of current_now
+OUT=$work/p7.csv
+echo Discharging > "$R/sys/class/power_supply/battery/status"
+echo 9000 > "$R/sys/class/power_supply/battery/current_avg"
+run "$OUT" "$work/log7" 5
+last=$(tail -n 1 "$OUT")
+energy=$(field "$last" 31)
+awk -v e="$energy" 'BEGIN{exit !(e+0 > 0)}' \
+    || { echo "power-profile-test: FAIL positive-current discharge energy: $last" >&2; exit 1; }
+
+echo "power-profile-test: ok ($rows rows; fixed units, small/zero/negative/missing currents, both discharge signs, energy)"

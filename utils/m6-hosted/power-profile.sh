@@ -186,7 +186,7 @@ while :; do
     if [ "$valid" = 1 ] && [ "$discharge" = 1 ] && [ "$dt" -gt 0 ]; then
         a=$pwr_uw
         [ "$a" -lt 0 ] && a=$((-a))
-        [ "$a" -gt 0 ] && [ "$pwr_uw" -lt 0 ] && e_uj=$((e_uj + a * dt))
+        [ "$a" -gt 0 ] && e_uj=$((e_uj + a * dt))
     fi
     emwh=$((e_uj / 3600000)).$(printf '%03d' $(( (e_uj % 3600000) / 3600 )))
 
