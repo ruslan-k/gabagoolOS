@@ -145,3 +145,18 @@ candidate scratch). The rootfs image had 17 039 `loop*` nodes against 19 200
 inodes, which left zero free inodes and made `boot-once` fail with ENOSPC;
 the unused nodes were removed on the device (16 991 inodes free now) and the
 image must stop at `loop0`-`loop7`.
+
+## 2026-12-08 - alpha.5 is public
+
+GitHub pre-release `v1.2.9-m6-alpha.5` on tag `v1.2.9-m6-alpha.5` (commit
+`0988d7d`), player sha256
+`a72cfaabec48bc6036e561da9b821cbf4e255641fe4dd0d56a0fc34a3f6420e8` = 11 451 624
+bytes. A clean Bootlin rebuild from that source produced the same sha256; the
+tagged tarball was re-downloaded and checksummed to
+`a494ad3812365ab0dc5ce5a213f558221722bf150dc13f9d997ecb43ca25036d`.
+It carries the upstream 1.5 hide-apps feature and the command-channel replay
+fix. Host and simulator tests pass, including the new hide-apps persistence
+test and `run-cmd-channel-test.sh`; CI is green on both the development and
+integration branches. Hide apps is not `DEVICE_VERIFIED`; analog audio,
+physical mute, the installer/recovery path and a full playback soak remain
+unverified, so this is still a pre-release.
