@@ -2032,3 +2032,11 @@ queue was restarted every 30 s; the player stayed at 4 threads and
 5-minute soak, not a long-queue or thermal soak. The production triple was
 restored afterwards (`fbc43810…`, `e661581d…`, `88afa9d4…`) and the production
 player was running with PCM `RUNNING`.
+
+A third debug run exercised the current player's transport through the same
+command channel. `status` reported `flags=1` while playing; `toggle` changed it
+to `flags=3` and back to `1`; `seek 5000` moved the position; `voldown` changed
+`vol=95` to `92`, and `volup` returned it to `95`; `next` changed `track:` to
+`/Music/test48k.mp3` and `prev` returned to `/Music/Floor1.mp3`. PCM stayed
+`RUNNING` (`owner_pid 21614`) throughout. The debug session was then removed
+and production restored (`fbc43810…`, state `RESTORED`).
