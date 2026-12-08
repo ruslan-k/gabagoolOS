@@ -2040,3 +2040,16 @@ to `flags=3` and back to `1`; `seek 5000` moved the position; `voldown` changed
 `/Music/test48k.mp3` and `prev` returned to `/Music/Floor1.mp3`. PCM stayed
 `RUNNING` (`owner_pid 21614`) throughout. The debug session was then removed
 and production restored (`fbc43810…`, state `RESTORED`).
+
+## 2026-12-08 - physical controls confirmed by the user
+
+After the production restore, the user reported **"все работает"** for the
+requested physical set: power, volume up/down, play/pause, next/previous and a
+touch on a home-screen tile. This is `USER_VERIFIED`, not a tool-captured
+event: no SSH command or synthetic evdev write was involved. The production
+triple remained `fbc43810…` / `e661581d…` / `88afa9d4…` with
+`/data/m6-deploy/prod/state=RESTORED`.
+
+This closes the physical-button/touch gap for the current production player.
+It does not close the production `ACCEPTED` flow, installer/recovery tests or
+a long thermal soak.
