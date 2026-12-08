@@ -52,12 +52,14 @@ done
 sleep 12   # the audio path swallows a play sent before it is ready
 echo "playback: scan wait"
 ids=
-for _ in $(seq 1 60); do
-    ids=$(curl -s -m 4 -b "gbtok=$TOK" "$B/api/search?q=t-" | grep -o '"t":[0-9]*' | cut -d: -f2)
-    [ -n "$ids" ] && break
+for _ in $(seq 1 120); do
+    ids=$(curl -s -m 4 -b "gbtok=$TOK" "$B/api/search?q=t-" | grep -o '"t":[0-9]*' | cut -d: -f2 | sort -un)
+    n=$(printf '%s\n' "$ids" | sed '/^$/d' | wc -l)
+    [ "$n" -ge 6 ] && break
     sleep 1
 done
-[ -n "$ids" ] || { echo "FAIL: the generated library did not scan"; exit 1; }
+n=$(printf '%s\n' "$ids" | sed '/^$/d' | wc -l)
+[ "$n" -ge 6 ] || { echo "FAIL: only ${n:-0} of 6 tracks scanned"; exit 1; }
 echo "playback: ids=$ids"
 # shellcheck disable=SC2086
 out=$(B=$B TOK=$TOK bash "$repo/tests/sim-playback-check.sh" $ids)
