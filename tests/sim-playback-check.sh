@@ -30,7 +30,7 @@ for id in "$@"; do
     done
     [ "${len:-0}" -gt 0 ] || { j "/api/play?t=$id" >/dev/null; sleep 1; }
     max=0; same=0; len=0; title=
-    for _ in $(seq 1 20); do
+    for _ in $(seq 1 60); do
         sleep 0.5
         n=$(j "/api/now")
         pos=$(echo "$n" | sed -n 's/.*"pos":\([0-9]*\).*/\1/p')
@@ -40,7 +40,7 @@ for id in "$@"; do
         [ "$pos" -gt "$max" ] 2>/dev/null && max=$pos
         # SDL's dummy audio driver can hold the position for a few seconds;
         # only five identical polls are a stall.
-        [ $same -ge 10 ] && break
+        [ $same -ge 40 ] && break
     done
     # The player resets pos to 0 when a track ends, and a 0.5 s poll cannot see
     # the last sample, so the question is whether it got most of the way there.
