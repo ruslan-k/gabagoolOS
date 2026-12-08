@@ -68,7 +68,7 @@ its own commit series with RED/GREEN tests.
 |---|-------|----------------|----------|----------------|
 | G1 | Host test harness + new test suites (abrepeat, album shuffle, artist art, playlist reorder, NES stubs) | `apps/sloppy/tests/*` | P1 | PLANNED |
 | G2 | Playback correctness: faster track switching, recovery after repeatedly failing track | `sloppy_playback.inc`, `playback.c`, `pcmbuf.c` | P1 | PARTIAL - recovery code and host test ported; device regression pending |
-| G3 | HTTPS certificate verification | `sloppy_net.c` | P1 | CODE PRESENT in `sloppy_net.c`; test/review pending |
+| G3 | HTTPS certificate verification | `sloppy_net.c` | P1 | REVIEWED NO-GO — checked-download API + host test on `g3-checked-download-review`, not merged; P1 findings below |
 | G4 | Library/metadata correctness (tagcache, rbcodec) | `tagcache.c`, `lib/rbcodec/*` | P1 | DONE - original release year shipped (`9bd3193`), host test passes; rest of the rbcodec diff is the same feature |
 | G5 | Memory/resource optimisations | `apps/sloppy/*` | P1 | PLANNED |
 | G6 | Bluetooth recovery | `sloppy_bluetooth.inc` | P1 | PLANNED |
@@ -80,6 +80,24 @@ its own commit series with RED/GREEN tests.
 | G12 | NES emulator | `apps/sloppy/nes/*` | P3 | DEFERRED |
 | G13 | Cosmetic: snow, Santa, holiday mode | `sloppy.c` | P3 | DEFERRED |
 | G14 | Infra: `.export-rev`, `lib/lvgl`, `docs/`, README | misc | P3 | PLANNED (docs part) |
+
+### G3 checked-download review
+
+The v1.5 `sl_net_dl_start_checked()` API, its Range continuation and a
+standalone host test were ported and pass, but the independent review returned
+**NO-GO** for production. The code is preserved on
+`g3-checked-download-review` (commit `10f385b`), not in this branch.
+
+P1 findings: the production Audiobookshelf caller still uses the legacy
+downloader; `stop`/`done` are `volatile` rather than atomic; stop can block far
+longer than the claimed second during DNS/TLS/send; HTTP 416 is treated as
+whole without checking the remote size; 206 does not validate `Content-Range`
+or the existing part's representation; an empty 200 leaves a stale part and
+reports success; and the host test fakes the HTTP layer, so it does not prove
+TLS certificate rejection, no-credential-on-failure, or real cancellation.
+
+Re-land only after those are fixed and a local TLS integration test covers
+certificate failure, wrong ranges, empty bodies and cancellation.
 
 ### G7 A-B repeat review
 
