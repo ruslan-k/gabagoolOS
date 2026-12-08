@@ -143,4 +143,5 @@ read-only, pass the mount point to `--card=`, and pass `--keep` when a seeded
 `config.cfg` must survive the start (without it the launcher resets the
 candidate scratch). The rootfs image had 17 039 `loop*` nodes against 19 200
 inodes, which left zero free inodes and made `boot-once` fail with ENOSPC;
-unused nodes are being removed and the image must stop at `loop0`-`loop7`.
+the unused nodes were removed on the device (16 991 inodes free now) and the
+image must stop at `loop0`-`loop7`.
