@@ -122,3 +122,25 @@ device are the same build. Read back after upload: `SHA256SUMS` byte-identical,
 `rockbox.m6` re-downloaded and hashed to `c2be6033...`.
 The notes lead with what is unverified (no analog audio, no installer, settings
 persistence untested, no 24 h soak) rather than burying it.
+
+## 2026-12-08 - alpha.4 is public, and the binary runs on the M6
+
+GitHub pre-release `v1.2.9-m6-alpha.4` on tag `v1.2.9-m6-alpha.4` (commit
+`aa630dd`), player sha256
+`b64b51b3a533363fce71f4596ca2f63798181e561aab3623ba0e8c625acb8e2e`. The
+tagged source was rebuilt clean, packaged with `MANIFEST.txt` and
+`SHA256SUMS`, and published; the release notes still lead with the unverified
+physical audio and installer.
+
+The same binary then ran on the device under the native init through the
+candidate launcher: `display_ready=1`, `frames=200`, PCM `dma_start` and
+`source ended` for a 44.1 kHz track, and a tagcache scan of `/Music` on the
+real card read-only. This is `DEVICE_VERIFIED` startup and display, not an
+analog proof; the physical mute remains the external P0.
+
+The recipe is now known: mknod the missing `mmcblk1p1`, mount the vfat card
+read-only, pass the mount point to `--card=`, and pass `--keep` when a seeded
+`config.cfg` must survive the start (without it the launcher resets the
+candidate scratch). The rootfs image had 17 039 `loop*` nodes against 19 200
+inodes, which left zero free inodes and made `boot-once` fail with ENOSPC;
+unused nodes are being removed and the image must stop at `loop0`-`loop7`.
