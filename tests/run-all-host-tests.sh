@@ -8,6 +8,7 @@ fail=0
 skipped=0
 # the saved-volume boot test needs the simulator; skip cleanly without it
 [ -x ../sim-build/rockboxui ] && export SIM=../sim-build/rockboxui
+[ -x ../sim-build/rockboxui ] && export SLOPPY_BUILD_SIM=../sim-build
 for t in \
     tests/run-art-suites.sh \
     tests/run-ogg-library-test.sh \
@@ -15,6 +16,7 @@ for t in \
     tests/run-install-preflight-test.sh \
     tests/run-m6-update-test.sh \
     apps/sloppy/tests/run-meta-origyear-test.sh \
+    apps/sloppy/tests/run-abrepeat-test.sh \
     tests/run-power-profile-test.sh \
     tests/run-volume-mapping-test.sh \
     tests/run-codec-test.sh \
