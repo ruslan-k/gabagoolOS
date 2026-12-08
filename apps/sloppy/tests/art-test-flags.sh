@@ -20,7 +20,7 @@ art_cflags="-std=gnu99 -DFIIO_M6_LINUX -DSIMULATOR -D_GNU_SOURCE
  -I$repo/lib/skin_parser -I$repo/apps/sloppy -I$repo/lib/rbcodec/metadata
  -I$repo/lib/rbcodec -I$repo/lib/rbcodec/dsp -I$repo/lib/lvgl -I$sim/lib/lvgl
  -O1 -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=0"
-art_libs="$sim/lib/liblvgl.a -Wl,--allow-multiple-definition -lm"
+art_libs="$repo/firmware/common/strlcpy.c $repo/firmware/common/strmemccpy.c $sim/lib/liblvgl.a -Wl,--allow-multiple-definition -lm"
 
 art_build() {   # src out
     # shellcheck disable=SC2086
