@@ -1972,16 +1972,14 @@ is needed to distinguish idle from a stuck stream.
 Native `adb shell` cannot execute `/system/bin/sh` because the stock p42
 `/system` mount is `noexec`. Root is nevertheless available over USB SSH:
 `adb forward tcp:32222 tcp:2222` then `ssh -p 32222 root@127.0.0.1`
-(`uid=0`). Through that shell, five Volume-down events moved the visible
-volume from 100 to 95 (the screenshot key adds one step), Power woke and
-darkened the screen, a synthetic touch-swipe reached `power: locked -> active`,
-and Play/Pause produced `sound within 46 ms of play` followed by `paused`.
-A Power+Volume-up screenshot was saved as a 480×800 PNG and read back over
-SSH; it showed the Wi-Fi page (`hellyeah`, `192.168.50.226`) and track
-`test48k`.
+(`uid=0`).
 
-A touch on the mini-player Play button started the same track:
-`play: sound within 111 ms of resume`, PCM `RUNNING` at 44.1 kHz. A 60 s
-idle/playback sample kept the player alive at 4 threads and a constant
-`VmRSS=14084 kB`; the short test track then moved PCM to `SETUP` (`delay 0`).
-Next/Previous and a long-queue soak remain to be verified.
+A proposed evdev injector was rejected: `write()` to `/dev/input/event2`
+reports a full 16-byte write, but a second reader on that node sees no event
+(the player is the only consumer). A synthetic volume/power/touch sequence
+therefore cannot be credited as a control test. The screenshot that was
+read back is real and showed the Wi-Fi page (`hellyeah`,
+`192.168.50.226`) and track `test48k` at 480×800, and a 60 s sample after
+playback showed `VmRSS=14084 kB`, 4 threads and PCM `RUNNING` → `SETUP`; the
+trigger for both was not independently controlled. Physical buttons, touch
+navigation and a long-queue soak remain unverified.
