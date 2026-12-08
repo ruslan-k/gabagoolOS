@@ -340,6 +340,11 @@ static int skip_offset = 0; /* (A, O) */
 static bool skip_preview_hold = false; /* (A, O) */
 
 static bool track_skip_is_manual = false;
+/* Decoder and track-load failures, counted where they happen.  The UI uses
+ * this to stop a queue that is walking nothing but broken files; a track
+ * that reaches three seconds of audio clears the count. */
+static unsigned track_errors;
+unsigned audio_track_error_count(void) { return track_errors; }
 static bool pause_on_track_change = false;
 
 /* Track change notification */
@@ -2546,6 +2551,7 @@ audio_finish_load_track_exit:
 
     if (trackstat < LOAD_TRACK_OK)
     {
+        track_errors++;
         playlist_skip_entry(NULL, playlist_peek_offset);
         track_list_free_info(infop);
 
@@ -3719,6 +3725,8 @@ void audio_playback_handler(struct queue_event *ev)
             /* Codec is done processing track and has gone idle */
             LOGFQUEUE("playback < Q_AUDIO_CODEC_COMPLETE: %ld",
                       (long)ev->data);
+            if ((int)ev->data < CODEC_OK)
+                track_errors++;
             audio_on_codec_complete(ev->data);
             break;
 
