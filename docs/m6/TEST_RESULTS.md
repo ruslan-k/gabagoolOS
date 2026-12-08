@@ -1719,3 +1719,22 @@ synthetic harness that never exercises the real seek/codec paths or the M6
 config. The port was reverted in `b9e4fb1`; the work and test are preserved on
 `abrepeat-review-d28b749` for a corrected attempt. Nothing from it is in the
 alpha.4 lineage.
+
+## 2026-12-08 - art tests run on the M6 simulator; two skips become real passes
+
+`run-art-scaled-test.sh` and `run-art-wall-test.sh` no longer read a saved
+`compile-sloppy.log`. They compile from `art-test-flags.sh`, which uses the
+current `sim-build` include paths and `liblvgl.a`, with the M6 config
+(`-DFIIO_M6_LINUX -DSIMULATOR`).
+
+Running the scaled test exposed a harness bug before it could say anything
+about the player: its path shim prefixed only `/.rockbox`, so a thumbnail
+under `/.gabagoolos-m6` was looked for at the host root and the first
+`sl_art_apply_scaled_async` returned false. With the prefix fixed, all cases
+pass, including the deleted-box, busy-slot and USB-settle cases. The wall test
+uses the same flags and passes all picture and boot-logo cases.
+
+`run-art-suites.sh`: **passed=16 failed=0 skipped=0**. `run-all-host-tests.sh`:
+**all host tests pass**, with no skips. The `ASAN=1` path now skips with a
+clear reason when the host has no AddressSanitizer runtime instead of failing
+at link time.

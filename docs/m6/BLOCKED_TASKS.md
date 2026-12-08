@@ -147,26 +147,15 @@ uncommitted player (see TEST_RESULTS, 2026-12-08). Work that needs only host
 builds and simulator runs is unaffected, and that is where the backlog below
 continues.
 
-## P1-12 art_scaled_test.c — the harness eats a build log from another machine
+## P1-12 art_scaled_test.c — CLEARED 2026-12-08
 
-`apps/sloppy/tests/run-art-scaled-test.sh` does not compile anything itself: it
-reads `$repo/../build-support/compile-sloppy.log`, finds a compile line, and
-reuses that line's flags. On this host `build-support/` has never existed, so the
-test dies on `FileNotFoundError: .../build-support/compile-sloppy.log`.
-
-The log cannot be regenerated here the way it was made: `make -n` and `make V=1`
-in the containerised sim tree print no compiler line for `apps/sloppy/sloppy.o`
-(the tree is quiet), so there is no source of that line.
-
-Fixed while looking: the line matcher was hard-coded to `'gcc-15 -I'`, a Fedora
-compiler name, so the test could not run on any other machine even with a log.
-It is now `re.search(r'gcc(-\d+)? .*-I', l)`.
-
-To clear it: either teach the script to build the target with the include list it
-already carries (it appends a complete `-I` set itself; only the `-D` flags come
-from the log), or make the sim's make emit its command line so the log can be
-generated on any host. The first is the smaller change and does not need a log at
-all.
+The scripts no longer read `build-support/compile-sloppy.log`. A shared
+`apps/sloppy/tests/art-test-flags.sh` supplies the current simulator's include
+paths and `liblvgl.a`. Running the test then exposed a second, test-only bug:
+the path shim prefixed only `/.rockbox`, so M6's `/.gabagoolos-m6` thumbnails
+were resolved against the host root and never found. With both fixed,
+`run-art-scaled-test.sh` passes every case and `run-art-wall-test.sh` passes
+too; `run-art-suites.sh` is 16/16, 0 skipped with the simulator present.
 
 ## Analog output: what is measured, what is needed
 

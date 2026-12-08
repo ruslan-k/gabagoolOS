@@ -111,7 +111,7 @@ progress.
 | P1-10 | Art worker lifetime, join and cleanup | `HOST_VERIFIED` | Real and fixed (`e952138`): when a picture worker finished but nobody polled it, `sl_pic_start()` freed the pixels and reset the state without joining, so the thread's stack was never released. glibc reuses the `pthread_t`, so the thread count stays at 1 and 40 iterations show nothing — over 1500 the old code takes RSS from 2.7 MB to 21 MB. `run-pic-reuse-test.sh` drives the real start/poll pair; RED on the old code, flat now. Also removed the `abandoned` field, which was never set. Still open: no cancel path at all — `sloppy_files.inc` refuses a second start with `SL_PIC_BUSY` rather than cancelling the first, so leaving the screen mid-decode means waiting it out (bounded by the 12 Mpx / memory gate). |
 
 | P1-11 | Shutdown/reboot handoff without a busy loop | `HOST_VERIFIED` | `system-fiio-m6.c` `_exit(80/81)` after `sync()`, with no loop on that path; the only spins are `system_exception_wait()` (after a crash, waiting for the power button) and `while (1)` after `system_reboot()`, both unreachable on a normal exit. `utils/m6-native/tests/test_shutdown.py` passes 12/12: 80/81 do not respawn, a smoke session refuses both, the power interlock is armed before the player starts, a failed unmount keeps the card and blocks respawn, a failed backend blocks respawn, and a power request arriving before or at the first-frame timeout is not lost. Device run still pending (it would confirm the supervisor actually powers the host off). |
-| P1-12 | `art_scaled_test.c` cannot run: no simulator build here | `BLOCKED_EXTERNAL` (local), first half solved | **Configure works**: `tools/configure --target=hibyr1 --type=s` succeeds once SDL2 headers are present, and they can be extracted without touching the immutable host — `dnf download SDL2-devel` (or `sdl2-compat-devel`), `rpm2cpio | cpio -idm` into `/tmp/sdlroot`, plus a three-line `sdl2-config` shim. No `rpm-ostree` layering, no reboot (recorded in `references/host-sim-build.md`). **The build does not**: the tree is missing generated lang files (`english.lng`, so `LANG_TOUCHSCREEN_CALIBRATE` etc. are undeclared), and `apps/sloppy/sloppy.c` includes `m6_display.h` unconditionally while the sim Makefile looks for it in the build directory. Three separate gaps in the sim path, none of them about art. Unblocks when a sim build exists at all. |
+| P1-12 | `art_scaled_test.c` cannot run: no simulator build here | `CLEARED 2026-12-08` | The test now builds from the current `sim-build` flags, not a saved `compile-sloppy.log`; the first failure was the harness's path prefix (`/.rockbox` only, but M6 uses `/.gabagoolos-m6`), then all cases passed. The wall test uses the same flags and also passes. |
 
 ## P2 — functionality, UX, documentation
 
@@ -150,16 +150,16 @@ the M6 buildroot.  G11 audio extras wait for the P0 above.  Start with G4's
 `lib/rbcodec` and `tagcache` hunks - smallest overlap, testable on the
 synthetic cards.
 
-## P1 - art tests still need a saved compile line
+## CLEARED - art tests use the simulator's flags
 
-`run-art-scaled-test.sh` and `run-art-wall-test.sh` scrape their compile flags
-from `build-support/compile-sloppy.log`, which exists only on the machine that
-made it.  They now exit 77 with a reason instead of dying in the scraper, and
-`run-art-suites.sh` lists them as skipped (14 passed, 2 skipped, 0 failed).
-Real fix: ask the simulator build for its flags (make variable, not a log),
-then link the lvgl objects out of `sim-build/lib/lvgl`.  A first attempt at
-that compiled but failed to link (`sl_lv_assert` and lvgl objects), so it is
-parked rather than half-done.
+`run-art-scaled-test.sh` and `run-art-wall-test.sh` now compile from
+`apps/sloppy/tests/art-test-flags.sh`, which takes the current `sim-build`
+include paths and `liblvgl.a`; no `compile-sloppy.log` is read. The first
+failure was in the harness itself: its path shim prefixed only `/.rockbox`, so
+the M6 config's `/.gabagoolos-m6` thumbnails were looked for in the host root.
+After that fix both tests pass. `run-art-suites.sh` now reports 16 passed, 0
+failed, 0 skipped with the simulator present; the suite only skips when there
+is no `sim-build` at all.
 
 ## Settings persistence: the sandbox wipes the scratch, so test with --keep
 
