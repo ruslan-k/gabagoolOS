@@ -1768,3 +1768,17 @@ seconds, and `len * 80%` is unreachable for a 30 s track in a 10 s window. It
 now allows five seconds without movement, caps the demand at five seconds, and
 waits for a track to load (with one retry) instead of reading the previous
 track's empty state. An empty length is now a failure, not an unknown pass.
+
+## 2026-12-08 - G3 checked download: host test passes, independent review says NO-GO
+
+Ported v1.5's `sl_net_dl_start_checked()` with Range continuation, 200/206/416
+handling and certificate-failure refusal, plus a standalone host test. The test
+passes (`PASS: checked HTTPS downloads: ...`), and the full host suite is green.
+
+Independent review returned **NO-GO for production**: the Audiobookshelf caller
+still uses the old downloader; `stop`/`done` are `volatile`, not atomic; stop
+can block for DNS/TLS/send time rather than one second; 416 is treated as whole
+without checking the remote size; 206 does not validate `Content-Range`; an
+empty 200 leaves a stale part; and the fake HTTP layer never exercises real TLS
+certificate rejection or cancellation. The work is preserved on
+`g3-checked-download-review` (`10f385b`), not merged into the M6 line.

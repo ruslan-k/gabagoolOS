@@ -142,13 +142,14 @@ is BLOCKED_EXTERNAL until then.  Do not repeat microphone sweeps; they cannot
 distinguish "no output" from "output too quiet for this microphone" any
 further than they already have.
 
-## P1 - upstream 1.5 groups that are ready without a TLS stack
+## P1 - upstream 1.5 groups that are ready without new hardware
 
-G1 harness, G4 metadata, G5 memory and G7 ratings/shuffle/A-B are the groups
-with no missing dependency.  G3 (HTTPS verification) waits for a TLS stack in
-the M6 buildroot.  G11 audio extras wait for the P0 above.  Start with G4's
-`lib/rbcodec` and `tagcache` hunks - smallest overlap, testable on the
-synthetic cards.
+G1 harness, G4 metadata, G5 memory and G7 ratings/shuffle are the groups with
+no missing hardware dependency. G3 now has a ported checked-download API and
+host test, but its independent review is **NO-GO** (see `UPSTREAM_SYNC.md`);
+the branch `g3-checked-download-review` is preserved, not merged. G11 audio
+extras wait for the P0 above. Start with G4's `lib/rbcodec` and `tagcache`
+hunks - smallest overlap, testable on the synthetic cards.
 
 ## CLEARED - art tests use the simulator's flags
 
