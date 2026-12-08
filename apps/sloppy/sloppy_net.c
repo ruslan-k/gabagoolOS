@@ -28,6 +28,8 @@
 #include <sys/types.h>
 #include <sys/wait.h>
 #include <time.h>
+#include "config.h"
+#include "m6-card.h"
 #include <unistd.h>
 #include "sloppy_net.h"
 #include "sloppy_ota.h"
@@ -78,6 +80,8 @@ static const char *net_root(void)
     extern const char *sim_root_dir;
     extern volatile bool sim_card_away;
     return sim_card_away ? NET_NO_CARD : sim_root_dir;
+#elif defined(FIIO_M6_LINUX)
+    return m6_card_ready() ? PIVOT_ROOT : NET_NO_CARD;
 #else
     extern bool usb_card_away(void);      /* usb-hiby-gadget.c */
     return usb_card_away() ? NET_NO_CARD : "/data/mnt/sd_0";
