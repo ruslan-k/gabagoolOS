@@ -1667,3 +1667,37 @@ nodes empty and measured zero as zero, accumulates discharge energy in mWh,
 and identifies the player through the supervisor's launcher. The host test
 now waits for a stable sample window; three consecutive runs and the full
 suite pass.
+
+## 2026-12-08 - the alpha.4 player starts and draws on the M6
+
+`DEVICE_VERIFIED` (startup and display; not analog audio). The exact
+`rockbox.m6` from alpha.4, sha256
+`b64b51b3a533363fce71f4596ca2f63798181e561aab3623ba0e8c625acb8e2e`, ran
+under the native init through `m6-gaba-launch-new` with the candidate flag:
+
+- `M6_CANDIDATE STARTUP exit=137 deadline=1 display_ready=1 frames=200`.
+  `exit=137` is the launcher's SIGKILL at the 60 s deadline, not a player
+  crash; `STARTUP` is the expected verdict for a deadline-limited run.
+- `M6 pcm: mmap ready rate=44100 period=4096 buffer=16384`,
+  `dma_start addr=... size=4096 rate=44100 fd=11 dev=hw:0,0`, `START`, and
+  `source ended queued=8192 started=1 draining=1` — the digital path played
+  a track to its end in the candidate session.
+- The isolated tagcache scanned `/Music` on the real card read-only.
+
+Recipe that worked: a static ARM `m6-gaba-launch` built from
+`utils/m6-hosted/m6_gaba_launch.c`; the card partition has no node in the
+static `/dev`, so the session did `mknod /dev/mmcblk1p1 b 179 33`, mounted
+`/dev/mmcblk1p1` read-only vfat, and passed the mount point to
+`--card=`; a one-shot `::once:` line in `/etc/inittab` started it. The
+temporary inittab line was removed after the run.
+
+Two device-image defects surfaced. The static `/dev` of this rootfs contains
+17,039 `loop*` nodes against 19,200 total inodes, so the filesystem reached
+`Free: 0` inodes while still having free blocks and `boot-once` failed with
+`No space left on device`. Removing 3,588 of the unused loop nodes restored
+3,644 inodes. A rootfs for other devices must not pre-create more than
+`loop0`-`loop7` (and `loop-control`). Second, the missing `mmcblk1p1` node
+should be created by the init or by mounting devtmpfs, not by each harness.
+
+Physical mute and analog output are still `BLOCKED_EXTERNAL`: this run proves
+the build, the display, and the PCM ring, not what leaves the DAC.
