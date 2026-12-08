@@ -1754,3 +1754,17 @@ metadata test did the same, the Vorbis consumer test generated its shared
 `/tmp/vorbis_tags.inc` when cold, and `sanflags.sh` prefers the extracted
 Fedora runtime before a GCC linker script that points at a missing
 `/usr/lib64`.
+
+## 2026-12-08 - sim playback check: 9 of 9 tracks on the current HEAD
+
+`tests/sim-playback-check.sh` played WAV, FLAC, MP3, AAC, Ogg Vorbis, Opus,
+ALAC and the two 30 s files through the running simulator's own `/api`. The
+position advanced to the end of each short file and past five seconds of each
+long one; all nine report PLAYED, exit code 0.
+
+The check needed two corrections before it could say that: a fixed 3-poll
+"stall" tripped on SDL's dummy audio driver holding the position for a few
+seconds, and `len * 80%` is unreachable for a 30 s track in a 10 s window. It
+now allows five seconds without movement, caps the demand at five seconds, and
+waits for a track to load (with one retry) instead of reading the previous
+track's empty state. An empty length is now a failure, not an unknown pass.
