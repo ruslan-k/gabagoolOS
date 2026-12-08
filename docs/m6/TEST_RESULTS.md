@@ -1967,6 +1967,15 @@ The owner confirmed audible music; the selector stayed in Linux past its 180 s
 watchdog (uptime > 500 s). `/sys/class/graphics/fb0/{virtual_size,bits_per_pixel}`
 read `480,800` and `32`. Later the PCM moved to `SETUP` with `delay 0`, which is
 consistent with the queue ending, not a decoder failure; a new playback start
-is needed to distinguish idle from a stuck stream. Pause/next/volume/screen
-controls were not exercised because native `adb shell` cannot execute
-`/system/bin/sh`: the stock p42 `/system` mount is `noexec`.
+is needed to distinguish idle from a stuck stream.
+
+Native `adb shell` cannot execute `/system/bin/sh` because the stock p42
+`/system` mount is `noexec`. Root is nevertheless available over USB SSH:
+`adb forward tcp:32222 tcp:2222` then `ssh -p 32222 root@127.0.0.1`
+(`uid=0`). Through that shell, five Volume-down events moved the visible
+volume from 100 to 95 (the screenshot key adds one step), Power woke and
+darkened the screen, a synthetic touch-swipe reached `power: locked -> active`,
+and Play/Pause produced `sound within 46 ms of play` followed by `paused`.
+A Power+Volume-up screenshot was saved as a 480×800 PNG and read back over
+SSH; it showed the Wi-Fi page (`hellyeah`, `192.168.50.226`) and track
+`test48k`. Next/Previous and a fresh playback start remain to be verified.
