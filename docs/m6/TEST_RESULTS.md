@@ -2211,3 +2211,43 @@ The earlier Wi-Fi latency result remains unchanged: connected and loss-free at
 `N`/`auto`, but 531 ms average and 89 duplicates per 300 pings. Bluetooth and
 Wi-Fi coexistence during A2DP still needs a longer soak before either is called
 stable.
+
+## 2026-12-10 - Bluetooth and Wi-Fi are lifecycle-independent (measured)
+
+Bluetooth audio plays from this build again: the repo's own BTstack demo
+(`utils/m6-btstack`, binary `dded24ee3ec5…`, peer `50:5E:5C:2D:4C:02`) reached
+`HCI_STATE_WORKING`, SSP `pairing complete, status 00`, `Stream established`,
+`Stream started` - SBC 44100 on the Marshall Emberton, tone audible to the owner.
+
+That also retires the earlier "the radio refuses, hardware failure" verdict: the
+same node answers full HCI and runs A2DP when driven by BTstack. The
+`Inquiry -> 0x04 Hardware Failure` result belongs to the ad-hoc Bumble probes and
+the TCP bridge, not to the controller.
+
+### Wi-Fi toggled under a live A2DP stream
+
+| cycle | result |
+|---|---|
+| 10 x (`wlan0` down -> up) | PASS every time: operstate `up`, carrier 1, IPv4 back in 2-15 s |
+| BT process across all cycles | survived, stream never interrupted |
+
+An earlier 10-cycle run reported some FAIL rows only because the script waited 8 s
+after `up`; with a real wait the same sequence is 10/10. The transition itself is
+fine, the assertion was too short.
+
+### Bluetooth toggled under a live Wi-Fi association
+
+5 x (TERM -> restart the demo on a live Wi-Fi link): every cycle reached
+`HCI_STATE_WORKING`, paired, and logged `Stream started` twice; Wi-Fi stayed `up`
+with its address throughout.
+
+### Known cost, not a break
+
+Wi-Fi RTT during A2DP is ~181 ms average (one run 998 ms) against ~18 ms idle, with
+0-1 % loss. Both radios share one SCSC chip, so this is arbitration cost, not a
+mutual destructuring. `power_save off` was already measured to not change it, and
+this chip exposes no coexistence parameter under `/sys/module` (`scsc_bt` has only
+service knobs). Treat it as an optimization item.
+
+Device-side note: `ip link set wlan0 down` also drops a Wi-Fi SSH session, so these
+toggle tests must run over the USB adb forward (`adb forward tcp:32222 tcp:2222`).
