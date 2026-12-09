@@ -300,12 +300,25 @@ int sl_net_aic_state(void)
     return strncmp(b, "fail", 4) ? 1 : -1;
 #endif
 }
+#ifdef FIIO_M6_LINUX
+bool sl_net_wifi_up(void);
+#endif
 bool sl_net_wireless_unsupported(void)
 {
+#ifdef FIIO_M6_LINUX
+    /* an M6 whose supplicant answers is a Wi-Fi the page can drive; Bluetooth
+     * on the M6 has no HCI node, so only that side stays unsupported */
+    return !sl_net_wifi_up();
+#else
     return sl_net_wireless_aic() && sl_net_aic_state() != 1;
+#endif
 }
 void sl_net_wireless_probe(char *out, size_t n)
 {
+#ifdef FIIO_M6_LINUX
+    snprintf(out, n, "M6 SCSC wireless: Linux service only; player radio controls disabled");
+    return;
+#endif
     int id = sl_net_soc_id();
     char drivers[160] = "";
 #ifndef NET_DEMO
@@ -438,6 +451,11 @@ static bool wpa_ready(void)
     return net_run(out, sizeof out, 1500, argv) == 0 && !strncmp(out, "PONG", 4);
 }
 
+#ifndef SIMULATOR
+/* The M6 page drives the Linux supplicant directly; uisimulator has its own. */
+bool sl_net_wifi_up(void) { return wpa_ready(); }
+#endif
+
 static bool wpa_ok(const char *a1, const char *a2, const char *a3, const char *a4)
 {
     char out[256];
@@ -550,6 +568,13 @@ static bool aic_wifi_power(bool on)
 
 bool sl_net_wifi_power(bool on)
 {
+#ifdef FIIO_M6_LINUX
+    /* the radio is always on under Linux, and the page reaches its list only
+     * through a scan job, which needs this job to succeed first */
+    (void)on;
+    wifi_last_error = NULL;
+    return true;
+#endif
     wifi_last_error = NULL;
     net_start_error[0] = '\0';
     wifi_detail[0] = '\0';
