@@ -29,17 +29,24 @@ raw C probe: `Read_Local_Version` (BT 4.0, HCI 6), `Read_BD_ADDR`
 `Set_Event_Mask`, `Write_Scan_Enable` — all status 0. So the controller accepts a
 session and answers real commands.
 
-Hard blocker: `Inquiry` returns command-status `0x04 Hardware Failure` on every
-attempt (GIAC, tried after scan enable, both from Bumble and raw C), and the stock
-`m6-bt-snapshot` tool now also reports `count=0` — earlier it produced a peer. The
-firmware logs `BT_LINK_LOSS: BREDR Page Timeout, ACL:0x001, TX:11dBm, RSSI:-50dBm`
-when we page, so the radio transmits and receives.
+Hard blocker, narrowed: `Inquiry` is *not* answered at all when it is the first
+command of a session (a lone inquiry gets only the reset reply), and when it is sent
+after the full identity sequence it is either dropped or rejected with
+command-status `0x04 Hardware Failure`. The stock `m6-bt-snapshot` tool now reports
+`count=0` too, though it produced a peer earlier in the day, so the failure is not in
+the host stack.
 
-Reopen condition: recover the inquiry path — either the vendor init blob the service
-looks for (`/system/etc/wifi/mx140/conf/bluetooth/bt.hcf`, referenced by
-`mx140_request_file`; only other boards' variants exist) or a clean power cycle of the
-SCSC block. BT audio stays out of the release; do not re-run command-ordering
-experiments before one of those.
+A second, independent symptom appeared during the same session: after a few open/close
+cycles on `/dev/scsc_h4_0` the *first* command becomes unreliable as well — a reset
+gets a plain command-complete with status 0 instead of the reset reply, and the
+following commands go unanswered. Firmware then reports
+`FAULT_IND: |cpu PHY|id 0x00F7|` repeatedly and the service logs
+`scsc_panic_code=0x0 / SCSC_PANIC_ORIGIN_FW` on reopen.
+
+Reopen condition: a clean power cycle of the SCSC block (full power-off, not a reboot)
+to tell "radio wedged by my probing" from "Inquiry is permanently refused". After that
+power cycle, one inquiry through the stock tool decides it. Without it no further
+command-ordering tests: BT audio stays out of the release.
 
 ## CLEARED - M6 audio on the 1.5 merge, and the host suite is green again
 
