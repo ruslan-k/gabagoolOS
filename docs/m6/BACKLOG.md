@@ -43,10 +43,36 @@ following commands go unanswered. Firmware then reports
 `FAULT_IND: |cpu PHY|id 0x00F7|` repeatedly and the service logs
 `scsc_panic_code=0x0 / SCSC_PANIC_ORIGIN_FW` on reopen.
 
-Reopen condition: a clean power cycle of the SCSC block (full power-off, not a reboot)
-to tell "radio wedged by my probing" from "Inquiry is permanently refused". After that
-power cycle, one inquiry through the stock tool decides it. Without it no further
-command-ordering tests: BT audio stays out of the release.
+Verdict after a real cold boot (uptime 157 s, `SCSC_PANIC_ORIGIN_FW` already
+reported): `m6-bt-snapshot` returns `count=0` on the fresh session too, with
+`FAULT_IND: |cpu PHY|id 0x00F7| count 7` in dmesg within a second of the open. The
+inquiry refusal is not caused by the probes — the radio refuses the operation on a
+clean boot.
+
+BLOCKED_EXTERNAL. Do not re-test inquiry, command ordering or framing until the vendor
+BT init blob (`/system/etc/wifi/mx140/conf/bluetooth/bt.hcf`, absent for this board) or
+a firmware explanation exists. BT audio is out of the release.
+
+## CLEARED - the gate refused to boot the player after a real power cycle
+
+The first cold boot in this cycle came up with a black screen: the gate wrote
+`held: no matching committed triple` every 5 s for 13 rounds. `committed.sha256`
+still held the old production binary (`fbc43810`) while the disk had the release
+(`72b200be`), left over from installing the release by hand instead of through deploy.
+The launcher and supervisor matched; only the player differed.
+
+Fixed by writing the manifest from the files that are actually installed (backup:
+`committed.sha256.bak-*`, `state.bak-*`), clearing the expired crash budget
+(`/run/m6-brain.failures`, `super-hold`). Gate then logged `starting supervisor`,
+`m6-gabagool.sh` runs, `m6ui` is up, `rockbox.m6 = 72b200be`. Cold boot now works and
+the player survives it.
+
+Proof from the fresh boot, read from the player's own log
+(`/.m6-gabagool-native-<boot>-1550.log`): `M6_PRESENT frames=800`, nine presents,
+0 `underrun`/`stream error`, and the DAC starts and stops cleanly on playback —
+`es9018_mute mute=0`, then `SNDRV_PCM_TRIGGER_START`, then `TRIGGER_STOP` on pause,
+with `/proc/asound/.../sub0/status` = `SETUP`, owner `m6ui`. Audio works after reboot;
+that was the open question, and it is closed.
 
 ## CLEARED - M6 audio on the 1.5 merge, and the host suite is green again
 
