@@ -89,13 +89,16 @@ find_launcher || true
 
 read -r up rest < /proc/uptime
 t0=${up%%.*}; last=$t0
+rows=0
 cpu0=$(cpu_cs || echo '')
 e_uj=0
 
 while :; do
     read -r up rest < /proc/uptime
     now=${up%%.*}
-    [ "$now" -ge $((t0 + DUR)) ] && break
+    # A profile with one sample cannot show a trend; a starved scheduler can
+    # eat the whole window, so keep sampling until two rows exist.
+    [ "$now" -ge $((t0 + DUR)) ] && [ "$rows" -ge 2 ] && break
     dt=$((now - last)); [ "$dt" -ge 0 ] || dt=0; last=$now
 
     v "$F/voltage_avg"; volt_mv=$V
@@ -191,6 +194,7 @@ while :; do
     emwh=$((e_uj / 3600000)).$(printf '%03d' $(( (e_uj % 3600000) / 3600 )))
 
     echo "$now,$RUN,$LABEL,$TAG,$ART,$volt_mv,$curr_ma,$pwr_mw,$cap,$btemp,$ctemp,$c0,$c4,$load,$scr,$bright,$wifi,$bt,${pid:-},${rss:-},${fds:-},${thr:-},$pstate,$hwptr,$volt_uv,$curr_ua,$dt,$ac,$bstat,$valid,$emwh,${prof_ms:-}" >> "$OUT"
+    rows=$((rows + 1))
     sleep "$IV"
 done
 
