@@ -31,6 +31,11 @@ bool bt_is_suspended_fast(void);
 /* The M6's radio has no BlueZ: a root inquiry helper writes real found
  * devices to the card, read here. Nothing is paired or routed from it. */
 #include "m6_bt_snapshot.h"
+#ifdef SIMULATOR
+/* m6-card.c carries this stub on the device, but the simulator does not
+ * build that target file. */
+static void sl_bt_last_why(char *out, int size) { if (size > 0) out[0] = '\0'; }
+#endif
 static int sl_bt_request;
 static bool sl_bt_demo_on = false;
 static int sl_bt_demo_index = -1;
