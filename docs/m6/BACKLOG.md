@@ -1,3 +1,25 @@
+## CLEARED - M6 audio on the 1.5 merge, and the host suite is green again
+
+`merge/upstream-1.5-try` at `b0ef3e8`: the writer opens the PCM node with
+`openat()` (`pcm-m6.o` references `openat`, not `app_open`), plays audibly
+(owner-confirmed on `cad175b7`), and survives an underrun instead of ending the
+track: `DROP+PREPARE`, bounded to two consecutive rearms, `START` gated on
+`queued >= 3*period`, a source shorter than the threshold starts during drain,
+and a failed `START` stops safely. Device proof: 850 ms injected starvation ->
+`underrun rearm state=3 hw=282624 appl=257024` -> `START queued=12288` ->
+`RUNNING` to the end of the track.
+
+Host CI run 48278729658 (`host-tests`) is green. Fixed on the way:
+`stb_fit565()` scaled by the short side after the merge (a 16666x240 cover asked
+for 7.9 MB; now fitted inside the grid), `power-profile.sh` could finish after
+one sample when the scheduler starved it, the simulator lacked `sl_bt_last_why`
+(defined only in `m6-card.c`), and the transport test still expected a two-state
+shuffle while 1.5 cycles off/songs/albums.
+
+Local caveat: `run-album-shuffle-test.sh` does not link on Fedora (no
+`/usr/lib64/libasan.so.8.0.0`); it passes in the Ubuntu CI image, so a red local
+run of that one suite is an environment result, not a regression.
+
 ## P0 - the phone remote cannot start inside the sandbox: socket() is denied
 
 The player serves `/api/play?t=<id>` on port 4400 - the API that plays every
