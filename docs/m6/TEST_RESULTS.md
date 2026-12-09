@@ -1,5 +1,44 @@
 # M6 test results
 
+## 2026-12-09 — wire-level Wi-Fi gates, battery drain, and the release blocker fixes
+
+### Wi-Fi release gates (artifact `72b200be`, USB unplugged, power save on)
+
+- Packet loss: 3000 pings at 5/s to the gateway, 0 lost; min/avg/max
+  1.31/21.6/1263 ms. The ~4 s stall pattern stays, so latency is documented as
+  "acceptable for SSH and downloads, not for low-latency audio".
+- Download: 100 MB over Wi-Fi in 17 s (46 Mbit/s), SHA-256 on the device matched
+  the host copy byte for byte. Measured again at CPU max 676 MHz: 19 s, same
+  file intact — the cap does not break streaming.
+- Playback with Wi-Fi active: 30+ minutes of the long file, `stream error` 0,
+  underruns recovered as usual.
+- SSH: `sshd` listens on 0.0.0.0:2222, so LAN access works on 2222 while the
+  adb forward stays on 22. Port 22 from the LAN is refused by design.
+
+### Battery with USB unplugged
+
+- Charging already stops at `Full`/`Trickle` (`chg_on=0`); with USB plugged the
+  pack sits at 100% and ±7 mA, so drain cannot be measured while charging.
+- Unplugged: 100% → 85% in 1.15 h, average -195 mA at 4.07 V, i.e. 13.0%/h with
+  the screen at 70/255 and CPU capped at 676 MHz. That is roughly 7.5 h of
+  playback on a full pack.
+- Logger: `/data/battlog.csv`, one row per 30 s.
+
+### Blockers closed
+
+- Root partition was 86% full and a shadow deploy could not fit. Old copies
+  (`m6-deploy/prod/new`, `stage`, `m6-rollback-30646`, `rockbox-voltest.m6`,
+  synthetic images) were removed; the production rollback binary was kept at
+  `/data/m6-rollback-stable.m6` (`fbc43810…`). Free space 42 → 81 MB.
+- The shadow drill then exposed a real bug in `utils/m6-native/deploy/deploy.sh`:
+  the doctor re-execs the script through `CALLER_CWD`, taken from a relative
+  `$PWD`, so a relative invocation ran the wrong file (`deploy.sh: Permission
+  denied`) and then reported `DEPLOY_JOURNAL_MISSING` because `stage_from` never
+  ran in that process. `CALLER_CWD` is now pinned with `pwd -P`.
+- M6-A1 is closed at the object level: `pcm-m6.o` has `openat` as its only
+  guard-eligible undefined symbol and no `open`/`app_open`, so the Rockbox
+  `open()` macro cannot rewrite `/dev/snd/pcmC0D0p`.
+
 ## 2026-12-09 — A-B NO-GO code disabled, and a second 48-minute soak on the same artifact
 
 Artifact `72b200bee15bd4ced9609f0a317379583b79c5216062bb4925b1d48d40ed5e73`.

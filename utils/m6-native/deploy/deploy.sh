@@ -513,6 +513,11 @@ status() {
 }
 
 BUDGET=${M6_DEPLOY_BUDGET-120}
+# The session runs relative to the caller's directory; a relative CALLER_CWD
+# then points wherever the script went next and `sh "$0"` re-execs the wrong
+# file. Pin it absolute before any cd.
+CALLER_CWD=$(pwd -P)
+export CALLER_CWD
 case "${1-}" in
     start) run_session "${2-$BUDGET}" "${3-}" ;;
     daemon) ( run_session "${2-$BUDGET}" ) & echo "DEPLOY_DAEMON_PID $!" ;;
