@@ -1,3 +1,20 @@
+## CLEARED - the A-B turn the review rejected was still compiled into the M6 build
+
+`AB_REPEAT_ENABLE` came back with the 1.5 merge because upstream sloppy needs
+`REPEAT_AB`; with it, `playback.c` called `codec_ab_turn()` — the internal
+`CODEC_ACTION_SEEK_TIME` turn whose PCM flush and frame loss were the review's
+two P0s. The call is gone (`playback.o` references nothing named
+`codec_ab_turn`), the enum and UI stay, and the classic position-based loop is
+what A-B uses. Artifact `72b200be`, 48-minute soak, 0 stream errors.
+
+## ENVIRONMENT - the root partition is 290 MB and nearly full
+
+`/dev/mmcblk0p43` (mounted at `/` and at `/m6-cache`) holds 290 MB with about
+30 MB free after removing two old experiment binaries. A shadow deploy drill
+needs three 11.7 MB copies and failed with ENOSPC; it was not re-run. Removing
+the `/m6-cache` directory also makes every `df` call fail until it is recreated
+(`mkdir -p /m6-cache`), because the mount point is still in `/proc/mounts`.
+
 ## BLOCKED - Bluetooth audio: the proven stack is not distributable, the kernel has no BT core
 
 The H4 path works (inquiry, SSP, A2DP SBC), but it runs BlueKitchen BTstack,

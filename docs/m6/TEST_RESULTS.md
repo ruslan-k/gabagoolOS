@@ -1,5 +1,27 @@
 # M6 test results
 
+## 2026-12-09 — A-B NO-GO code disabled, and a second 48-minute soak on the same artifact
+
+Artifact `72b200bee15bd4ced9609f0a317379583b79c5216062bb4925b1d48d40ed5e73`.
+
+The merge tree still had the decoder-accurate A-B turn compiled in
+(`AB_REPEAT_ENABLE` is needed by upstream sloppy 1.5 for `REPEAT_AB`), and
+`playback.c` called `codec_ab_turn()` from `audio_codec_update_elapsed` — the
+two P0s the review rejected. The call is now gone; `playback.o` has no
+reference to `codec_ab_turn` (verified with `nm` and `objdump`), A-B loops on
+playback's position checks, and the enum/UI stay compiled.
+
+Soak on that artifact: one 2808 s file, no watcher. The UI reached 2909 s and
+reported `stopped`; three underruns, each recovered with `streak=1`; `stream
+error` count was 0; the player stayed alive (`pid 29277`). One earlier launch
+was refused with `M6_SESSION_BUSY` because a previous candidate still held the
+session; the run above is the one whose `/proc/<pid>/maps` showed
+`/m6-newroot/.../rockbox-audiofix.m6` with the matching hash.
+
+Wi-Fi on the same boot, playback running, USB SSH aside: `ping -c 300 -i 0.2`
+to the gateway gave 0% loss, min/avg/max 1.5/27.5/1173.8 ms — no loss, but a
+1.17 s tail, so the high-latency finding stands and its cause is still open.
+
 ## 2026-12-09 — release build and a 48-minute single-file soak
 
 Artifact `07c39d38a0425cbd693cc1ec9c7598e5a6496f52c578411c922ae65982468591`
