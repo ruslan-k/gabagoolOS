@@ -22,6 +22,13 @@ Wi-Fi on the same boot, playback running, USB SSH aside: `ping -c 300 -i 0.2`
 to the gateway gave 0% loss, min/avg/max 1.5/27.5/1173.8 ms — no loss, but a
 1.17 s tail, so the high-latency finding stands and its cause is still open.
 
+Audibility was measured, not asserted: the host's USB capture device (Logitech
+Brio 101, `plughw:2,0`) recorded through the same session, volume at maximum.
+Playing gave mean -21.6 dB / peak -1.6 dB with 54.8% of the energy between
+2 and 8 kHz; paused, the same room measured -40.4 dB / -29.2 dB and 23.6% in
+that band. The signal follows the transport state, so the jack really carries
+the track on `72b200be`.
+
 ## 2026-12-09 — release build and a 48-minute single-file soak
 
 Artifact `07c39d38a0425cbd693cc1ec9c7598e5a6496f52c578411c922ae65982468591`
