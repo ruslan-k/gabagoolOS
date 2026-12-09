@@ -26,6 +26,75 @@ gone and the library finishes loading, or is the `cmd` channel only polled in th
 browsing screen the app never reached? Also check whether the lock is what keeps the
 player in `starting music`.
 
+## ENVIRONMENT - the root partition is 290 MB and nearly full## BLOCKED_EXTERNAL - Bluetooth radio: no inquiry, no page completion, on a clean boot
+
+The radio answers a full identity session and refuses every radio operation.
+
+Measured repeatedly, on a cold boot, with one process owning `/dev/scsc_h4_0`:
+
+| command | result |
+|---|---|
+| Reset, Read_Local_Version (BT 4.0), Read_BD_ADDR `40:ED:98:11:11:4D`, Read_Buffer_Size, Read_Local_Features, Set_Event_Mask, Write_Scan_Enable | status 0 |
+| Inquiry (GIAC 0x9E8B33, lengths 4..48) | Command Status `0x0401` with **0x04 Hardware Failure**, then Inquiry Complete, 0 results |
+| Create_Connection to FC:A8:9A:2C:1B:4E | Command Status `0x0405`, never a Connection Complete, no `BT_LINK_LOSS`/Page Timeout in dmesg |
+
+Wi-Fi was taken down for one run (wlan0 down) with no change, so this is not a
+coexistence artefact of the Wi-Fi side. Wi-Fi frames keep flowing through the same
+chip meanwhile, so the shared SCSC link itself is healthy.
+
+`FAULT_IND: |cpu PHY|id 0x00F7|` repeats in dmesg throughout (84 occurrences) and the
+service logs `SCSC_PANIC_ORIGIN_FW` / `panic subcode=0x0` on every open. Two
+consultations with an outside reviewer, given these exact measurements, both conclude
+the same thing: the fault code is undocumented, no standard HCI command resets this
+PHY, and the decisive experiment is the ORIGINAL working prototype, not more probing.
+
+What is NOT the cause, now ruled out: command framing (verified against the stock
+tool's own source), timing between commands (a 2.5 s gap answers all six identity
+commands), short writes (`need=20, got=9` does not move the result), prologue
+concatenation, and my own probing wedging the chip (the failure reproduces on a fresh
+cold boot within a second).
+
+Open question the evidence cannot answer: the previous BTstack prototype did Inquiry
+and A2DP on this same unit. Was that on a different firmware/config set, or did the
+PHY fail since? Nothing in this image differs from the release except runtime state,
+and the release notes already list BT as unsupported.
+
+Reopen condition: the original working BTstack prototype (or a stock-Android capture of
+its init sequence) is available to replay byte-for-byte. Until then BT is not merely
+"not implemented" — the hardware path itself is refusing.
+
+## P1 - the settings row says "isn't supported" because it tests Wi-Fi, not Bluetooth
+
+`sl_net_wireless_unsupported()` on this board returns `!sl_net_wifi_up()`, which runs
+`wpa_cli -i wlan0 ping`. So the Bluetooth row's "Bluetooth isn't supported on this R1
+yet" message actually reports a Wi-Fi supplicant problem, and the row disappears for the
+wrong reason. Every BT entry point on this board is a stub returning false
+(`sl_bt_connect`, `sl_bt_disconnect`, `sl_bt_power`), so even with the row visible there
+is nothing behind it.
+
+Given the radio verdict above, the honest fix is: show the row always, report the real
+radio state ("Radio unavailable on this firmware"), and remove the Wi-Fi dependency from
+the Bluetooth page. Do not advertise pairing that cannot work.
+
+## P1 - the player runs, but nothing can ask it to play
+
+After the cold boot fix the player is healthy by its own log (`M6_PRESENT` to 1000+,
+`m6ui` burning ~9 cheap passes/s at idle, DAC start/stop clean) yet the app never
+reaches the library and never leaves that loop: the older session at the same settings
+logged `doing starting music: 1 songs; playing on the jack`, this one logs nothing like
+it, so the `starting music` state is entered and never completed.
+
+The remote command channel does not work either: writing `play 3 4` to
+`/data/m6-candidate-data/rb/sloppy/cmd` leaves the file untouched (no `cmd.take`), and
+`/proc/asound/.../status` stays `SETUP`. So there is no way to start playback from the
+host on this boot, and a stale `m6-session.lock` from the previous boot
+(`pid 12663 boot 2e779f8d`) is still present even though the boot id differs.
+
+Cheapest discriminating test: does the app pick up the command file when the lock is
+gone and the library finishes loading, or is the `cmd` channel only polled in the
+browsing screen the app never reached? Also check whether the lock is what keeps the
+player in `starting music`.
+
 ## ENVIRONMENT - the root partition is 290 MB and nearly full## BLOCKED_EXTERNAL - Bluetooth: the radio refuses Classic Inquiry (Hardware Failure)
 
 The host stack side is solved: Bumble (Apache-2.0) runs on the host and drives the
