@@ -83,7 +83,9 @@ ok "prev comes back" "$(ttl)" "$t0"
 s0=$(field shuffle); j "/api/cmd?c=shuffle" >/dev/null; sleep 1
 ne "shuffle toggles" "$s0" "$(field shuffle)"
 j "/api/cmd?c=shuffle" >/dev/null; sleep 1
-ok "shuffle toggles back" "$(field shuffle)" "$s0"
+ok "shuffle holds for album mode" "$(field shuffle)" true
+j "/api/cmd?c=shuffle" >/dev/null; sleep 1
+ok "shuffle cycles back" "$(field shuffle)" "$s0"
 
 r0=$(field repeat); j "/api/cmd?c=repeat" >/dev/null; sleep 1
 ne "repeat advances" "$r0" "$(field repeat)"
