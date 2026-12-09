@@ -257,14 +257,6 @@ static int m6_open(const char *path)
         fprintf(stderr, "M6 pcm: HW_REFINE failed: %d\n", errno);
         goto fail;
     }
-    fprintf(stderr, "M6 pcm: refine fmt=%08x acc=%08x ch=%u-%u rate=%u-%u psize=%u-%u\n",
-            p.masks[M6_MASK_FORMAT].bits[0], p.masks[M6_MASK_ACCESS].bits[0],
-            p.intervals[M6_MASK_CHANNELS - M6_FIRST_INTERVAL].min,
-            p.intervals[M6_MASK_CHANNELS - M6_FIRST_INTERVAL].max,
-            p.intervals[M6_MASK_RATE - M6_FIRST_INTERVAL].min,
-            p.intervals[M6_MASK_RATE - M6_FIRST_INTERVAL].max,
-            p.intervals[M6_MASK_PERIOD_SIZE - M6_FIRST_INTERVAL].min,
-            p.intervals[M6_MASK_PERIOD_SIZE - M6_FIRST_INTERVAL].max);
 
     /* Keep only what the writer thread emits; everything else stays open. */
     memset(p.masks[M6_MASK_FORMAT].bits, 0, sizeof p.masks[M6_MASK_FORMAT].bits);
@@ -334,8 +326,6 @@ static int m6_open(const char *path)
         goto fail;
     }
 
-    fprintf(stderr, "M6 pcm: mmap ready rate=%u period=%u buffer=%u boundary=%u\n",
-            stream_rate, period_frames, buffer_frames, boundary);
     return fd;
 fail:
     if (ring != MAP_FAILED)
@@ -491,8 +481,6 @@ static void *writer_thread(void *arg)
                 if (!more)
                 {
                     dma_stop_reason = M6_DMSTOP_SOURCE_ENDED;
-                    fprintf(stderr, "M6 pcm: source ended queued=%u started=%d draining=%d errno=%d\n",
-                            queued, started, draining, errno);
                 }
                 else
                     dma_stop_reason = M6_DMSTOP_NONE;
@@ -550,7 +538,6 @@ static void *writer_thread(void *arg)
             if (ioctl(dsp_fd, M6_IOCTL_START, 0) == 0)
             {
                 started = true;
-                fprintf(stderr, "M6 pcm: START queued=%u\n", queued);
             }
             else
             {
@@ -603,7 +590,6 @@ static int m6_start_audio(void)
         fprintf(stderr, "M6 pcm: open \"%s\" -> fd=%d errno=%d\n", dev, dsp_fd, open_errno);
         return -1;
     }
-    fprintf(stderr, "M6 pcm: open \"%s\" -> fd=%d errno=%d\n", dev, dsp_fd, open_errno);
     if (writer_started)
         return 0;
 
@@ -648,9 +634,6 @@ void pcm_play_dma_start(const void *addr, size_t size)
     if (dsp_fd < 0 && addr && size)
         m6_start_audio(); /* boot may have raced the card; playback is the retry */
     struct mp3entry *id3 = audio_current_track();
-    fprintf(stderr, "M6 pcm: dma_start addr=%p size=%zu rate=%lu fd=%d dev=%s track=%s codec=%u\n",
-            addr, size, pcm_sampr, dsp_fd, playback_dev,
-            id3 ? id3->path : "", id3 ? id3->codectype : 0);
     if (dsp_fd < 0 || !addr || !size || (size % M6_FRAME_BYTES))
     {
         pcm_play_unlock();
