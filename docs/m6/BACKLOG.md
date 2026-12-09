@@ -15,21 +15,34 @@ needs three 11.7 MB copies and failed with ENOSPC; it was not re-run. Removing
 the `/m6-cache` directory also makes every `df` call fail until it is recreated
 (`mkdir -p /m6-cache`), because the mount point is still in `/proc/mounts`.
 
-## BLOCKED - Bluetooth audio: the proven stack is not distributable, the kernel has no BT core
+## IN PROGRESS - Bluetooth audio: a permissive host stack reaches the controller, the radio path is still unproven
 
-The H4 path works (inquiry, SSP, A2DP SBC), but it runs BlueKitchen BTstack,
-whose licence is BSD-3 with clause 4: "Any redistribution, use, or modification
-is done solely for personal benefit and not for any commercial purpose or for
-monetary gain." That is an extra restriction, so it is incompatible with the
-GPLv2 player and cannot ship in a public firmware image; BlueKitchen sells a
-commercial licence instead. The M6 kernel also has no Bluetooth core
-(`hci_register_dev` absent), so BlueZ cannot provide the host stack without a
-kernel rebuild the project has ruled out.
+The licence block is solved in principle: Google Bumble (Apache-2.0) runs as a
+host stack and speaks to the SCSC controller. Proven on the unit: a static
+`h4-bridge` exposes `/dev/scsc_h4_0` on TCP :9001, and Bumble gets
+`HCI_Reset` -> `04 0f 04 00 01 00 00` and `Read_Local_Version_Information` ->
+`04 0e 04 01 03 0c 00`.
 
-Reopen only with (a) a permissively licensed BR/EDR stack that can drive
-`/dev/scsc_h4_0`, (b) a commercial BTstack licence, or (c) a kernel with
-Bluetooth core support. Until then the player ships without Bluetooth, and the
-Wi-Fi/BT coexistence risk is gone by construction.
+What is NOT proven: the controller accepts only a few commands per session and
+then stops answering entirely (no command-complete, no command-status), and
+`Inquiry` returns command-status `0x04 Hardware Failure` followed by
+`Inquiry_Complete` with no results. The pattern reproduces with hand-built HCI
+packets, without Bumble, so it is the firmware/kernel path, not the host stack:
+the SCSC HIP4 queues show the host frames reaching firmware
+(`FH--> 0x1000`) and firmware sending back setup traffic while radio commands
+get no HCI reply.
+
+Discriminating test already run: page/inquiry scan interval, auth enable, scan
+enable, a second inquiry — commands after the stall get no event at all, and
+halting the stack does not produce the earlier queued events. Next: compare
+`hip4/history` queue counters for an inquiry burst against a plain
+`Read_Local_Version` burst, and check whether the vendor init sequence Bumble
+sends (0xfd0a "vs sequence") is required before radio commands. Until the radio
+path answers, BT audio stays out of the release.
+
+Reopen/continue only with new evidence from the HIP4 queue counters or a known
+vendor init sequence; the earlier BTstack path stays out of the public image for
+licence reasons.
 
 ## CLEARED - M6 audio on the 1.5 merge, and the host suite is green again
 
