@@ -15,34 +15,31 @@ needs three 11.7 MB copies and failed with ENOSPC; it was not re-run. Removing
 the `/m6-cache` directory also makes every `df` call fail until it is recreated
 (`mkdir -p /m6-cache`), because the mount point is still in `/proc/mounts`.
 
-## IN PROGRESS - Bluetooth audio: a permissive host stack reaches the controller, the radio path is still unproven
+## BLOCKED_EXTERNAL - Bluetooth audio: the SCSC firmware only answers one HCI command per open
 
-The licence block is solved in principle: Google Bumble (Apache-2.0) runs as a
-host stack and speaks to the SCSC controller. Proven on the unit: a static
-`h4-bridge` exposes `/dev/scsc_h4_0` on TCP :9001, and Bumble gets
-`HCI_Reset` -> `04 0f 04 00 01 00 00` and `Read_Local_Version_Information` ->
-`04 0e 04 01 03 0c 00`.
+Bumble (Apache-2.0) runs as a host stack over a static `h4-bridge` that exposes
+`/dev/scsc_h4_0` on TCP :9001. Measured on the unit:
 
-What is NOT proven: the controller accepts only a few commands per session and
-then stops answering entirely (no command-complete, no command-status), and
-`Inquiry` returns command-status `0x04 Hardware Failure` followed by
-`Inquiry_Complete` with no results. The pattern reproduces with hand-built HCI
-packets, without Bumble, so it is the firmware/kernel path, not the host stack:
-the SCSC HIP4 queues show the host frames reaching firmware
-(`FH--> 0x1000`) and firmware sending back setup traffic while radio commands
-get no HCI reply.
+- The first command of every session is answered. `HCI_Reset` -> `04 0f 04 00 01 00 00`.
+- Every later command in the same session gets no event at all — real commands
+  (`Read_BD_ADDR`, `Read_Buffer_Size`, `Read_Local_Version`, `Write_Event_Mask`,
+  `Write_Scan_Enable`, `Inquiry` with GIAC/LIAC and 8/16/48-unit lengths) all time out.
+- The kernel says why: `scsc_bt_shm_h4_write: missing data (need=20, got=9)` on each
+  open. The H4 service wants a 20-byte first write and we only ever have 9 (or 7 with
+  the 0x0000FD prologue). The one command that is answered is the one that arrives
+  together with that short write.
+- Paging actually happens: firmware logs
+  `BT_LINK_LOSS: BREDR Page Timeout, ACL:0x001, TX:11dBm, RSSI:-50dBm` when we page a
+  peer, so the radio is alive and only the host-facing ABI is wrong.
+- The firmware periodically reports `FAULT_IND: |cpu PHY|id 0x00F7|` and the SCSC
+  service records `scsc_panic_code=0x0 / SCSC_PANIC_ORIGIN_FW` on reopen, so the
+  image is not fully happy with what we feed it.
 
-Discriminating test already run: page/inquiry scan interval, auth enable, scan
-enable, a second inquiry — commands after the stall get no event at all, and
-halting the stack does not produce the earlier queued events. Next: compare
-`hip4/history` queue counters for an inquiry burst against a plain
-`Read_Local_Version` burst, and check whether the vendor init sequence Bumble
-sends (0xfd0a "vs sequence") is required before radio commands. Until the radio
-path answers, BT audio stays out of the release.
-
-Reopen/continue only with new evidence from the HIP4 queue counters or a known
-vendor init sequence; the earlier BTstack path stays out of the public image for
-licence reasons.
+Reopen condition: obtain the vendor BT init blob the service expects
+(`/system/etc/wifi/mx140/conf/bluetooth/bt.hcf`, referenced by
+`mx140_request_file` and absent on this image) or the 20-byte first-write layout from
+the SCSC/hip4 driver. Without it a permissive host stack cannot drive the radio, and
+BT audio stays out of the release. Do not re-test command ordering before that.
 
 ## CLEARED - M6 audio on the 1.5 merge, and the host suite is green again
 
