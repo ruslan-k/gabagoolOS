@@ -4,6 +4,8 @@ on:
   push:
     # main carries documentation without tests/; a workflow there can only fail
     branches-ignore: [main]
+    # docs-only pushes do not need an eight-minute simulator run
+    paths-ignore: ['docs/**', '**/*.md']
   pull_request:
 
 # A newer push to the same branch makes the older run stale. Cancel it instead
