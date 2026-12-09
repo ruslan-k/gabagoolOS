@@ -79,7 +79,11 @@
  * (/proc, /sys, the card) on the first scan; the music lives under $HOME. */
 #define DEFAULT_TAGCACHE_SCAN_PATHS "/Music"
 
-/* Upstream sloppy 1.5 uses the A-B repeat enum unconditionally. */
+/* Upstream sloppy 1.5 uses the A-B repeat enum unconditionally, so the build
+ * keeps AB_REPEAT_ENABLE for the enum and the classic core. The
+ * decoder-accurate turn that came with the reverted port is not called (see
+ * audio_codec_update_elapsed): it was reviewed NO-GO for the internal seek's
+ * PCM flush and the frame lost at the loop. */
 #define AB_REPEAT_ENABLE
 
 #endif

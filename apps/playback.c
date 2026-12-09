@@ -3984,7 +3984,11 @@ void audio_codec_update_elapsed(unsigned long elapsed)
     unsigned int b;
     if (ab_repeat_mode_enabled() && ab_get_B_marker(&b) &&
         was < b && elapsed >= b && elapsed - was < 1000)
-        codec_ab_turn(ab_A_marker);
+    {
+        /* The decoder-accurate turn was reviewed NO-GO: its internal seek
+         * flushes PCM and drops a frame at the loop. The classic core loops
+         * on the played position instead, so nothing goes to the codec. */
+    }
 #endif
 
     /* Save in codec's id3 where it is used at next pcm insert */
