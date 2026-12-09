@@ -1,7 +1,21 @@
 # Power profiling on the FiiO M6
 
-Status: **profiler and method in place, no baseline yet.** The unit has been
-on USB at 100 % since the audio work, so no honest discharge numbers exist.
+Status: **baseline measured on 2026-12-09, USB unplugged.**
+
+Charging cannot be stopped from software on this unit: with USB in, the pack sits
+at `Full`/`Trickle` with `chg_on=0` and ±7 mA, so a drain measurement needs the
+cable out. Charging is already off then; the gauge reports `Discharging`.
+
+Measured with `72b200be`, screen 70/255, CPU cluster capped at 676 MHz, Wi-Fi
+associated and power save on:
+
+| State | Window | Current | Voltage | Drain |
+|-------|--------|---------|---------|-------|
+| playback, Wi-Fi on | 1.15 h (100→85%) | -195 mA | 4.07 V | **13.0 %/h**, ~7.5 h per full pack |
+
+The `/data/battlog.csv` logger (30 s rows: epoch, cap, status, current, uA,
+voltage, usb, ac) keeps recording while the cable is out, so a run survives an
+SSH drop.
 
 ## Telemetry that is actually there
 
