@@ -1,3 +1,19 @@
+## BLOCKED - Bluetooth audio: the proven stack is not distributable, the kernel has no BT core
+
+The H4 path works (inquiry, SSP, A2DP SBC), but it runs BlueKitchen BTstack,
+whose licence is BSD-3 with clause 4: "Any redistribution, use, or modification
+is done solely for personal benefit and not for any commercial purpose or for
+monetary gain." That is an extra restriction, so it is incompatible with the
+GPLv2 player and cannot ship in a public firmware image; BlueKitchen sells a
+commercial licence instead. The M6 kernel also has no Bluetooth core
+(`hci_register_dev` absent), so BlueZ cannot provide the host stack without a
+kernel rebuild the project has ruled out.
+
+Reopen only with (a) a permissively licensed BR/EDR stack that can drive
+`/dev/scsc_h4_0`, (b) a commercial BTstack licence, or (c) a kernel with
+Bluetooth core support. Until then the player ships without Bluetooth, and the
+Wi-Fi/BT coexistence risk is gone by construction.
+
 ## CLEARED - M6 audio on the 1.5 merge, and the host suite is green again
 
 `merge/upstream-1.5-try` at `b0ef3e8`: the writer opens the PCM node with
