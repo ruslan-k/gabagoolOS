@@ -1,5 +1,24 @@
 # M6 test results
 
+## 2026-12-09 — release build and a 48-minute single-file soak
+
+Artifact `07c39d38a0425cbd693cc1ec9c7598e5a6496f52c578411c922ae65982468591`
+(built from `000bc4f`, no per-track PCM chatter). Owner confirmed audible music
+on it before the soak.
+
+Soak: one 2808 s file (`zz-soak45.mp3`, twelve concatenated plays of the test
+track) started through the cmd channel, no watcher, no restarts. The UI reached
+2903 s and reported `stopped`; the player stayed alive until the launcher
+timeout. Seven underruns occurred and every one recovered
+(`underrun rearm … streak=1`), `stream error` count was 0. The stalls behind them
+are visible in the same log as `lag: … 402 ms pass`, i.e. UI work blocking the
+writer longer than the 372 ms buffer, not a dead stream.
+
+Host suite: `tests/run-all-host-tests.sh` passes locally with `EXIT=0` and no
+SKIP once `libasan` is layered on the host (previously that one suite could only
+run in the CI image). CI run `48307257427` is green on `5ee1d4d`; the docs-only
+push after it is skipped by the new `paths-ignore`.
+
 ## 2026-12-07 — first device run of the candidate sandbox (`06b37a0`)
 
 `DEVICE_VERIFIED` for the sandbox; the verdict check is not working yet.
