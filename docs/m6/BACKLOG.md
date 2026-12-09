@@ -7,15 +7,26 @@ two P0s. The call is gone (`playback.o` references nothing named
 `codec_ab_turn`), the enum and UI stay, and the classic position-based loop is
 what A-B uses. Artifact `72b200be`, 48-minute soak, 0 stream errors.
 
-## ENVIRONMENT - the root partition is 290 MB and nearly full
+## P1 - the player runs, but nothing can ask it to play
 
-`/dev/mmcblk0p43` (mounted at `/` and at `/m6-cache`) holds 290 MB with about
-30 MB free after removing two old experiment binaries. A shadow deploy drill
-needs three 11.7 MB copies and failed with ENOSPC; it was not re-run. Removing
-the `/m6-cache` directory also makes every `df` call fail until it is recreated
-(`mkdir -p /m6-cache`), because the mount point is still in `/proc/mounts`.
+After the cold boot fix the player is healthy by its own log (`M6_PRESENT` to 1000+,
+`m6ui` burning ~9 cheap passes/s at idle, DAC start/stop clean) yet the app never
+reaches the library and never leaves that loop: the older session at the same settings
+logged `doing starting music: 1 songs; playing on the jack`, this one logs nothing like
+it, so the `starting music` state is entered and never completed.
 
-## BLOCKED_EXTERNAL - Bluetooth: the radio refuses Classic Inquiry (Hardware Failure)
+The remote command channel does not work either: writing `play 3 4` to
+`/data/m6-candidate-data/rb/sloppy/cmd` leaves the file untouched (no `cmd.take`), and
+`/proc/asound/.../status` stays `SETUP`. So there is no way to start playback from the
+host on this boot, and a stale `m6-session.lock` from the previous boot
+(`pid 12663 boot 2e779f8d`) is still present even though the boot id differs.
+
+Cheapest discriminating test: does the app pick up the command file when the lock is
+gone and the library finishes loading, or is the `cmd` channel only polled in the
+browsing screen the app never reached? Also check whether the lock is what keeps the
+player in `starting music`.
+
+## ENVIRONMENT - the root partition is 290 MB and nearly full## BLOCKED_EXTERNAL - Bluetooth: the radio refuses Classic Inquiry (Hardware Failure)
 
 The host stack side is solved: Bumble (Apache-2.0) runs on the host and drives the
 SCSC controller through a static `h4-bridge` (`/dev/scsc_h4_0` <-> TCP :9001). The
