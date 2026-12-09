@@ -2251,3 +2251,44 @@ service knobs). Treat it as an optimization item.
 
 Device-side note: `ip link set wlan0 down` also drops a Wi-Fi SSH session, so these
 toggle tests must run over the USB adb forward (`adb forward tcp:32222 tcp:2222`).
+
+## 2026-12-10 - A2DP starves Wi-Fi on 2.4 GHz channel 4; ACL/bitpool tuning helps but is not stable
+
+The M6 associates at **2427 MHz (channel 4)** - inside the BT hopping range - and there is
+no 5 GHz AP in range, so coexistence cannot be solved by moving bands.
+
+3000-ping runs at 100 ms while an A2DP SBC stream played, back to back on the same AP:
+
+| config | loss | avg RTT | max |
+|---|---|---|---|
+| baseline: bitpool 53, no ACL cap | 15 % | 1895 ms | 5695 ms |
+| bitpool 35, `MAX_NR_CONTROLLER_ACL_BUFFERS 2` | 9 % | 1282 ms | 5332 ms |
+| bitpool 35, `MAX_NR_CONTROLLER_ACL_BUFFERS 1` | 0 % (first run), 7 % (rerun) | 368-841 ms | 2350-5863 ms |
+| BT stopped (control) | 0 % | 57 ms | 1685 ms |
+
+So the consultation's two P0/P1 knobs are real: bitpool 53->35 plus an ACL cap cut loss
+from 15 % to 7-9 % and RTT from 1895 ms to under 1300 ms. They do not make it stable - the
+identical binary produced one clean run and then 7 %, which points at a stateful factor
+(firmware coexistence state or AFH map) rather than pure queue pressure.
+
+`power_save off` measured separately: 7 %, 7 %, 16 % - no effect.
+Wi-Fi never deauthenticates during any of this: `operstate up`, `carrier 1`, address held.
+
+### Build note (cost two failed runs)
+
+The BTstack Makefile ignores an exported `CC` and uses whatever `cc` resolves to in PATH.
+Pointing PATH at the bootlin prefix silently built an **x86-64** binary (device said
+`Exec format error`), and the buildroot prefix lacks a usable sysroot (`stdio.h` missing).
+The working invocation is explicit and uses the buildroot sysroot:
+
+```sh
+env CC=$HOME/m6-build/output/host/bin/arm-buildroot-linux-musleabihf-gcc \
+    AR=$HOME/m6-build/output/host/bin/arm-buildroot-linux-musleabihf-ar \
+    PATH=$HOME/m6-build/output/host/bin:/usr/bin:/bin \
+    make -C port/posix-h4 -j4 a2dp_source_demo
+```
+
+Also: `btstack_config.h` is not a dependency of the objects, so a config change needs
+`make clean` or the binary hash does not move. And `git checkout` of the demo source
+resets `REMOTE_ADDR_STRING` to the upstream default - check the compiled peer address
+(`strings <bin> | grep <mac>`) before a run, or the demo pages a stranger.

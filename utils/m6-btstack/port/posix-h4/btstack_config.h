@@ -46,4 +46,8 @@
 // allow for one NetKey update
 #define MAX_NR_MESH_NETWORK_KEYS      (MAX_NR_MESH_SUBNETS+1)
 
+// Cap outstanding ACL packets: the SCSC combo firmware starves Wi-Fi when the
+// A2DP stream fills the controller queue (measured: loss grows 4% -> 31%).
+#define MAX_NR_CONTROLLER_ACL_BUFFERS 1
+
 #endif
