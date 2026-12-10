@@ -144,13 +144,25 @@ Landed here by losing several rounds to it, so:
 `pgrep -f <name>` kills the adb shell when the pattern matches the shell's own
 command line; match on `/proc/<pid>/cmdline` from a script instead.
 
-**New defect found this way, not yet diagnosed:** with the channel proven live
-and commands consumed, the player sits in `doing starting; stopped` -- that is
-the *initial* value of `sl_doing`, so the UI loop never reached its first
-`sl_doing_is()` and never moved on to playback. PCM stays `SETUP`. The screen
-was awake when last checked. This matches the older note about the
-`starting music` state being entered and never completed, and it is the next
-thing to chase -- not the command channel.
+**Correction, and the playback proof (2026-12-10, `5a5a862e`):** `doing
+starting; stopped` is *not* a hang. `sl_doing` only changes on a user action,
+so that string is simply the idle text, and the `beat: ... loops, 0 quits` line
+keeps counting (15693 loops, 0 quits). The earlier reading of it as a stuck
+loop was wrong.
+
+What actually stopped the commands was the **panel sleeping** (`dim -> dark`
+after ~46 s idle, backlight 1). Woken with `KEYCODE_WAKEUP`, the channel works
+and playback was verified end to end:
+
+- `play 0` -> `track: /Music/Floor1.mp3`, `play: sound within 3288 ms`, PCM `RUNNING`
+- `next` -> next track, sound in **199 ms**
+- `toggle` -> PCM `SETUP`; `toggle` again -> sound in **234 ms**
+- `prev` -> sound in **399 ms**
+- `voldown` / `volup` -> applied, playback uninterrupted
+
+So the fault recorded in the older note ("`starting music` entered and never
+completed") does not reproduce on this artifact once the screen is awake. Do
+not chase it again without a fresh capture of it happening while awake.
 
 ## Cold boot on the current build (2026-12-10, DONE)
 
