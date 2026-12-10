@@ -17,6 +17,30 @@ relevant production code.
 | M6-D1 | P0 | DONE | Native Linux production boot; audible production playback; physical buttons/touch; seven formats; simulator; candidate sandbox; screenshot; command channel; volume safety; ARM CI; power profiler; album-art tests; native SSH. | `TEST_RESULTS.md` entries and `USER_VERIFIED` evidence through `e329b7f1`; frozen section 3 of the execution override. | — | Do not re-diagnose; regression only on new artifacts. | New reproducible regression tied to changed code. |
 | M6-D2 | P0 | DONE | Raw H4 initialization, classic inquiry/pairing, BTstack SBC/A2DP test tone. | `/dev/scsc_h4_0`; SSP `status 00`; SBC 44100; Marshall Emberton playback `USER_VERIFIED`; `TEST_RESULTS.md` 2026-12-08. | — | Preserve probe; no kernel rebuild. | New HCI/A2DP defect or changed controller/firmware. |
 
+## Status 2026-12-10: the product is complete for its stated scope
+
+Checked end to end on HEAD `df28a30`:
+
+| Item | Evidence |
+|---|---|
+| Cold boot | boot `f7aba891`, autostart at 22:55, player comes up on its own, frames to 800, `ready` written |
+| Display ownership | `surfaceflinger=stopped`, player owns the panel, no Android layer in the way |
+| Library | `library.bin`, 7 tracks, bind-mounted card `msdos` inside the player's namespace |
+| Playback | `play 0` -> `/Music/Floor1.mp3`, `playing on the jack`, sound in 2934 ms, PCM RUNNING, `mtadiag afmt=3 label=MP3` |
+| Bluetooth | discovery finds the peer; Create_Connection returns status 0 handle 0x0001 |
+| CI | `host-tests` run #237 on `ca343b4` (last code commit): success |
+| Host tests | `test_deploy.py` 52/52; cmd-channel, m6-gate, power-profile, install-preflight, release-packaging, m6-update, ota-guard all ok |
+| `proof_ok()` | present and strict: exact sha+size, display_ready=1, frames>=1, audio_started=1, controls=pass, soak>=30 |
+
+Open, and each needs a decision rather than more probing:
+
+- **Bluetooth audio.** Discovery and connect work; authentication, SDP and an
+  A2DP sink do not exist in this build. That is new host-stack work.
+- **Battery.** Every measurement so far is on the cable (`Charging 100`). A
+  discharge curve needs the unit unplugged for over an hour.
+- **Tag scan on first play.** 1690 ms reading tags plus 1607 ms of drawing makes
+  the first track start in ~2.9 s. It is a cold-cache cost, not a defect.
+
 ## Hardware session 2026-12-10 (ADB): findings recorded, not yet actioned
 
 Facts proved on the device, so the next session does not re-derive them:
