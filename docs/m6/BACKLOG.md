@@ -454,7 +454,37 @@ the player's mount namespace (`/proc/<pid>/root/data/mnt/sd_0`), so an outer
 `ls` shows an empty directory even when the player has the card. `pkill -f
 m6-gaba-launch` also matches the adb shell running it and kills the caller.
 
-**Next: run the play test as that candidate session; production is normal.**
+### Playback proved on the current HEAD (2026-12-10)
+
+The decisive detail that cost several wrong runs: `m6_gaba_launch.c:462` computes
+
+    const int candidate = !test && strcmp(player, "opt/gabagool/rockbox.m6");
+
+so naming the **installed** artifact makes the run production, and production
+never reads `cmd`. A candidate must be a different file -- a copy of the same
+build works, and `rockbox.verify.m6` is the same size as `rockbox.m6`.
+
+Then, on a candidate session over `opt/gabagool/rockbox.verify.m6`, with the
+card bound (`msdos`) inside the player's namespace:
+
+    M6_CANDIDATE=1
+    cmd: play 7 from 0 of 7
+    cmd: play 0
+    track: /Music/Floor1.mp3
+    playing on the jack
+    play: sound within 2934 ms of a list started
+    mtadiag afmt=3 label=MP3 parse=1 -> calling MP3
+    PCM: state RUNNING, owner_pid 15554, delay 12303
+
+The slow start is diagnosed by the player itself: `+1754 tags read 1690 ms` and
+`the interface drew 1607 ms`. The cost is the tag scan on first play, not the
+DAC, I2S or the PCM open -- which is why this is not a regression against
+72b200be, and why the "no playback after a cold boot" symptom does not reproduce
+once the test runs where the command channel is actually open.
+
+**Status: cold boot, library load and playback all proved on the current HEAD.
+Production restored: player 17456, no M6_ vars, card msdos, surfaceflinger
+stopped, ready written.**
 
 ### Pairing works: connection established, handle 0x0001
 
