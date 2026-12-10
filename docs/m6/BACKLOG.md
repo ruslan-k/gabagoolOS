@@ -31,6 +31,7 @@ Checked end to end on HEAD `df28a30`:
 | Bluetooth | discovery finds the peer; Create_Connection returns status 0 handle 0x0001 |
 | CI | `host-tests` run #237 on `ca343b4` (last code commit): success |
 | Host tests | `test_deploy.py` 52/52; cmd-channel, m6-gate, power-profile, install-preflight, release-packaging, m6-update, ota-guard all ok |
+| Zombie fix | `927f07a`: dead `/m6-ready-ui` fork removed; 0 zombies 20 s into a session, CI #238 host+cross success, deployed as production `b35d4b83` |
 | `proof_ok()` | present and strict: exact sha+size, display_ready=1, frames>=1, audio_started=1, controls=pass, soak>=30 |
 
 Open, and each needs a decision rather than more probing:
@@ -42,6 +43,25 @@ Open, and each needs a decision rather than more probing:
 - **Tag scan on first play.** 1690 ms reading tags plus 1607 ms of drawing makes
   the first track start in ~2.9 s cold; the same start is 1110 ms once the cache
   is warm. It is a cold-cache cost, not a defect.
+
+### A zombie per session, and why a double fork could not fix it
+
+Every session left one zombie whose parent was the player and whose
+`/proc/<pid>/stat` exit_code was **32512** = `_exit(127)`. That number identifies
+the source: the first-frame hook for `/m6-ready-ui`, a file nothing creates, so
+its `execv` always failed and the parent never reaped the child.
+
+A double fork does not help on this device. The player is **PID 1 of its own pid
+namespace** (init is `4026531836`, the player `4026535276`), so a grandchild has
+nowhere to be re-parented except back to the player. Measured: the double-fork
+build still left exactly one zombie per run.
+
+`git grep m6-ready-ui` matches only that one line, and readiness is already
+published by `M6_DISPLAY_READY` and `M6_PRESENT`, which the launcher and logs
+consume. So the fork is gone and `ui_drawn` stays.
+
+Diagnostic worth reusing: field 52 of `/proc/<pid>/stat` is the waitpid-encoded
+exit code of a zombie, and it names the failing `_exit` without a debugger.
 
 How pause was measured, because `state: RUNNING` alone misleads: this card runs
 through a plug/dmix layer, so the PCM node can read `RUNNING` while the stream is
