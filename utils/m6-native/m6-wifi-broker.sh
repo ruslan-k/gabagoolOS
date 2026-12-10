@@ -6,8 +6,19 @@
 # reads one ro reply file; this loop, outside the sandbox, is the only caller
 # of wpa_cli. Allowlist of ops only, argv passed directly -- the player's
 # words are never evaluated by a shell.
-PATH=/usr/sbin:/usr/bin:/sbin:/bin
+# The native root has the busybox tools under /usr/sbin; an Android-hosted boot
+# has them under /system/bin and no /usr at all, so both must be on PATH.
+# An Android-hosted session keeps the native tree under /data/local/br, which is
+# where wpa_cli actually lives there; the dir is absent on a native boot.
+PATH=/usr/sbin:/usr/bin:/sbin:/bin:/system/bin:/system/xbin:/data/local/br/usr/sbin:/data/local/br/bin
 B=${M6_WIFI_IPC_DIR:-/data/local/gabagool/wifi-ipc}
+# The control socket differs by boot mode: the native root's supplicant writes
+# /run/ws, Android's own writes /data/misc/wifi/sockets. Pick the one that is
+# actually there rather than assuming a mode.
+if [ -S /run/ws/wlan0 ]; then CTRL=/run/ws
+elif [ -S /data/misc/wifi/sockets/wlan0 ]; then CTRL=/data/misc/wifi/sockets
+else CTRL=/run/ws
+fi
 mkdir -p "$B/req" "$B/res" || exit 1
 umask 022
 
@@ -19,6 +30,15 @@ arg() { # $1=file $2=maxlen -> prints content without trailing newlines, empty o
 }
 
 while :; do
+    # A player killed mid-request leaves its dir behind; without this sweep they
+    # accumulate and every later request pays for them.  toybox find has no
+    # -mmin, so age is read from stat; the client's own window is 3 s.
+    now=$(date +%s)
+    for d in "$B"/req/*; do
+        [ -d "$d" ] || continue
+        t=$(stat -c %Y "$d" 2>/dev/null) || continue
+        [ $((now - t)) -gt 60 ] && rm -rf "$d"
+    done
     for p in "$B"/req/*; do
         [ -d "$p" ] || continue
         name=${p##*/}
@@ -52,7 +72,7 @@ while :; do
         esac
         {
             printf 'id=%s\n' "$id"
-            wpa_cli -p /run/ws -i wlan0 "$@" 2>&1
+            wpa_cli -p "$CTRL" -i wlan0 "$@" 2>&1
         } > "$B/res/.reply.tmp.$$"
         mv -f "$B/res/.reply.tmp.$$" "$B/res/reply"
     done

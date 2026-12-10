@@ -42,6 +42,36 @@ Facts proved on the device, so the next session does not re-derive them:
   `screencap` as proof the screen is blank; compare frame counters and backlight
   instead (`/sys/class/backlight/*/brightness`, `dumpsys power`).
 
+## Wi-Fi IPC — what the broker actually needed (2026-12-10)
+
+The broker was written but never ran. Three concrete defects, all fixed and
+verified on the device:
+
+- **It was not started by anything.** `m6-wifi-broker.sh` appeared in no
+  `inittab` and no Magisk entry, so the player's Wi-Fi calls had no server.
+  Added as `::respawn:` in `utils/m6-native/inittab`.
+- **`PATH=/usr/sbin:/usr/bin:/sbin:/bin`** — none of those exist on an
+  Android-hosted boot, so the script died on its first `mkdir`. The path now
+  also carries `/system/bin` and `/system/xbin`.
+- **Abandoned request dirs were never reaped.** A player killed mid-request
+  left its dir behind forever (one from 15:36 was still there). Added a sweep
+  using `stat -c %Y`, because toybox `find` has no `-mmin`.
+
+Verified end to end on the device: a `req/<id>.status` dir is consumed and
+`res/reply` comes back with the matching `id=` line, so request/reply
+correlation works. The client's wait is 24 x 125 ms = **3 s**, not the 15 s
+the brief feared, and it unlinks its own args and dir on every exit path.
+
+**Open, and it is an interop boundary rather than our bug:** on an
+Android-hosted boot the supplicant in charge is Android's own (pid 2589,
+uid/gid 1010), and `/proc/net/unix` shows it listening on an *abstract*
+socket, `@/dev/socket/wpa_wlan0`. The native-root `wpa_cli` binary cannot
+address abstract sockets, so it fails with ENOENT whether given
+`-p /data/misc/wifi/sockets`, `-g /dev/socket/...` or run as uid 1010. Do not
+re-try those three without new evidence. The broker's socket selection
+(native `/run/ws` vs `/data/misc/wifi/sockets`) is still correct for a native
+boot, where the native supplicant does listen on the filesystem.
+
 ## CLEARED - the A-B turn the review rejected was still compiled into the M6 build
 
 `AB_REPEAT_ENABLE` came back with the 1.5 merge because upstream sloppy needs
