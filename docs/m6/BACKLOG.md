@@ -255,6 +255,25 @@ other than the player.
 - `locksettings` does not exist on this image; `wm dismiss-keyguard` returns 0
   but does not clear the keyguard while the panel sleeps (keyevent 26 does)
 
+## Playback and controls, on the current artifact (2026-12-10, DONE)
+
+Candidate session on `opt/gabagool/rockbox.cand.m6` (the production session held
+the lock first: `M6_SESSION_BUSY production session pid 3076`, which is correct --
+stop it rather than work around it). Library 7 songs / 2 albums / 2 artists from
+`library.bin`, 7 files on the card.
+
+Measured, PCM state read from the kernel rather than inferred:
+
+- `play 0` -> `track: /Music/Floor1.mp3`, `play: sound within 3169 ms of a list started`
+- `next` -> **286 ms**, `track: /Music/test48k.mp3`
+- `toggle` -> `state: SETUP`, `delay 0`; `toggle` again -> `state: RUNNING`,
+  `delay 12303`, `play: sound within 129 ms of resume`
+- `owner_pid` is the player's own pid throughout; `hw_ptr` and `appl_ptr` both advance
+- MP3 and FLAC both reach the codec (`mtadiag calling MP3 / FLAC`)
+
+The 3.2 s first start is tag reading, not a stall: the player itself reports
+`+1971 tags read 1950 ms` and 1767 ms of drawing before the sound.
+
 ## Cold boot on the current build (2026-12-10, DONE)
 
 `e2e83bec` (the correctly configured build) was installed as the production
