@@ -850,7 +850,13 @@ static bool scr_any(void);
 static lv_obj_t *brand_mark(lv_obj_t *parent, const lv_font_t *f, int drop);
 static const char *set_v_bluetooth(void)
 {
+    /* the radio check is for AIC units; on the M6 the answer is whether this
+     * build has a Bluetooth backend at all (see sl_bt_supported) */
+#if defined(FIIO_M6_LINUX)
+    if (!sl_bt_supported()) return "Not supported";
+#else
     if (sl_net_wireless_unsupported()) return "Not supported";
+#endif
     if (!sl_bt_known) return NULL;
     if (sl_bt_state.routed && sl_bt_state.name[0]) return sl_bt_state.name;
     return sl_bt_state.enabled ? "On" : "Off";
