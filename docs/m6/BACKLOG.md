@@ -323,7 +323,41 @@ unit, or a run whose stack wrote elsewhere. It does mean the claim must not be
 used as a measurement until it is tied to an artefact. Until then the honest
 position is the one below.
 
-**Status: discovery works; pairing, SDP and A2DP remain.** The open question is
+### Pairing: Create_Connection gets no reply, and the firmware is already in a crash
+
+Paging the speaker that discovery had just found (`50:5E:5C:2D:4C:02`):
+
+    reset       status=0
+    evt_mask    status=0
+    scan_en     status=0
+    create_conn no reply
+
+Not a refusal, not an error -- the command is simply never answered, and no
+Connection Complete arrives within 25 s. The player was unaffected (still one
+`libc.so` afterwards).
+
+The reason is in dmesg and it is present on **every** open of the node:
+
+    __mxman_open: Previously recorded crash panic code: scsc_panic_code=0x0
+    print_panic_code: SCSC_PANIC_ORIGIN_FW
+    print_panic_code: panic subcode=0x0
+
+So the combo firmware is carrying a recorded crash from a previous run, and the
+`FAULT_IND |cpu PHY|id 0x00F7` stream that started before this session's first
+open is that same crash reporting itself. Identity commands and Inquiry still
+work on top of it; connection establishment does not.
+
+`service_start_count=29`, `firmware_control_reset=Y`, and both
+`disable_recovery_handling` and `disable_error_handling` are `N` (recovery
+enabled) -- so the stack is set up to recover and is not doing so.
+
+**Next step, not yet run:** a cold boot with no BT activity, then discovery and
+Create_Connection as the very first thing, to see whether the firmware starts
+clean when nothing has opened the node yet. If the crash is already recorded at
+first open after a reboot, it is in flash, not in session state -- a different
+and much harder problem.
+
+**Status: discovery works; pairing blocked by firmware state; SDP and A2DP remain.** The open question is
 not whether the radio can work but which configuration makes the PHY stop
 faulting. `firmware_variant` (mx140 vs mx140_t) is the documented discriminator
 and must not be flipped blind: the `-t` images are recovery/flash-time, and this
