@@ -101,6 +101,24 @@ above), and `svc wifi enable|disable` toggles the radio. What the framework
 cannot do on Android 7.0 is scan or join, because `cmd wifi` does not exist on
 this build.
 
+## Battery (2026-12-10)
+
+Measurement harness is in the tree: `utils/m6-native/battery-sample.sh` prints
+one sample -- timestamp, capacity, status, microvolts, microamps, temperature,
+CPU frequency, player pid/RSS, PCM state, backlight -- so a run is a loop over
+it with no interpretation in the middle.
+
+What the device exposes (`/sys/class/power_supply/`): `battery` (status,
+capacity, voltage_now, current_now, temp), `sec-fuelgauge` (a second copy, in
+mV and mA), `sec-charger`, `ac`, `usb`, `wireless`. That is enough for a real
+drain curve: capacity against time, with the PCM state beside it so an idle
+night is not confused with a playback hour.
+
+**Not measured yet, and it needs the unit off the cable:** the baseline sample
+read `status=Charging`, `capacity=100`, `current_now=3` (i.e. full on trickle).
+A discharge run cannot start until the M6 is unplugged. Do not report an
+autonomy figure from a charging sample.
+
 ## Cold boot on the current build (2026-12-10, DONE)
 
 `e2e83bec` (the correctly configured build) was installed as the production
