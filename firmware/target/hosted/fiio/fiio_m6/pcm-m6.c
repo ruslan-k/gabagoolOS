@@ -209,17 +209,33 @@ static size_t dump_len;
 #define M6_BT_TAP_FIFO "/usr/data/m6-bt-pcm"
 static int bt_tap_fd = -1;
 static int bt_tap_tried;
+/* Observability: there is no gdb on this device, so the only way to see what
+ * this function does is to let it leave a trace behind. Updated on the audio
+ * thread, read by anyone through /usr/data/m6-tap-state. */
+extern void sl_log(const char *fmt, ...);
+static void m6_tap_state(const char *what, long a, long b)
+{
+    static int told;
+    bool milestone = strcmp(what, "opened") == 0 || strcmp(what, "lost-reader") == 0;
+    if (!milestone && told >= 3) return;   /* once it works, say so once */
+    told++;
+    sl_log("bt-tap: %s calls=%ld fd=%d errno=%ld bytes=%ld", what, a, bt_tap_fd, b, (long)0);
+}
 
 static void m6_pcm_bt_tap(const void *p, size_t len)
 {
+    static long calls;
+    calls++;
     if (!bt_tap_tried)
     {
-        bt_tap_fd = open(M6_BT_TAP_FIFO, O_WRONLY | O_NONBLOCK);
+        bt_tap_fd = openat(AT_FDCWD, M6_BT_TAP_FIFO, O_WRONLY | O_NONBLOCK);
+        int open_errno = errno;
         /* ENXIO: the FIFO exists but nobody is reading yet. Re-arm on the next
          * period instead of giving up -- the reader usually arrives later. */
         bt_tap_tried = (bt_tap_fd >= 0);
+        m6_tap_state(bt_tap_fd >= 0 ? "opened" : "open-failed", calls, (long)open_errno);
     }
-    if (bt_tap_fd < 0) { bt_tap_tried = 0; return; }
+    if (bt_tap_fd < 0) { bt_tap_tried = 0; m6_tap_state("no-fd", calls, (long)errno); return; }
 
     sigset_t pipe_set, old_set;
     sigemptyset(&pipe_set);
@@ -227,13 +243,16 @@ static void m6_pcm_bt_tap(const void *p, size_t len)
     pthread_sigmask(SIG_BLOCK, &pipe_set, &old_set);
 
     ssize_t w = write(bt_tap_fd, p, len);
-    int lost = (w < 0 && (errno == EPIPE || errno == ENXIO));
+    int w_errno = errno;
+    int lost = (w < 0 && (w_errno == EPIPE || w_errno == ENXIO));
+    m6_tap_state(w < 0 ? "write-failed" : "wrote", calls, w < 0 ? (long)w_errno : (long)w);
 
     if (lost)
     {
         close(bt_tap_fd);
         bt_tap_fd = -1;
         bt_tap_tried = 0;      /* a reader that comes back re-arms the tap */
+        m6_tap_state("lost-reader", calls, (long)w_errno);
     }
 
     sigpending(&pipe_set);
