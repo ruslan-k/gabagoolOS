@@ -24,8 +24,22 @@ sleep 30
 
 BOOT=$(cat /proc/sys/kernel/random/boot_id 2>/dev/null)
 [ -n "$BOOT" ] || { echo "no boot id" >> "$LOG"; exit 0; }
-mkdir "$STATE/launch-$BOOT" 2>/dev/null || { echo "already launched this boot" >> "$LOG"; exit 0; }
+mkdir -p "$STATE/launch-$BOOT" 2>/dev/null
 echo "$BOOT" > "$STATE/starting"
+
+# Previously this directory alone was the lock, so the boot stayed spent even
+# after the session died. toybox `flock` is not a working lock on this image
+# (it returns success while another process holds the file), so exclusion is
+# the launcher's own pid plus a liveness check: alive means a session is
+# running, gone means the lock is stale and may be taken again.
+LOCKFILE="$STATE/launch-$BOOT/pid"
+if [ -f "$LOCKFILE" ]; then
+    OLD=$(cat "$LOCKFILE" 2>/dev/null)
+    if [ -n "$OLD" ] && kill -0 "$OLD" 2>/dev/null; then
+        echo "session $OLD still running" >> "$LOG"; exit 0
+    fi
+    echo "previous session $OLD gone, taking over" >> "$LOG"
+fi
 
 for f in "$LAUNCH" "$PLAYER"; do
     [ -e "$f" ] || { touch "$BASE/disabled"; echo "missing $f" >> "$LOG"; rmdir "$STATE/launch-$BOOT" 2>/dev/null; exit 0; }
@@ -50,6 +64,14 @@ setsid /system/bin/sh "$BASE/m6-wifi-broker.sh" >> "$BASE/logs/broker.log" 2>&1 
 
 echo "starting player" >> "$LOG"
 setsid "$LAUNCH" --keep-card >> "$LOG" 2>&1 < /dev/null &
+# setsid forks and exits, so $! is not the launcher; take the launcher's own pid
+# once it is there. Keeping autostart's pid would look dead the moment it exits.
+i=0
+while [ "$i" -lt 20 ]; do
+    L=$(ps | grep '[m]6-gaba-launch' | sed 's/  */ /g' | cut -d' ' -f2 | head -1)
+    [ -n "$L" ] && { echo "$L" > "$LOCKFILE"; break; }
+    sleep 1; i=$((i + 1))
+done
 i=0
 while [ "$i" -lt 60 ]; do
     P=$(pidof libc.so 2>/dev/null)
