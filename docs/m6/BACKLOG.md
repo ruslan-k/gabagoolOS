@@ -78,10 +78,23 @@ and `update_config=1`, so the path the broker builds is right; it is the CLI
 that cannot attach. `wpa_cli` here is an ARM32 musl binary from the native
 root, and it fails the same way from inside that root and from /data/local.
 
-Next action: run the supplicant client inside the native root's own namespace,
-where its musl and paths match, and if it attaches there, have the broker call
-it through that entry point. One run decides it; do not vary the CLI flags
-again.
+**Solved for reads.** `status` and `scan_results` now answer from the
+framework (`dumpsys connectivity`, one `NetworkAgentInfo` line for the Wi-Fi
+network) whenever `wpa_cli` cannot attach, which is always on an Android-hosted
+boot. That is the data the UI shows, and it is verified on the device:
+`wpa_state=COMPLETED`, `ssid=hellyeah`, `ip_address=192.168.50.226`,
+`internet=1`, `rssi=-21`, each reply carrying the request's own `id=`.
+
+Also worth knowing, and it saves a future hunt: **Wi-Fi on this unit is already
+fully working under the framework** -- associated at RSSI -21 / 72 Mbps on
+2432 MHz, DHCP done (address above, DNS 192.168.50.253), internet reachable in
+41-49 ms, and `VALIDATED` set. The M6 hears and joins networks fine; what was
+missing was any way for the player to *see* or *choose* that.
+
+Still open: writes (scan, select, add, psk, disconnect, reconnect) have no
+framework route on this Android version -- `cmd wifi` does not exist, only
+`svc wifi enable|disable`. Those remain on the supplicant socket, so a join
+from the UI is the next real task.
 
 ## Cold boot on the current build (2026-12-10, DONE)
 

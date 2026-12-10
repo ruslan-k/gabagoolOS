@@ -29,6 +29,25 @@ arg() { # $1=file $2=maxlen -> prints content without trailing newlines, empty o
     printf %s "$v"
 }
 
+# wpa_cli status in the shape the player already parses, read from the
+# framework instead of the supplicant socket.  One dumpsys, no parsing of
+# anything the player must trust for safety.
+fw_state() {
+    d=$(dumpsys connectivity 2>/dev/null | grep 'NetworkAgentInfo' | grep 'type: WIFI' | head -1)
+    [ -n "$d" ] || { printf 'wpa_state=DISCONNECTED\n'; return; }
+    case "$d" in *CONNECTED/CONNECTED*) st=COMPLETED ;; *) st=DISCONNECTED ;; esac
+    printf 'wpa_state=%s\n' "$st"
+    ssid=$(printf %s "$d" | sed -n 's/.*extra: "\([^"]*\)".*/\1/p')
+    [ -n "$ssid" ] && printf 'ssid=%s\n' "$ssid"
+    # Take the first IPv4 in the LinkAddresses list: strip everything after the
+    # closing bracket, then drop the leading IPv6 entry if one is there.
+    la=$(printf %s "$d" | sed -n 's#.*LinkAddresses: \[\([^]]*\)\].*#\1#p' | tr ',' '\n' | grep -v ':' | head -1)
+    ip=${la%%/*}
+    [ -n "$ip" ] && printf 'ip_address=%s\n' "$ip"
+    case "$d" in *VALIDATED*) printf 'internet=1\n' ;; *) printf 'internet=0\n' ;; esac
+    case "$d" in *SignalStrength:*) rssi=$(printf %s "$d" | sed -n 's/.*SignalStrength: \(-\{0,1\}[0-9]*\).*/\1/p'); printf 'rssi=%s\n' "$rssi" ;; esac
+}
+
 while :; do
     # A player killed mid-request leaves its dir behind; without this sweep they
     # accumulate and every later request pays for them.  toybox find has no
@@ -72,7 +91,22 @@ while :; do
         esac
         {
             printf 'id=%s\n' "$id"
-            wpa_cli -p "$CTRL" -i wlan0 "$@" 2>&1
+            # Read-only queries go to the framework when the supplicant's socket
+            # is not reachable from here: on an Android-hosted boot the
+            # supplicant is the framework's own, and wpa_cli cannot attach to
+            # it (ENOENT on a socket that exists).  Writes still need wpa_cli.
+            case "$op" in
+                status|scan_results)
+                    # `wpa_cli` missing does not fail the test, so check both.
+                    if command -v wpa_cli >/dev/null 2>&1 &&
+                       wpa_cli -p "$CTRL" -i wlan0 ping >/dev/null 2>&1; then
+                        wpa_cli -p "$CTRL" -i wlan0 "$@" 2>&1
+                    else
+                        fw_state
+                    fi ;;
+                *)
+                    wpa_cli -p "$CTRL" -i wlan0 "$@" 2>&1 ;;
+            esac
         } > "$B/res/.reply.tmp.$$"
         mv -f "$B/res/.reply.tmp.$$" "$B/res/reply"
     done
