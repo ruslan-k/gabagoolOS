@@ -196,6 +196,31 @@ int m6_pcm_peak_get(int *age_ms)
  * without guessing from registers. */
 static uint8_t dump_buf[16384];
 static size_t dump_len;
+/* Bluetooth audio tap: the writer thread hands the finished chunk here on its
+ * way to the card, so an A2DP source can play the same samples the DAC gets.
+ * Non-blocking by construction -- the audio thread must never wait on a reader,
+ * so a missing reader or a full pipe drops the chunk instead of stalling.
+ * Cached so the common case is one atomic load, not an open() per period. */
+#define M6_BT_TAP_FIFO "/tmp/m6-bt-pcm"
+static int bt_tap_fd = -1;
+static int bt_tap_tried;
+
+static void m6_pcm_bt_tap(const void *p, size_t len)
+{
+    if (!bt_tap_tried)
+    {
+        bt_tap_tried = 1;
+        bt_tap_fd = open(M6_BT_TAP_FIFO, O_WRONLY | O_NONBLOCK);
+    }
+    if (bt_tap_fd < 0) return;
+    if (write(bt_tap_fd, p, len) < 0)
+    {
+        close(bt_tap_fd);
+        bt_tap_fd = -1;
+        bt_tap_tried = 0;      /* a reader that comes back re-arms the tap */
+    }
+}
+
 int m6_pcm_dump(const char *path)
 {
     size_t n = dump_len;
@@ -509,6 +534,7 @@ static void *writer_thread(void *arg)
                     memcpy(dump_buf, pending_addr, bytes);
                     dump_len = bytes;
                 }
+                m6_pcm_bt_tap(pending_addr, (size_t)n * M6_FRAME_BYTES);
                 __atomic_thread_fence(__ATOMIC_RELEASE);
                 s.c.control.appl_ptr = ((uint64_t)s.c.control.appl_ptr + n) % boundary;
                 if (m6_sync(&s, M6_SYNC_READ_AVAIL) < 0)
