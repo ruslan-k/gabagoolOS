@@ -32,6 +32,7 @@ Checked end to end on HEAD `df28a30`:
 | CI | `host-tests` run #237 on `ca343b4` (last code commit): success |
 | Host tests | `test_deploy.py` 52/52; cmd-channel, m6-gate, power-profile, install-preflight, release-packaging, m6-update, ota-guard all ok |
 | Zombie fix | `927f07a`: dead `/m6-ready-ui` fork removed. Acceptance met: 0 zombies across 16 consecutive sessions (10 + 5 + 1 runs), frames to 800, playback intact. CI #238 host+cross success. Production `b35d4b83`, previous kept as `rockbox.m6.bak-01099ef6`. |
+| Release package | `dist/v1.5.1-m6` built from clean tree at `adac6e1`; manifest sha256 `7c7c43e1...` matches `SHA256SUMS` and the byte-identical binary now on the device. **Not published** -- needs a decision (see below) |
 | `proof_ok()` | present and strict: exact sha+size, display_ready=1, frames>=1, audio_started=1, controls=pass, soak>=30 |
 
 Open, and each needs a decision rather than more probing:
@@ -40,6 +41,11 @@ Open, and each needs a decision rather than more probing:
   A2DP sink do not exist in this build. That is new host-stack work.
 - **Battery.** Every measurement so far is on the cable (`Charging 100`). A
   discharge curve needs the unit unplugged for over an hour.
+- **Publishing v1.5.1-m6.** The package is built and verified but not uploaded.
+  `v1.5-m6` stays the published latest at `72b200be`; overwriting it would swap
+  files under whoever already downloaded that release. A new release alongside
+  it is the honest option, and that is the user's call.
+
 - **Tag scan on first play.** 1690 ms reading tags plus 1607 ms of drawing makes
   the first track start in ~2.9 s cold; the same start is 1110 ms once the cache
   is warm. It is a cold-cache cost, not a defect.
