@@ -793,11 +793,14 @@ pairing mode on its own, and then:
 Check the peer with an Inquiry before blaming the stack. Hold the speaker in
 pairing mode while the demo starts.
 
-**Acceptance:** `Stream started` plus the owner hearing the 441 Hz tone, with the
-production player still responsive and Wi-Fi still associated.
+**Acceptance:** MET on 2026-12-11 -- `Stream started`, 9 547 SBC frames delivered,
+the 441 Hz tone audible to the owner, player responsive with 0 zombies, Wi-Fi
+still associated (see `TEST_RESULTS.md`).
 
-**Next action:** with the speaker demonstrably in pairing mode, run the prepared
-binary and read the log. Nothing else needs writing.
+**Next action:** BT audio is not connected to the player's PCM yet. The demo
+generates its own sine. The integration step is to feed the player's decoded
+output into BTstack instead of the generator, keeping BTstack as a separate
+process and leaving its encoder, A2DP state machine and H4 transport alone.
 
 **Reopen condition:** only if `HCI_STATE_WORKING` is reached *and* an Inquiry
 with the speaker confirmed discoverable still returns no peer.
