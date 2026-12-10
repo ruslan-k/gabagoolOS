@@ -26,7 +26,8 @@ Checked end to end on HEAD `df28a30`:
 | Cold boot | boot `f7aba891`, autostart at 22:55, player comes up on its own, frames to 800, `ready` written |
 | Display ownership | `surfaceflinger=stopped`, player owns the panel, no Android layer in the way |
 | Library | `library.bin`, 7 tracks, bind-mounted card `msdos` inside the player's namespace |
-| Playback | `play 0` -> `/Music/Floor1.mp3`, `playing on the jack`, sound in 2934 ms, PCM RUNNING, `mtadiag afmt=3 label=MP3` |
+| Playback | `play 0` -> `/Music/Floor1.mp3`, `playing on the jack`, sound in 1110 ms warm / 2934 ms cold, PCM RUNNING, `mtadiag afmt=3 label=MP3` |
+| Controls | `next` 200 ms, later `next` 1275 ms, `prev` 202 ms, `resume` 221 ms; `pause` drives PCM to `SETUP` with `delay: 0` on two consecutive samples and `resume` returns it to `RUNNING` `delay 12303` |
 | Bluetooth | discovery finds the peer; Create_Connection returns status 0 handle 0x0001 |
 | CI | `host-tests` run #237 on `ca343b4` (last code commit): success |
 | Host tests | `test_deploy.py` 52/52; cmd-channel, m6-gate, power-profile, install-preflight, release-packaging, m6-update, ota-guard all ok |
@@ -39,7 +40,14 @@ Open, and each needs a decision rather than more probing:
 - **Battery.** Every measurement so far is on the cable (`Charging 100`). A
   discharge curve needs the unit unplugged for over an hour.
 - **Tag scan on first play.** 1690 ms reading tags plus 1607 ms of drawing makes
-  the first track start in ~2.9 s. It is a cold-cache cost, not a defect.
+  the first track start in ~2.9 s cold; the same start is 1110 ms once the cache
+  is warm. It is a cold-cache cost, not a defect.
+
+How pause was measured, because `state: RUNNING` alone misleads: this card runs
+through a plug/dmix layer, so the PCM node can read `RUNNING` while the stream is
+stopped. Judge a pause by the node moving to `SETUP` with `delay: 0` and staying
+there across two samples, and by `play: sound within N ms of resume` on the way
+back.
 
 ## Hardware session 2026-12-10 (ADB): findings recorded, not yet actioned
 
