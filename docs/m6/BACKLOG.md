@@ -400,8 +400,28 @@ So:
 every raw `read()` before parsing, and never read a response field from a
 partial chunk. On this transport one event can arrive in two chunks.
 
-**Status: discovery works; connection attempt reaches the peer and times out
-when the peer is not discoverable. SDP and A2DP remain.** The open question is
+### Pairing works: connection established, handle 0x0001
+
+With the speaker actually in pairing mode:
+
+    PEER 50:5E:5C:2D:4C:02
+    TX create_conn op=0x0405 len=17 write=17 OK
+    COMMAND STATUS op=0x0501 st=4
+    CONNECTION COMPLETE status=0 handle=0x0001
+
+`status=0` and a non-zero ACL handle. The earlier `st=4` runs reproduce exactly
+the same frames and differ only in the peer's state, which is what made them
+look like a fault: Page Timeout is the correct HCI answer to an unreachable or
+non-discoverable peer. Repeatable across runs. Wi-Fi stayed UP RUNNING on
+192.168.50.226 and the player was untouched.
+
+Also fixed a display bug in the probe: Inquiry Result carries num_responses at
+b[3] and the BD_ADDR from b[4], so the old b[6] offset printed
+`00:01:50:5E:5C:2D`. It never affected connecting, which parses the address from
+argv separately.
+
+**Status: discovery and pair-time connection both work. Remaining for BT
+audio: authentication, SDP and an A2DP sink.** The open question is
 not whether the radio can work but which configuration makes the PHY stop
 faulting. `firmware_variant` (mx140 vs mx140_t) is the documented discriminator
 and must not be flipped blind: the `-t` images are recovery/flash-time, and this

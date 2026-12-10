@@ -94,7 +94,7 @@ int main(int argc, char **argv)
         printf("  ev code=0x%02x plen=%u\n", b[1], b[2]);
         if (b[1] == 0x02 && b[2] >= 12) {
             printf("  PEER %02X:%02X:%02X:%02X:%02X:%02X\n",
-                   b[11], b[10], b[9], b[8], b[7], b[6]);
+                   b[9], b[8], b[7], b[6], b[5], b[4]);
             peers++;
         }
         if (b[1] == 0x01) { printf("  inquiry complete, peers=%d\n", peers); break; }
