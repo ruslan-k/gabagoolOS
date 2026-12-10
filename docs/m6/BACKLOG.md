@@ -44,57 +44,42 @@ Facts proved on the device, so the next session does not re-derive them:
 
 ## Wi-Fi IPC (2026-12-10)
 
-The broker was written but never ran. Fixed and verified:
+**Reads work end to end; the broker is in the tree and starts at boot.**
 
-- **Nothing started it.** `hosted-autostart.sh` (the script the device really
-  boots from) now starts it detached before the player. That script had lived
-  only on the unit, which is why the fix could not reach it; it is in the tree
-  now.
-- **`PATH`** did not include `/system/bin`, `/system/xbin` or the hosted tree,
-  so it died on its first `mkdir` on an Android-hosted boot.
-- **Abandoned request dirs** were never reaped; swept with `stat -c %Y`
-  because toybox `find` has no `-mmin`.
+What was wrong, all of it fixed and verified on the device:
+- nothing started the broker. `hosted-autostart.sh` (the script the unit really
+  boots from, which had lived only on the device) is in the tree now and starts
+  it detached before the player;
+- `PATH` lacked `/system/bin`, `/system/xbin` and the hosted tree, so it died
+  on its first `mkdir`;
+- abandoned request dirs were never reaped (`stat -c %Y`; toybox `find` has no
+  `-mmin`).
 
-Verified on the device: `<id>.status` is consumed and `res/reply` carries the
-matching `id=` line; three requests sent at once are all consumed with nothing
-left behind. The client's own wait is 3 s, not 15 s.
-
-**Open, and stop re-trying these three:** Android's supplicant does listen on a
-filesystem socket — `/proc/net/unix` shows `@/dev/socket/wpa_wlan0` *and*
-`/data/misc/wifi/sockets/wlan0`, the latter `srwxrwx--- wifi:wifi`. The native
-`wpa_cli` v2.11 nonetheless fails on it with "Failed to connect to non-global
-ctrl_ifname: wlan0 error: No such file or directory", and does the same with
-`-g /data/misc/wifi/sockets/wlan0`, and the same while running as root with
-SELinux in Permissive. So it is neither permissions nor SELinux. Do not repeat
-`-p`, `-g`, or a uid change.
-
-Also ruled out before writing any code: `cmd wifi` does not exist on this
-device (Android 7.0 answers "No shell command implementation"), so the
-framework-CLI route is not available. What *does* work is `svc wifi
-enable|disable`, which covers the radio on/off the UI needs for a start.
-
-`/data/misc/wifi/wpa_supplicant.conf` confirms `ctrl_interface=/data/misc/wifi/sockets`
-and `update_config=1`, so the path the broker builds is right; it is the CLI
-that cannot attach. `wpa_cli` here is an ARM32 musl binary from the native
-root, and it fails the same way from inside that root and from /data/local.
-
-**Solved for reads.** `status` and `scan_results` now answer from the
-framework (`dumpsys connectivity`, one `NetworkAgentInfo` line for the Wi-Fi
-network) whenever `wpa_cli` cannot attach, which is always on an Android-hosted
-boot. That is the data the UI shows, and it is verified on the device:
+`status`, `scan_results` and `list_networks` now answer from the framework and
+the supplicant config when `wpa_cli` cannot attach. Verified replies:
 `wpa_state=COMPLETED`, `ssid=hellyeah`, `ip_address=192.168.50.226`,
-`internet=1`, `rssi=-21`, each reply carrying the request's own `id=`.
+`internet=1`, `rssi=-21`, and `1<TAB>hellyeah<TAB>[SAVED]`; each carries the
+request's own `id=`, nothing is left in `req/`, and no psk is ever emitted.
 
-Also worth knowing, and it saves a future hunt: **Wi-Fi on this unit is already
-fully working under the framework** -- associated at RSSI -21 / 72 Mbps on
-2432 MHz, DHCP done (address above, DNS 192.168.50.253), internet reachable in
-41-49 ms, and `VALIDATED` set. The M6 hears and joins networks fine; what was
-missing was any way for the player to *see* or *choose* that.
+**Wi-Fi on this unit already works under the framework** -- associated at RSSI
+-21 / 72 Mbps on 2432 MHz, DHCP done, DNS 192.168.50.253, internet in 41-49 ms,
+`VALIDATED`. What was missing was any way for the player to see it.
 
-Still open: writes (scan, select, add, psk, disconnect, reconnect) have no
-framework route on this Android version -- `cmd wifi` does not exist, only
-`svc wifi enable|disable`. Those remain on the supplicant socket, so a join
-from the UI is the next real task.
+Device quirks that cost round trips, do not re-discover:
+- toybox has **no `awk`** -- parse with `sed`;
+- `printf '%d'` mangles small integers (printed 12884901988 for 1) -- use `%s`;
+- `pkill -f <name>` kills the adb shell itself when the pattern is in the
+  command line; match `/proc/<pid>/cmdline` instead;
+- a backgrounded process dies with the adb shell, so a broker that "is not
+  running" after a push may just have been killed by the disconnect.
+
+Still open: **writes** (scan, select, add, psk, disconnect, reconnect). This
+Android 7.0 has no `cmd wifi`, only `svc wifi enable|disable`, and `wpa_cli`
+cannot attach to the supplicant's socket: the socket is present and
+`srwxrwx--- wifi:wifi`, the CLI is an ARM32 musl build from the native root,
+and it reports ENOENT for that socket under root, with `-p`, with `-g`, with
+SELinux Permissive, and from inside `chroot`. A UI join is the next real task,
+and it needs a different route to the supplicant -- not another flag sweep.
 
 ## Cold boot on the current build (2026-12-10, DONE)
 
