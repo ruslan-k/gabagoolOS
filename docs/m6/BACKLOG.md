@@ -100,6 +100,29 @@ gives sound in 199 ms and advances to `/Music/test48k.mp3`, and a 150 s
 continuous run held PCM `RUNNING` with RSS flat at 43552k, 16 fds, 0 xruns and
 0 stream errors.
 
+## Cold boot on the current build (2026-12-10, DONE)
+
+`e2e83bec` (the correctly configured build) was installed as the production
+player, with the previously shipped `7de35e15` kept beside it as
+`rockbox.m6.known-good-7de35e15`.
+
+One real power cycle, boot id `bbcd5bbf`:
+
+- autostart reached the player and wrote `state/ready` for that boot id;
+- the player ran with the `m6pcm` thread present and PCM owned by it, `SETUP`
+  while idle, which is what an idle player should show;
+- `M6_CANDIDATE` is not in its environment, so the command channel was
+  correctly locked on a production boot;
+- frames climbed 100 -> 700 and kept going after `KEYCODE_WAKEUP`;
+- the unit held one boot id for 179 s with the same pid, so there is no reboot
+  loop. The three "boots in three minutes" seen earlier were two deliberate
+  reboots of mine plus one crash.
+
+Separately, the candidate session from the previous step ran **1 h 52 min** of
+continuous playback before it was stopped: 0 xruns, 0 stream errors, RSS flat
+at 43552k, 16 fds, 4 threads, PCM `RUNNING`, 0 quits. That is the long-run
+evidence; do not re-run a soak of that length without a code change.
+
 ## CLEARED - the A-B turn the review rejected was still compiled into the M6 build
 
 `AB_REPEAT_ENABLE` came back with the 1.5 merge because upstream sloppy needs
