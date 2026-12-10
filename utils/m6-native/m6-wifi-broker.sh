@@ -29,6 +29,17 @@ arg() { # $1=file $2=maxlen -> prints content without trailing newlines, empty o
     printf %s "$v"
 }
 
+# True only when wpa_cli can actually reach a supplicant.  The binary exists on
+# an Android-hosted boot but cannot attach (it is a musl build from the native
+# root, and reports ENOENT for a socket that is there), so existence is not the
+# test -- a real round trip is.
+supp_ok() {
+    command -v wpa_cli >/dev/null 2>&1 || return 1
+    # The reply, not the exit status, decides: a missing interpreter still exits
+    # 0 here.  wpa_supplicant answers a bare command with PONG.
+    [ "$(printf 'PING\n' | timeout 2 wpa_cli -p "$CTRL" -i wlan0 2>/dev/null | head -1)" = PONG ]
+}
+
 # wpa_cli status in the shape the player already parses, read from the
 # framework instead of the supplicant socket.  One dumpsys, no parsing of
 # anything the player must trust for safety.
@@ -45,7 +56,25 @@ fw_state() {
     ip=${la%%/*}
     [ -n "$ip" ] && printf 'ip_address=%s\n' "$ip"
     case "$d" in *VALIDATED*) printf 'internet=1\n' ;; *) printf 'internet=0\n' ;; esac
-    case "$d" in *SignalStrength:*) rssi=$(printf %s "$d" | sed -n 's/.*SignalStrength: \(-\{0,1\}[0-9]*\).*/\1/p'); printf 'rssi=%s\n' "$rssi" ;; esac
+    case "$d" in *SignalStrength:*) rssi=$(printf %s "$d" | sed -n 's/.*SignalStrength: \(-*[0-9]*\).*/\1/p'); printf 'rssi=%s\n' "$rssi" ;; esac
+}
+
+# Saved networks, in the shape of wpa_cli list_networks: one line per network,
+# "<id>\t<ssid>\t<flags>".  Read from the supplicant's own config and never the
+# psk; the id is the block's own position, since Android writes no id= line.
+# Uses sed, not awk: toybox here has no awk.
+fw_networks() {
+    sed -n 's/^[ \t]*ssid="\(.*\)"$/\1/p' /data/misc/wifi/wpa_supplicant.conf 2>/dev/null > "$B/.nets.$$" || return 0
+    # `i` and `n` are pollutable here (the caller's environ leaks into a plain
+    # assignment), so the counter is derived from the line number instead.
+    m6wt_n=0
+    while IFS= read -r m6wt_ssid; do
+        m6wt_n=$((m6wt_n + 1))
+        # %s, not %d: toybox printf mangles a small integer here (it printed
+        # 12884901988 for 1 on the M6).
+        printf '%s\t%s\t[SAVED]\n' "$m6wt_n" "$m6wt_ssid"
+    done < "$B/.nets.$$"
+    rm -f "$B/.nets.$$"
 }
 
 while :; do
@@ -97,12 +126,13 @@ while :; do
             # it (ENOENT on a socket that exists).  Writes still need wpa_cli.
             case "$op" in
                 status|scan_results)
-                    # `wpa_cli` missing does not fail the test, so check both.
-                    if command -v wpa_cli >/dev/null 2>&1 &&
-                       wpa_cli -p "$CTRL" -i wlan0 ping >/dev/null 2>&1; then
-                        wpa_cli -p "$CTRL" -i wlan0 "$@" 2>&1
+                    if supp_ok; then wpa_cli -p "$CTRL" -i wlan0 "$@" 2>&1
+                    else fw_state; fi ;;
+                list_networks)
+                    if supp_ok; then wpa_cli -p "$CTRL" -i wlan0 "$@" 2>&1
                     else
-                        fw_state
+                        printf 'network id / ssid / bssid / flags\n'
+                        fw_networks
                     fi ;;
                 *)
                     wpa_cli -p "$CTRL" -i wlan0 "$@" 2>&1 ;;
