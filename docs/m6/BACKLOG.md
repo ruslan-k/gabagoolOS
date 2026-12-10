@@ -255,45 +255,34 @@ other than the player.
 - `locksettings` does not exist on this image; `wm dismiss-keyguard` returns 0
   but does not clear the keyguard while the panel sleeps (keyevent 26 does)
 
-## Bluetooth: the radio is there, nothing drives it (2026-12-10, OPEN)
+## Bluetooth: the controller answers HCI, the stack is the only gap (2026-12-10, OPEN)
 
-First answer was wrong. "No radio" came from eyeballing `/dev/hci*` and
-`bluetoothd`; both are about the *stack*, not the silicon. A Marshall Emberton II
-in pairing mode prompted a proper look.
+Three answers were needed to get this right, and the first two were wrong. What
+stands now is measured on the device with a static ARM binary in /data/local/tmp.
 
-**The radio is present and its firmware runs:**
+**The channel is live once the node is a raw TTY.** `cfmakeraw()` +
+`CLOCAL|CREAD` on `/dev/scsc_h4_0`, then a standard HCI command sequence:
 
-- `/dev/scsc_h4_0`, owner `bluetooth:bluetooth`, char major 246 (`scsc_`)
-- `scsc_bt`, `scsc_mx`, `scsc_wlan` are built into the kernel; platform
-  `10580000.scsc_wifibt` bound to `scsc_wlbt`
-- `dmesg`: `mxman_print_versions: WLBT FW: O|3288|2018-09-25 15:27:50
-  UTC|maxwell_dXX_dXX_univ3|java-dualb` -- the combo firmware is loaded
-- every open of the node logs `slsi_sm_bt_service_start ... using stack supplied
-  Bluetooth address` then `scsc_mx_service_start`
-- `bluetooth_address=37533547891852`, and the vendor's own stack ships:
-  `bluetooth.default.so` (1.3 MB), `libbluetooth_jni.so`, `libldacBT_enc.so`,
-  plus the `Bluetooth` priv-app
+- `Reset` (0x0C03) -> Command Complete, status 0
+- `Read Local Version` (0x1001) -> `status=0 08 00 00 08 75 00 00 00`
+  (HCI rev 8, BT core 8, LMP 0x8, manufacturer 0x0075 = Samsung)
+- `Read BD_ADDR` (0x1009) -> `status=0 4d 11 11 98 ed 40` = **40:ED:98:11:11:4D**
+- `Read Buffer Size` (0x1005) -> `status=0 fd 03 00 1a` = 1021-byte ACL, 26 packets
+- `Read Local Name` (0x0C14) and `Read Class of Device` (0x0C23) -> status 0
 
-**What is missing is the driver side, not the hardware:**
+Reading the node as a plain file returns the same seven stale bytes forever and
+looks dead; that earlier conclusion is withdrawn. The difference is termios, not
+the hardware.
 
-- no `bluetoothd` binary anywhere, and no init service named `bluetooth`
-- `bluetooth.default.so` is loaded by `system_server`, which this player stops
-  so it can own the panel
-- `/proc/kallsyms` has only `scsc_bt_h4_open` and `scsc_bt_h4_release` for this
-  driver -- no read, write or ioctl hook of its own
-- reading the node returns the same seven bytes on every open
-  (`04 0f 04 00 01 00 00`, a stale Read-Local-Version-Info), and writing HCI
-  Reset does not produce a command-complete, so the H4 channel never goes live
-  through plain file I/O
+**So no driver is needed.** What is missing is an HCI host stack that opens the
+node in raw mode, plus an A2DP sink to listen. That is ordinary work on a working
+transport, not a reverse-engineering project.
 
-**Status: OPEN, not a v1.5 blocker.** Radio yes, driver no. The UI now says
-"Bluetooth isn't driven on this player yet" and names the radio honestly,
-rather than claiming the hardware is absent.
+**Status: OPEN.** Not started. The UI says "Bluetooth isn't driven on this player
+yet" and names the radio, which is accurate today.
 
-**Reopen condition:** a working H4 client, or evidence that opening the node as
-a TTY and setting raw mode makes the channel live. The untested step is
-`termios` raw mode on that node -- toybox `head -c` failed, so the plain-read
-result above is not yet the last word.
+**Next step:** a minimal H4 client that does Inquiry, which proves the radio can
+hear the Marshall Emberton II. A2DP sink comes only after that.
 
 ## Playback and controls, on the current artifact (2026-12-10, DONE)
 
