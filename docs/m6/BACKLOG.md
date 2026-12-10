@@ -890,10 +890,36 @@ is the ability to watch the tap's own state on a live process: there is no
 `gdb` on this device (`logd` and `sgdisk` are the only gd* entries), so
 `bt_tap_tried`/`bt_tap_fd` cannot be read at runtime.
 
-**Next action, when picked up:** build a `gdbserver`-capable static ARM binary
-(or add a `/proc`-readable counter written by the tap) so its state is
-observable, then decide. Until that exists, do not try another insertion
-point -- the placement is already supported by the strace evidence.
+### RESOLVED: the tap delivers the player's PCM (2026-12-11)
+
+The blocker was never the insertion point. It was **where the FIFO lives**.
+
+Rockbox's `open()` redirects absolute paths into its own VFS, and
+`/proc/<pid>/root/usr/data` resolves into the *lower* layer
+(`/data/local/br/usr/data`, a stale tree from 30 November). Every FIFO created
+through `chroot` or `/proc/<pid>/root` landed there, where the player cannot see
+it -- hence `ENOENT` on every attempt.
+
+The directory the player actually mounts at `/usr/data` is
+**`/data/m6-candidate-data`**. A FIFO made there is visible to it.
+
+Measured on the device after that change:
+
+```
+play:     cmd: play 0
+audio:    pcmC0D0p RUNNING
+captured: 884736 bytes in 5 s   (expected ~882000 = 44100 Hz x 4 B)
+RMS 395, amplitude -1842..1776, 24935 zero crossings/s
+```
+
+99.7% of the expected byte rate: that is the decoded stream, not noise.
+
+Diagnosis was possible only after the tap was made to report through `sl_log`
+(the log that demonstrably works) -- there is no `gdb` on this device, and
+separate state files were unreachable for the same VFS reason as the FIFO.
+
+**Next action:** point BTstack's `produce_audio()` at `/usr/data/m6-bt-pcm`
+instead of its sine generator, then verify the tone reaches the speaker.
 
 The tap code is in the tree but is not wired to anything that works. It must not
 be mistaken for a working feature: it writes nothing.
