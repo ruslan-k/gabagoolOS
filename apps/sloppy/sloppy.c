@@ -9362,9 +9362,11 @@ static void m6_cmd_run(char *w)
         /* The same call the remote's /api/play makes: a real playback start,
          * not a UI poke at a list row. */
         int t = atoi(w + 5);
-        /* "play 3" is one track; "play 3 5" is five, so a test can exercise
-         * next/prev without a queue built by taps. */
-        int n = 1;
+        /* "play 3" is the library from track 3 on, so next/prev have somewhere
+         * to go; "play 3 5" is exactly five.  A one-song list has no next
+         * entry, which is how every later `next` silently did nothing
+         * (proved on the M6, 2026-12-10). */
+        int n = sl_lib.n_tracks - t;
         const char *sp = strchr(w + 5, ' ');
         if (sp) n = atoi(sp + 1);
         if (n < 1) n = 1;
