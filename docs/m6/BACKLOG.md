@@ -302,6 +302,27 @@ Both are true and they are not in conflict:
   Android ran Wi-Fi and BT as independent toggles. Treating this as "radio
   never worked" is wrong, and so is treating one Hardware Failure as final.
 
+### The "BT audio already played" invariant does not hold on this unit
+
+The historical section above is stated as fact: Bluetooth audio (Classic + SBC
+A2DP to a Marshall Emberton) played from this M6 on this build. The stack's own
+state file contradicts it:
+
+    /data/misc/bluedroid/bt_config.conf
+      [Info] FileSource = Empty, TimeCreated = 2026-08-26 17:53:39
+      [Adapter] Address = 22:22:f5:ca:0c:8c, ScanMode = 0
+      -- no [Remote] section at all, i.e. nothing was ever paired
+
+Bluedroid writes a `[Remote]` block with link keys the first time a device
+pairs, and the file is only rewritten on change (`bt_config.bak` has the same
+size and time). An empty file created on first boot and never touched means no
+pairing ever completed through this stack, on any Android boot of this image.
+
+That does not prove A2DP never worked here -- the claim may describe a different
+unit, or a run whose stack wrote elsewhere. It does mean the claim must not be
+used as a measurement until it is tied to an artefact. Until then the honest
+position is the one below.
+
 **Status: discovery works; pairing, SDP and A2DP remain.** The open question is
 not whether the radio can work but which configuration makes the PHY stop
 faulting. `firmware_variant` (mx140 vs mx140_t) is the documented discriminator
