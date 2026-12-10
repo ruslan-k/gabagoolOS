@@ -6020,10 +6020,24 @@ static void sl_wireless_gone(lv_obj_t *body, int icon, const char *what)
     /* The M6's radio is a Samsung SCSC combo behind /dev/scsc_h4_0 and scsc_wlan,
      * not an AIC chip. Naming the wrong chip sent bug reports at hardware this
      * player does not have, so say what the board actually carries. */
-    lv_obj_t *c = sl_empty(body, icon, 96, what,
+    const char *body_text =
         "This build has no audio backend for this player's radio. Wi-Fi and Bluetooth "
-        "stay independent of each other. Everything else works.", 56);
-    lv_obj_t *n = text(body, "Chip: Samsung SCSC (Exynos combo)", &ss_regular_16, C_DIM);
+        "stay independent of each other. Everything else works.";
+    const char *chip = "Chip: Samsung SCSC (Exynos combo)";
+    /* Bluetooth is a different answer on this board. The radio is there: the
+     * combo firmware loads, /dev/scsc_h4_0 is owned by bluetooth, and the
+     * vendor's own stack ships as bluetooth.default.so -- but it is loaded by
+     * system_server, which this player stops to own the panel, and the kernel
+     * offers no standalone H4 client. So the hardware exists and nothing drives
+     * it: say that, not "no radio" (which was wrong) and not "no backend". */
+    if (icon == IC_BLUETOOTH) {
+        body_text = "Bluetooth is not driven on this player yet. The radio is "
+                    "present; the driver for it is part of the Android stack this "
+                    "player does not run. Listening is by wire for now.";
+        chip = "Radio: Samsung SCSC combo \xc2\xb7 driver not exposed";
+    }
+    lv_obj_t *c = sl_empty(body, icon, 96, what, body_text, 56);
+    lv_obj_t *n = text(body, chip, &ss_regular_16, C_DIM);
 #else
     /* no driver on this system (a boot menu built on 1.6), or HiBy 2.0's
      * failed to load at boot */

@@ -255,28 +255,45 @@ other than the player.
 - `locksettings` does not exist on this image; `wm dismiss-keyguard` returns 0
   but does not clear the keyguard while the panel sleeps (keyevent 26 does)
 
-## Bluetooth: this unit has no radio (2026-12-10, CLOSED as not present)
+## Bluetooth: the radio is there, nothing drives it (2026-12-10, OPEN)
 
-A Marshall Emberton II was put into pairing mode and everything was checked
-without a reboot. There is no Bluetooth hardware on this build:
+First answer was wrong. "No radio" came from eyeballing `/dev/hci*` and
+`bluetoothd`; both are about the *stack*, not the silicon. A Marshall Emberton II
+in pairing mode prompted a proper look.
 
-- `/dev/hci*` does not exist; `/sys/class/bluetooth/` does not exist
-- `rfkill` has exactly one switch, `phy0 type=wlan`, soft 0 hard 0 -- a Wi-Fi
-  toggle and nothing else
-- the kernel's entire Bluetooth surface is the parameter `bluetooth_address`
-  (four symbols, all zero); no HCI driver is loaded and `lsmod` shows nothing
-- no `bluetoothd`, no `hciattach`, no `hciconfig`, no BT kernel modules
-- `/dev/ttySAC2` exists but no process holds it and `dmesg` has no BT/HCI or
-  Broadcom/Realtek radio line at all, so nothing was ever probed on it
+**The radio is present and its firmware runs:**
 
-So the Settings row cannot offer Bluetooth on this unit, and `set_v_bluetooth()`
-should report it as absent rather than "supported". The earlier fix that made
-that row stop asking a Wi-Fi probe is still right; what it needs now is the
-honest answer for M6.
+- `/dev/scsc_h4_0`, owner `bluetooth:bluetooth`, char major 246 (`scsc_`)
+- `scsc_bt`, `scsc_mx`, `scsc_wlan` are built into the kernel; platform
+  `10580000.scsc_wifibt` bound to `scsc_wlbt`
+- `dmesg`: `mxman_print_versions: WLBT FW: O|3288|2018-09-25 15:27:50
+  UTC|maxwell_dXX_dXX_univ3|java-dualb` -- the combo firmware is loaded
+- every open of the node logs `slsi_sm_bt_service_start ... using stack supplied
+  Bluetooth address` then `scsc_mx_service_start`
+- `bluetooth_address=37533547891852`, and the vendor's own stack ships:
+  `bluetooth.default.so` (1.3 MB), `libbluetooth_jni.so`, `libldacBT_enc.so`,
+  plus the `Bluetooth` priv-app
 
-Note when reading `pm list packages` on a stopped-compositor boot: it returns
-nothing because `system_server` is gone with surfaceflinger. That is not
-evidence about what is installed -- use the dev nodes above instead.
+**What is missing is the driver side, not the hardware:**
+
+- no `bluetoothd` binary anywhere, and no init service named `bluetooth`
+- `bluetooth.default.so` is loaded by `system_server`, which this player stops
+  so it can own the panel
+- `/proc/kallsyms` has only `scsc_bt_h4_open` and `scsc_bt_h4_release` for this
+  driver -- no read, write or ioctl hook of its own
+- reading the node returns the same seven bytes on every open
+  (`04 0f 04 00 01 00 00`, a stale Read-Local-Version-Info), and writing HCI
+  Reset does not produce a command-complete, so the H4 channel never goes live
+  through plain file I/O
+
+**Status: OPEN, not a v1.5 blocker.** Radio yes, driver no. The UI now says
+"Bluetooth isn't driven on this player yet" and names the radio honestly,
+rather than claiming the hardware is absent.
+
+**Reopen condition:** a working H4 client, or evidence that opening the node as
+a TTY and setting raw mode makes the channel live. The untested step is
+`termios` raw mode on that node -- toybox `head -c` failed, so the plain-read
+result above is not yet the last word.
 
 ## Playback and controls, on the current artifact (2026-12-10, DONE)
 

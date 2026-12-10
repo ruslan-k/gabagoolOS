@@ -68,7 +68,7 @@ static bool sl_bt_supported(void)
 #if defined(HAVE_HIBY_BLUETOOTH) && !defined(SIMULATOR)
     return true;                       /* a real BlueZ backend is compiled in */
 #elif defined(FIIO_M6_LINUX)
-    return false;                      /* radio proven, but this build has no A2DP backend */
+    return false;                      /* radio present, no stack driving it; see BACKLOG */
 #else
     return true;                       /* the simulator plays every backend */
 #endif
@@ -1482,7 +1482,7 @@ static void sl_bt_rebuild(void)
     lv_obj_clean(sl_bt_body);
     sl_bt_busy_label = sl_bt_scan_label = NULL;
     sl_bt_switch = NULL;
-    if (!sl_bt_supported()) { sl_wireless_gone(sl_bt_body, IC_BLUETOOTH, "Bluetooth audio is not available in this build"); return; }
+    if (!sl_bt_supported()) { sl_wireless_gone(sl_bt_body, IC_BLUETOOTH, "Bluetooth isn't driven on this player yet"); return; }
 
     /* the switch, and what Bluetooth is doing, in Settings' own rows */
     lv_obj_t *g = set_group(sl_bt_body, NULL);
