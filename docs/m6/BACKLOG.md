@@ -943,6 +943,11 @@ Two device facts this depends on, both non-obvious:
   tmpfs that starts empty, so the node has to be made every session:
   `mknod /proc/<pid>/root/dev/scsc_h4_0 c 246 0` (major 246 is the SEC S610
   HCI device). Without it: `scsc open failed: 2` and the whole stack exits.
+- **BTstack's log line still prints `/tmp/m6-bt-pcm`.** The path it actually
+  opens is `/usr/data/m6-bt-pcm`; only the message is stale. Fixing it requires
+  the full BTstack rebuild in `~/m6-build/btstack/port/posix-h4`, whose objects
+  are currently from a different target (`file in wrong format` at link), so the
+  line stays as is and the working binary is left untouched.
 - **The FIFO must be made in `/data/m6-candidate-data`**, the directory the
   player mounts at `/usr/data`, not through `chroot` or `/proc/<pid>/root`.
 
