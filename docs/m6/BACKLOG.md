@@ -255,6 +255,29 @@ other than the player.
 - `locksettings` does not exist on this image; `wm dismiss-keyguard` returns 0
   but does not clear the keyguard while the panel sleeps (keyevent 26 does)
 
+## Bluetooth: this unit has no radio (2026-12-10, CLOSED as not present)
+
+A Marshall Emberton II was put into pairing mode and everything was checked
+without a reboot. There is no Bluetooth hardware on this build:
+
+- `/dev/hci*` does not exist; `/sys/class/bluetooth/` does not exist
+- `rfkill` has exactly one switch, `phy0 type=wlan`, soft 0 hard 0 -- a Wi-Fi
+  toggle and nothing else
+- the kernel's entire Bluetooth surface is the parameter `bluetooth_address`
+  (four symbols, all zero); no HCI driver is loaded and `lsmod` shows nothing
+- no `bluetoothd`, no `hciattach`, no `hciconfig`, no BT kernel modules
+- `/dev/ttySAC2` exists but no process holds it and `dmesg` has no BT/HCI or
+  Broadcom/Realtek radio line at all, so nothing was ever probed on it
+
+So the Settings row cannot offer Bluetooth on this unit, and `set_v_bluetooth()`
+should report it as absent rather than "supported". The earlier fix that made
+that row stop asking a Wi-Fi probe is still right; what it needs now is the
+honest answer for M6.
+
+Note when reading `pm list packages` on a stopped-compositor boot: it returns
+nothing because `system_server` is gone with surfaceflinger. That is not
+evidence about what is installed -- use the dev nodes above instead.
+
 ## Playback and controls, on the current artifact (2026-12-10, DONE)
 
 Candidate session on `opt/gabagool/rockbox.cand.m6` (the production session held
