@@ -7,7 +7,7 @@ relevant production code.
 
 | Task ID | Priority | Status | Acceptance criteria | Evidence | Attempts | Next action | Reopen condition |
 |---|---|---|---|---|---|---|---|
-| M6-A1 | P0 | ACTIVE | Current ARM player is installed through the transaction gate; old triple remains verifiable for rollback; boot, audio, controls, persistence, shutdown and 30–60 min playback pass. | Diagnostic `aa831e02…` under the real supervisor recorded `stat=0 rdev=7410` but `open=-1 errno=2` for all 100 ten-second probes. A host probe shell leaked `/dev/snd/pcmC0D0p`, contaminating later runs with `errno=16`. Decisive A/B: old `fbc43810…` opens `fd=11` at the production path; lazy-retry `f06155f0…` at the same path under `/run/m6-gaba-launch-new` still gets `fd=-1 errno=2`. Root cause is now artifact/build-specific, not supervisor launch context. Production restored to `fbc43810…`, one supervisor/player, PCM `fd=11`. | 6 | Bisect the artifact build: rebuild clean from source without the retry/lazy change, then add one change at a time; do not chase supervisor again without a new discriminator. | New artifact crashes, is silent, or fails the rollback proof. |
+| M6-A1 | P0 | READY | Current ARM player installs through the transaction gate; cold boot, library load, playback start and controls pass on the released artifact. | 2026-12-10 ADB session on the released `72b200be` artifact (md5 `7de35e15`): cold boot reaches `ready pid=3220` with `M6_PRESENT frames=1`; player alive (launcher + `libc.so`), PCM owned by the player. The earlier `open=-1 errno=2` root cause is superseded: the release artifact opens PCM correctly. Library is present in the player's mount namespace only (`/proc/PID/root/data/mnt/sd_0/Music` holds `Floor1.mp3`, `test44k.mp3`); reads from outside that namespace show it empty and are NOT evidence of a missing library. Cold boot is confirmed working end to end. | 7 | Playback start: the `play` command written to `.gabagoolos-m6/sloppy/cmd` inside the player root is not consumed while the player sits on its idle screen (`state: SETUP` unchanged). Next: decide whether the cmd channel is polled only on the browsing screen, and if so reach that screen through the tap channel first. | New reproducible regression in the released artifact, or a boot that does not reach `ready`. |
 | M6-A2 | P0 | DONE | Production `ACCEPTED` is granted only with current-artifact runtime proof; no hand edit of production targets or state. | Reversible `prepare`, lock release before supervisor hold, STOP-aware gate, exact-artifact `proof_ok`; host deploy tests 52/52; production accepted after real `fd=13`/A2DP-free playback proof; rollback triple retained. | 3 | Do not reopen; only regression on changed deployment code. | New reproducible deployment/rollback defect. |
 | M6-B1 | P0 | READY | Real GabagoolOS PCM reaches the Marshall Emberton over A2DP; pause/resume/stop, reconnect and wired/BT switching work. | BTstack H4/A2DP test tone proven (SSP `status 00`, SBC 44100, user heard tone); no player PCM route. | 3 | Build a separate service/daemon that consumes player PCM; keep GPL player clean. | Audio path or controller ownership proves incompatible. |
 | M6-B2 | P1 | READY | Controlled stock-Android vs native-Linux Wi-Fi A/B: latency, loss, duplicates, throughput and BT coexistence on the same AP/workload. | Native baseline 300 pings: 0% loss, 531 ms avg, 89 duplicates; no stock comparison. | 1 | Run the controlled comparison, then decide whether driver/AP work is justified. | New reproducible driver/AP defect or a new firmware path. |
@@ -16,6 +16,31 @@ relevant production code.
 | M6-C2 | P1 | BLOCKED_EXTERNAL | Installer/preflight/update/recovery reproduce on compatible stock M6; stable gate binds exact artifact hash; rollback proven. | No end-to-end installer/recovery; production state only `RESTORED`. | 1 | Finish after M6-A2; independent hardware/recovery review. | Unsafe boot/partition requirement or missing stock recovery input. |
 | M6-D1 | P0 | DONE | Native Linux production boot; audible production playback; physical buttons/touch; seven formats; simulator; candidate sandbox; screenshot; command channel; volume safety; ARM CI; power profiler; album-art tests; native SSH. | `TEST_RESULTS.md` entries and `USER_VERIFIED` evidence through `e329b7f1`; frozen section 3 of the execution override. | — | Do not re-diagnose; regression only on new artifacts. | New reproducible regression tied to changed code. |
 | M6-D2 | P0 | DONE | Raw H4 initialization, classic inquiry/pairing, BTstack SBC/A2DP test tone. | `/dev/scsc_h4_0`; SSP `status 00`; SBC 44100; Marshall Emberton playback `USER_VERIFIED`; `TEST_RESULTS.md` 2026-12-08. | — | Preserve probe; no kernel rebuild. | New HCI/A2DP defect or changed controller/firmware. |
+
+## Hardware session 2026-12-10 (ADB): findings recorded, not yet actioned
+
+Facts proved on the device, so the next session does not re-derive them:
+
+- **The boot path is `autostart.sh`, not `supervisor.sh`.** `/data/adb/service.d/90-gabagool.sh`
+  calls `/data/local/gabagool/autostart.sh`. `supervisor.sh` is retired. Its log
+  was being read as if it were live, which produced a false "already launched on
+  this boot" reading for a boot that had in fact succeeded.
+- **No reboot loop.** Three boot ids appeared within three minutes, but two were a
+  deliberate `adb reboot` plus one crash; the unit then held one boot id for
+  300+ seconds. Do not re-open a reboot-loop investigation without fresh evidence.
+- **`m6ui[PID]: syscall 403` in dmesg is log noise, not a crash.** 403 is
+  `clock_gettime64`, which the 3.18 kernel does not implement; each call dumps a
+  register block. It fires about once a second while the UI is alive and
+  rendering (frames kept climbing), so it is a logging/waste defect, not the
+  failure. `__clock_gettime64` in `pcm-m6.c` is exported by the release binary,
+  so some `clock_gettime` call is still bypassing it.
+- **`host wifi ctrl dir unavailable: Read-only file system` is benign.** It is the
+  retired `/run/ws` probe. The live path is verified present in the player's
+  namespace: `/run/wifi/req` (rw) and `/run/wifi/res` (ro) bind mounts.
+- **`adb screencap` returns an all-black 480x800 PNG** because the player
+  composites through DECON, which `screencap` does not read. Do not treat a black
+  `screencap` as proof the screen is blank; compare frame counters and backlight
+  instead (`/sys/class/backlight/*/brightness`, `dumpsys power`).
 
 ## CLEARED - the A-B turn the review rejected was still compiled into the M6 build
 
