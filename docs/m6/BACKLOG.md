@@ -255,7 +255,7 @@ other than the player.
 - `locksettings` does not exist on this image; `wm dismiss-keyguard` returns 0
   but does not clear the keyguard while the panel sleeps (keyevent 26 does)
 
-## Bluetooth: the radio answers a full Inquiry and finds the speaker (2026-12-10)
+## Bluetooth: discovery works while the PHY keeps faulting (2026-12-10)
 
 An earlier session concluded the controller "refuses Inquiry" with Hardware
 Failure. **That no longer reproduces.** Run today, with the Marshall Emberton II
@@ -286,9 +286,27 @@ firmware start when the probe ran.
 opcode it never matches; the Inquiry itself plainly worked, so it is a logging
 artifact in the probe, not a failure.
 
-**Status: the radio path works end to end up to discovery.** What is still
-missing is pairing, SDP and an A2DP sink -- ordinary host-stack work on a
-transport that now demonstrably receives.
+### Reconciling with the earlier Hardware Failure
+
+Both are true and they are not in conflict:
+
+- `FAULT_IND: |cpu PHY|id 0x00F7|arg 0x...` still fires, 45 times in this boot,
+  and it started at uptime 2205 s -- **before** the first open of the node in
+  this session. So the fault is background, in the combo chip's PHY, and my
+  probes neither caused nor cleared it.
+- In that same state Inquiry returned a real peer. So a faulting PHY does not
+  by itself block discovery, and the earlier session's Hardware Failure was a
+  different moment, not proof of a hardware limit.
+- The backlog also records that Bluetooth audio **already played** from this
+  unit on this build (Classic + SBC A2DP to the same Marshall), and that stock
+  Android ran Wi-Fi and BT as independent toggles. Treating this as "radio
+  never worked" is wrong, and so is treating one Hardware Failure as final.
+
+**Status: discovery works; pairing, SDP and A2DP remain.** The open question is
+not whether the radio can work but which configuration makes the PHY stop
+faulting. `firmware_variant` (mx140 vs mx140_t) is the documented discriminator
+and must not be flipped blind: the `-t` images are recovery/flash-time, and this
+board has no `conf/<board>/bluetooth/bt.hcf` at all.
 
 ## Playback and controls, on the current artifact (2026-12-10, DONE)
 
@@ -360,7 +378,9 @@ gone and the library finishes loading, or is the `cmd` channel only polled in th
 browsing screen the app never reached? Also check whether the lock is what keeps the
 player in `starting music`.
 
-## ENVIRONMENT - the root partition is 290 MB and nearly full## BLOCKED_EXTERNAL - Bluetooth radio: a working configuration exists, the current one does not
+## ENVIRONMENT - the root partition is 290 MB and nearly full
+
+## (historical) BLOCKED_EXTERNAL - Bluetooth radio: a working configuration exists, the current one does not
 
 **This is a regression, not a hardware limit.** Bluetooth audio (Classic pairing + SBC
 A2DP to a Marshall Emberton) played from this same M6 on this same GabagoolOS build, and
@@ -435,7 +455,18 @@ gone and the library finishes loading, or is the `cmd` channel only polled in th
 browsing screen the app never reached? Also check whether the lock is what keeps the
 player in `starting music`.
 
-## ENVIRONMENT - the root partition is 290 MB and nearly full## BLOCKED_EXTERNAL - Bluetooth: the radio refuses Classic Inquiry (Hardware Failure)
+SUPERSEDED on 2026-12-10. This blocker no longer reproduces: on a fresh boot
+the unchanged probe in `utils/m6-native/bt/` runs the identity sequence and then
+`Inquiry`, and the radio answers with a peer
+(`50:5E:5C:2D:4C:02 class=000001`, `inquiry_complete status=0 peers=1`), stable
+across runs and only while the speaker was discoverable. Neither raw termios nor
+a changed inquiry opcode was needed -- both were tried and neither was the cause.
+The `FAULT_IND: |cpu PHY|id 0x00F7|` and `SCSC_PANIC_ORIGIN_FW` in dmesg are
+real and may be what the earlier session tripped over; they do not stop discovery.
+Do not treat this section as a live blocker. What remains is pairing, SDP and an
+A2DP sink.
+
+## (historical) BLOCKED_EXTERNAL - Bluetooth: the radio refuses Classic Inquiry
 
 The host stack side is solved: Bumble (Apache-2.0) runs on the host and drives the
 SCSC controller through a static `h4-bridge` (`/dev/scsc_h4_0` <-> TCP :9001). The
