@@ -208,6 +208,40 @@ empty `cmd`, the player consumed it and did nothing, and the log showed
 `play: no sound 10 s after next` with `the audio thread: nothing told`, which
 looks like a playback bug and is not. Check `wc -c` on the file you wrote.
 
+## REGRESSION: the player draws but the panel shows Android (2026-12-10, OPEN)
+
+Control reboot (`a3b0445d`): the player came up normally -- launcher 3112,
+player 3119, `M6_DISPLAY_READY` + `M6_GABAGOOL_DECON_PRESENT_ACCEPTED`, frames
+to 800, lock recorded the right pid -- but the panel showed the **Android
+launcher**, not the player. `screencap` confirms it: home screen with the FiiO
+app icons.
+
+What was established, so the next session does not re-derive it:
+
+- the player has **no Android window at all** (`dumpsys window` has zero
+  matches for it); it presents straight into a DECON layer over ION, which is
+  why `screencap` shows Android and not the player. So `mFocusedApp` pointing
+  at launcher3 is not itself the fault.
+- `force-stop com.android.launcher3` does run, but system_server (ppid 2100)
+  **brings it straight back** (pid 3062 -> 3917, still `mFocusedApp`). One
+  force-stop at boot is not enough.
+- the keyguard is a second layer: `mShowingLockscreen=true`, and with the panel
+  asleep (`mWakefulness=Asleep`) it stays up. `KEYCODE_WAKEUP` did not change
+  it; keyevent 26 (power) did, and then `mShowingLockscreen=false`.
+- `locksettings` does **not exist** on this image (rc=1). `wm dismiss-keyguard`
+  exists, rc=0, but did not clear it while the panel was asleep.
+- the panel sleeping is the player's own policy and is correct: `power:
+  active -> dim` 15 s before sleep, `dim -> dark` after, and it only holds the
+  screen while audio is playing. Nothing was playing here.
+
+**Not yet run, and the next thing to try:** confirm whether the DECON layer is
+below surfaceflinger's composition by checking the layer order (or by playing
+audio so the player's own power policy keeps the panel awake and using it for
+15+ s) rather than by adding more keyguard commands.
+
+Attempts spent on this: 3 (keyguard state, dismiss via wm, wake via power key).
+Do not add more `am`/`wm` commands without knowing which layer wins.
+
 ## Cold boot on the current build (2026-12-10, DONE)
 
 `e2e83bec` (the correctly configured build) was installed as the production
