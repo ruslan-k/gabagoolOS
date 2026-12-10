@@ -47,11 +47,6 @@ done
 
 # Home and the player both draw into the same DECON: only one may run.
 am force-stop com.android.launcher3 >> "$LOG" 2>&1
-# The keyguard is the other one: while it shows, the panel composites a lock
-# screen over the player's DECON layer, so waking the unit gives a clock and a
-# padlock instead of the player. Disable it and dismiss it once.
-locksettings set-disabled true >> "$LOG" 2>&1
-wm dismiss-keyguard >> "$LOG" 2>&1
 settle=0
 while [ "$(getprop init.svc.surfaceflinger)" != running ]; do
     sleep 1; settle=$((settle + 1))
