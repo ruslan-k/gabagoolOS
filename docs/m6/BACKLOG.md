@@ -164,6 +164,27 @@ So the fault recorded in the older note ("`starting music` entered and never
 completed") does not reproduce on this artifact once the screen is awake. Do
 not chase it again without a fresh capture of it happening while awake.
 
+## Autostart exclusion (2026-12-10, DONE)
+
+Two defects, one cause: `launch-<boot>/` was a directory used as a lock, so
+anything that died after creating it spent the rest of the boot.
+
+- a missing launcher or player exited with the directory in place;
+- a player that exited later left it in place too.
+
+The directory now records the launcher's pid and is taken over when that pid is
+gone. Verified both ways on the unit: refuses while a session runs (one
+launcher), takes over after the player is killed and records the new pid.
+
+**toybox `flock` is not a lock on this image.** It returns success while
+another process holds the same file -- tried as `flock -n 9` (bad file
+descriptor), as `flock -n /dev/fd/9` (no discrimination) and as
+`flock -n <path>` (success with a holder running). Do not reach for it again;
+pid plus `kill -0` is what works.
+
+`$!` after `setsid cmd &` is setsid's pid, not cmd's, and setsid exits at once.
+Read the pid back from `ps` instead.
+
 ## Cold boot on the current build (2026-12-10, DONE)
 
 `e2e83bec` (the correctly configured build) was installed as the production
