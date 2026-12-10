@@ -400,6 +400,42 @@ So:
 every raw `read()` before parsing, and never read a response field from a
 partial chunk. On this transport one event can arrive in two chunks.
 
+### The `play` command needs M6_CMD=1; production deliberately ignores cmd
+
+Verified on this build: `m6_cmd_poll()` returns immediately unless the player's
+own environment has `M6_CANDIDATE=1` or `M6_CMD=1`. A production session has
+neither, so `<LOG_DIR>/cmd` is never read -- the file sits there untouched and no
+`cmd: play` line appears. That is the documented guard (a file on the SD card
+must not drive the player the user carries), not a lost feature.
+
+The `play <index>` handler itself is present and correct in `m6_cmd_run()`:
+bounds-checked against `sl_lib.n_tracks`, selects `play <index>` = from there to
+the end and `play <index> <count>` = exactly count, logs `cmd: play`, then calls
+the same `play_list()` the remote's `/api/play` uses.
+
+So the "playback does not start after a cold boot" symptom seen in testing was
+this guard. **A test that writes to `cmd` in a production session proves
+nothing.**
+
+### Launcher lifecycle: what a restart actually requires
+
+Measured, after a bad restart left the panel with no player:
+
+- The session lock is `flock` on `/data/m6-session.lock`, held by the launcher
+  (visible as `FLOCK ADVISORY WRITE` in `/proc/locks`). Deleting the file does
+  not release it; only the holder exiting does.
+- The boot guard is the **directory** `state/launch-<boot_id>/`, not the pid
+  inside it. `rm -f state/launch-*/pid` leaves an empty directory that still
+  blocks. Remove with `rmdir` after the session is confirmed dead.
+- `pidof libc.so` is unreliable for ownership checks here: it can return a
+  worker PID, and `ps` output needs its leading columns stripped before use.
+- `kill -9` does not guarantee the ALSA node is free at once; a new player that
+  opens too early gets `M6 pcm: open ... errno=16` (EBUSY) and never starts.
+  Wait for `pidof` to go empty and the PCM status to drop the old owner first.
+- The player is `comm=m6ui` while `ps` shows it as `libc.so`; look for both.
+
+**Next: run the play test in a debug session (`M6_CMD=1`), never in production.**
+
 ### Pairing works: connection established, handle 0x0001
 
 With the speaker actually in pairing mode:
