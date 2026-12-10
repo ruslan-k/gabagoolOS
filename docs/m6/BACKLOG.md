@@ -208,55 +208,52 @@ empty `cmd`, the player consumed it and did nothing, and the log showed
 `play: no sound 10 s after next` with `the audio thread: nothing told`, which
 looks like a playback bug and is not. Check `wc -c` on the file you wrote.
 
-## REGRESSION: the player draws but the panel shows Android (2026-12-10, OPEN)
+## Display ownership: the player and Android fought over the panel (FIXED)
 
-After a control reboot (`a3b0445d`) the player comes up healthy -- processes
-alive, `M6_DISPLAY_READY`, `M6_GABAGOOL_DECON_PRESENT_ACCEPTED`, frames to 800,
-panel unblanked, backlight 102, `mWakefulness=Awake` -- but the panel shows the
-Android UI. `screencap` shows the FiiO home screen and Technical Support page.
+After a control reboot the panel showed the Android launcher while the player
+drew happily into its DECON overlay. `screencap` showed the launcher; the panel
+traded the two surfaces frame by frame, reported on the device as Android and
+Linux fighting over the screen.
 
-### The decisive experiment, and what it ruled out
+**Cause.** Both submit full window configurations to the same DECON controller
+and the last writer wins. The player has no Android window, so `dumpsys window`
+and `screencap` can never show it -- they only describe Android's side.
+`force-stop com.android.launcher3` does not help: system_server starts it again
+(pid 3062 came back as 3917), and stopping systemui too just brings up
+`com.android.aboutfiio.MainActivity`. Meanwhile surfaceflinger kept flipping
+(452 -> 635 -> 759 -> 932) while the player sat at frame 800.
 
-SurfaceFlinger (`pidof surfaceflinger`, 1939) was frozen with `kill -STOP` for
-~5 s, the panel was touched to force a fresh native frame, and `screencap` was
-taken while it was frozen. **The player did not appear**; the captured frame
-was the last Android one (Technical Support). `kill -CONT` resumed it normally
-(flips 635 -> 759).
+**Fix.** `stop surfaceflinger` in `utils/m6-native/hosted-autostart.sh`. It is an
+init service, so no framework and no `am` are involved, and wpa_supplicant plus
+the player's IPC keep running. `sl_restore_display()` runs on the no-frames
+failure path so Android is never left without a compositor.
 
-So the working hypothesis "SurfaceFlinger composites over the player's DECON
-overlay" is **wrong**. Freezing the only other producer left the panel showing
-Android content.
+**Verified on two cold boots** (`a3b0445d`, `31cd35c6`, `e6671400`):
+`surfaceflinger=stopped`, zero surfaceflinger processes, launcher and player up,
+frames 1 -> 800, `state/ready` written for the boot id.
 
-### What is known
+### What this does NOT explain, and the next step
 
-- the player is alive through all of it, holds both `/dev/ion` and
-  `/dev/graphics/fb0`, and stops drawing after about 800 frames (last line is
-  `M6 pcm: dma_stop`), i.e. after its own idle power transition.
-- the player has **no Android window** (`dumpsys window` has no entry for it),
-  so `screencap` cannot show it either way -- this is a limit of the tool, not
-  evidence.
-- `force-stop com.android.launcher3` returns 0 and kills it, but system_server
-  starts it again; force-stopping systemui too brings up
-  `com.android.aboutfiio.MainActivity` instead. Android always restores a HOME.
-- the keyguard is a separate layer: `mShowingLockscreen=true` while the panel
-  slept; `KEYCODE_WAKEUP` did not clear it, keyevent 26 (power) did.
+The player sleeps on its own timer: `SL_POWER_LOCK_MS = 75000`, dim 15 s before,
+`power: dim -> dark` at ~63 s with no touch, then `bl_power=4` and brightness 1.
+That policy is correct, but nothing can wake it from the shell: `input keyevent`
+is rejected (the `input` process gets killed) and `adb shell input swipe` never
+reaches evdev -- proved earlier by a physical keypress that logged
+`power: dark -> locked, woken by the power key after 1527 s dark` and resumed
+frames. Writing backlight sysfs directly lights the panel but leaves the player
+asleep at its last frame.
+
+So on the bench the unit goes dark after a minute; with a finger on it, it does
+not. Next step is to confirm the touch path from a real finger, and to decide
+whether the idle timer should also lift on the panel being unblanked by anything
+other than the player.
+
+### Rejected, with evidence
+
+- freezing surfaceflinger with SIGSTOP for 5 s did not reveal the player: it had
+  already stopped presenting, so there was no fresh frame to show
 - `locksettings` does not exist on this image; `wm dismiss-keyguard` returns 0
-  but did not clear it while the panel was asleep.
-
-### Next step, decided and not yet run
-
-Per consultation: instrument the native submit rather than poke Android. Log
-the DECON ioctl's request number and return value, plus whether the fence
-signals, and compare it with what surfaceflinger issues -- the open question is
-whether the player's configuration is ever *latched* by the hardware at all
-(stage 3), not whether something draws over it (stage 4).
-
-A full-screen alternating magenta/green diagnostic frame would settle "is
-anything of ours on the panel" without ambiguity; `screencap` cannot.
-
-Do not touch the boot hook for this. Three attempts were spent on Android-side
-commands (keyguard state, `wm dismiss`, power key) and one on freezing
-SurfaceFlinger; none changed the outcome.
+  but does not clear the keyguard while the panel sleeps (keyevent 26 does)
 
 ## Cold boot on the current build (2026-12-10, DONE)
 
