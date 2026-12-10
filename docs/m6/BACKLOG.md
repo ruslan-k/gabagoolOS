@@ -210,37 +210,53 @@ looks like a playback bug and is not. Check `wc -c` on the file you wrote.
 
 ## REGRESSION: the player draws but the panel shows Android (2026-12-10, OPEN)
 
-Control reboot (`a3b0445d`): the player came up normally -- launcher 3112,
-player 3119, `M6_DISPLAY_READY` + `M6_GABAGOOL_DECON_PRESENT_ACCEPTED`, frames
-to 800, lock recorded the right pid -- but the panel showed the **Android
-launcher**, not the player. `screencap` confirms it: home screen with the FiiO
-app icons.
+After a control reboot (`a3b0445d`) the player comes up healthy -- processes
+alive, `M6_DISPLAY_READY`, `M6_GABAGOOL_DECON_PRESENT_ACCEPTED`, frames to 800,
+panel unblanked, backlight 102, `mWakefulness=Awake` -- but the panel shows the
+Android UI. `screencap` shows the FiiO home screen and Technical Support page.
 
-What was established, so the next session does not re-derive it:
+### The decisive experiment, and what it ruled out
 
-- the player has **no Android window at all** (`dumpsys window` has zero
-  matches for it); it presents straight into a DECON layer over ION, which is
-  why `screencap` shows Android and not the player. So `mFocusedApp` pointing
-  at launcher3 is not itself the fault.
-- `force-stop com.android.launcher3` does run, but system_server (ppid 2100)
-  **brings it straight back** (pid 3062 -> 3917, still `mFocusedApp`). One
-  force-stop at boot is not enough.
-- the keyguard is a second layer: `mShowingLockscreen=true`, and with the panel
-  asleep (`mWakefulness=Asleep`) it stays up. `KEYCODE_WAKEUP` did not change
-  it; keyevent 26 (power) did, and then `mShowingLockscreen=false`.
-- `locksettings` does **not exist** on this image (rc=1). `wm dismiss-keyguard`
-  exists, rc=0, but did not clear it while the panel was asleep.
-- the panel sleeping is the player's own policy and is correct: `power:
-  active -> dim` 15 s before sleep, `dim -> dark` after, and it only holds the
-  screen while audio is playing. Nothing was playing here.
+SurfaceFlinger (`pidof surfaceflinger`, 1939) was frozen with `kill -STOP` for
+~5 s, the panel was touched to force a fresh native frame, and `screencap` was
+taken while it was frozen. **The player did not appear**; the captured frame
+was the last Android one (Technical Support). `kill -CONT` resumed it normally
+(flips 635 -> 759).
 
-**Not yet run, and the next thing to try:** confirm whether the DECON layer is
-below surfaceflinger's composition by checking the layer order (or by playing
-audio so the player's own power policy keeps the panel awake and using it for
-15+ s) rather than by adding more keyguard commands.
+So the working hypothesis "SurfaceFlinger composites over the player's DECON
+overlay" is **wrong**. Freezing the only other producer left the panel showing
+Android content.
 
-Attempts spent on this: 3 (keyguard state, dismiss via wm, wake via power key).
-Do not add more `am`/`wm` commands without knowing which layer wins.
+### What is known
+
+- the player is alive through all of it, holds both `/dev/ion` and
+  `/dev/graphics/fb0`, and stops drawing after about 800 frames (last line is
+  `M6 pcm: dma_stop`), i.e. after its own idle power transition.
+- the player has **no Android window** (`dumpsys window` has no entry for it),
+  so `screencap` cannot show it either way -- this is a limit of the tool, not
+  evidence.
+- `force-stop com.android.launcher3` returns 0 and kills it, but system_server
+  starts it again; force-stopping systemui too brings up
+  `com.android.aboutfiio.MainActivity` instead. Android always restores a HOME.
+- the keyguard is a separate layer: `mShowingLockscreen=true` while the panel
+  slept; `KEYCODE_WAKEUP` did not clear it, keyevent 26 (power) did.
+- `locksettings` does not exist on this image; `wm dismiss-keyguard` returns 0
+  but did not clear it while the panel was asleep.
+
+### Next step, decided and not yet run
+
+Per consultation: instrument the native submit rather than poke Android. Log
+the DECON ioctl's request number and return value, plus whether the fence
+signals, and compare it with what surfaceflinger issues -- the open question is
+whether the player's configuration is ever *latched* by the hardware at all
+(stage 3), not whether something draws over it (stage 4).
+
+A full-screen alternating magenta/green diagnostic frame would settle "is
+anything of ours on the panel" without ambiguity; `screencap` cannot.
+
+Do not touch the boot hook for this. Three attempts were spent on Android-side
+commands (keyguard state, `wm dismiss`, power key) and one on freezing
+SurfaceFlinger; none changed the outcome.
 
 ## Cold boot on the current build (2026-12-10, DONE)
 
