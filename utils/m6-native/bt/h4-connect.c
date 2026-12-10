@@ -110,10 +110,11 @@ int main(int argc, char **argv)
     }
     for (int i = 0; i < 6; i++) cc[i] = (unsigned char)m[5 - i];
     cc[6] = 0x18;  /* DM1|DH1|DM3|DH3 */
-    cc[7] = 0x00;  /* page scan repetition R0 */
-    cc[8] = 0x00;  /* reserved */
-    cc[9] = 0x00; cc[10] = 0x00;  /* clock offset */
-    cc[11] = 0x01; /* allow role switch */
+    cc[7] = 0x00;  /* Packet_Type is 11 bits, so it spans cc[6..7] */
+    cc[8] = 0x00;  /* page scan repetition R0 */
+    cc[9] = 0x00;  /* reserved */
+    cc[10] = 0x00; cc[11] = 0x00;  /* clock offset */
+    cc[12] = 0x01; /* allow role switch -- cc[11] is Clock_Offset MSB, not this */
     tx(fd, "create_conn", 0x0405, cc, 13);
 
     dl = now_ms() + 20000;

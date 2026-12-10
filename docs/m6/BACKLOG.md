@@ -758,9 +758,49 @@ reported): `m6-bt-snapshot` returns `count=0` on the fresh session too, with
 inquiry refusal is not caused by the probes — the radio refuses the operation on a
 clean boot.
 
-BLOCKED_EXTERNAL. Do not re-test inquiry, command ordering or framing until the vendor
-BT init blob (`/system/etc/wifi/mx140/conf/bluetooth/bt.hcf`, absent for this board) or
-a firmware explanation exists. BT audio is out of the release.
+## BAT-1 -- A2DP works through BTstack; blocked only on the speaker being in pairing mode
+
+**Status:** WORKING PATH EXISTS, not integrated into the player.
+
+`utils/m6-btstack` drives `/dev/scsc_h4_0` with a classic-only BlueKitchen
+BTstack build and has already gone end to end on this unit: `HCI_STATE_WORKING`,
+SSP `pairing complete, status 00`, `Stream established`, `Stream started`, SBC
+44100, tone heard by the owner (`docs/m6/TEST_RESULTS.md`, 2026-12-10).
+
+The section above is superseded. Its "the radio refuses Inquiry" verdict came
+from ad-hoc Bumble probes and a TCP bridge; the same controller answers Inquiry
+and runs full A2DP under BTstack. Do not re-open that investigation.
+
+**Getting from Android into the Linux root, which cost most of the time today:**
+
+- The M6's Linux tree is at `/proc/<player-pid>/root`; `/run` and
+  `lib/ld-musl-armhf.so.1` exist only there.
+- `/dev` inside that root is a tmpfs with no Bluetooth node, so `mknod
+  /proc/<pid>/root/dev/scsc_h4_0 c 246 0` is needed **once per boot**. Without
+  it BTstack reports `scsc open failed: 2` (ENOENT), which reads like a driver
+  fault and is not.
+- The HCI node is strictly single-owner. A leftover raw probe makes the next
+  open fail with `Resource busy`.
+
+**The only remaining blocker is the peer.** The Marshall Emberton drops out of
+pairing mode on its own, and then:
+
+| evidence | meaning |
+|---|---|
+| `Inquiry` -> `peers=0`, status 0 | speaker is not scanning at all |
+| `A2DP Source: Connection failed, status 0x04` | `PAGE_TIMEOUT` -- not a stack fault |
+
+Check the peer with an Inquiry before blaming the stack. Hold the speaker in
+pairing mode while the demo starts.
+
+**Acceptance:** `Stream started` plus the owner hearing the 441 Hz tone, with the
+production player still responsive and Wi-Fi still associated.
+
+**Next action:** with the speaker demonstrably in pairing mode, run the prepared
+binary and read the log. Nothing else needs writing.
+
+**Reopen condition:** only if `HCI_STATE_WORKING` is reached *and* an Inquiry
+with the speaker confirmed discoverable still returns no peer.
 
 ## CLEARED - the gate refused to boot the player after a real power cycle
 

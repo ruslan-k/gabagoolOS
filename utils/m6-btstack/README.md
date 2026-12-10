@@ -36,14 +36,36 @@ The resulting binary is dynamically linked against
 
 ## Device run
 
-Copy the binary to `/run` (tmpfs) and run it with a console pipe. `b` connects
-to the address compiled into the binary; the A2DP demo starts the stream
-automatically.
+The Linux side of the M6 does not exist in Android's namespace: the player's
+root is at `/proc/<player-pid>/root`, and that is where `/run` and the musl
+loader live. `/dev` inside it is a tmpfs with no Bluetooth node, so the node must
+be created once per boot or `btstack_uart_scsc` fails with `scsc open failed: 2`.
 
 ```sh
-( sleep 15; printf b; sleep 45 ) |
-  setsid /run/m6-bt-a2dp >/run/m6-bt-a2dp.log 2>&1 &
+P=$(ps | grep '[l]ibc\.so' | sed 's/^[^ ]* *//' | cut -d' ' -f1 | head -1)
+R=/proc/$P/root
+cp /data/local/tmp/m6-bt-a2dp $R/run/m6-bt-a2dp && chmod 755 $R/run/m6-bt-a2dp
+mknod $R/dev/scsc_h4_0 c 246 0 && chown bluetooth:bluetooth $R/dev/scsc_h4_0
 ```
+
+`scsc open failed: 2` is `ENOENT`, not a permission problem -- check for the node
+before blaming the driver.
+
+Then run it with a console pipe inside that root. `b` connects to the address
+compiled into the binary; the A2DP demo starts the stream automatically.
+
+```sh
+( sleep 10; printf b; sleep 100 ) | setsid chroot $R /run/m6-bt-a2dp > $R/run/bt.log 2>&1 &
+```
+
+Hold the speaker in pairing mode *while this starts*. A speaker that has drifted
+out of pairing mode answers nothing, and the demo reports it as
+`A2DP Source: Connection failed, status 0x04` -- `PAGE_TIMEOUT`, which reads like
+a stack fault but is the peer not scanning. Confirm the peer independently first:
+an `Inquiry` that returns `peers=0` means the speaker is not listening at all.
+
+The HCI node is single-owner. Only one process may hold `/dev/scsc_h4_0`, and a
+raw probe left running will make the next open fail with `Resource busy`.
 
 Expected log lines:
 
