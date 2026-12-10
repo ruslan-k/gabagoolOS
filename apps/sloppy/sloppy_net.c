@@ -452,7 +452,6 @@ void sl_net_share_stop(void) {}
 static int wpa(char *out, size_t cap, const char *a1, const char *a2, const char *a3, const char *a4)
 {
     static unsigned seq;
-    static const unsigned pid = (unsigned)getpid();
     static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
     char dir[64], path[96], reply[4096];
     unsigned id;
@@ -462,7 +461,7 @@ static int wpa(char *out, size_t cap, const char *a1, const char *a2, const char
 
     if (!a1 || !out || !cap) return -1;
     pthread_mutex_lock(&lock);
-    id = (pid << 16) ^ (++seq * 2654435761u >> 8);
+    id = ((unsigned)getpid() << 16) ^ (++seq * 2654435761u >> 8);
     if (!id) id = ++seq;
     snprintf(dir, sizeof dir, WIFI_REQ "/%u.%s", id, a1);
     if (mkdir(dir, 0700) == 0)
