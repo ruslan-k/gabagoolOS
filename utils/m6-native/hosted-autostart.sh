@@ -45,13 +45,30 @@ for f in "$LAUNCH" "$PLAYER"; do
     [ -e "$f" ] || { touch "$BASE/disabled"; echo "missing $f" >> "$LOG"; rmdir "$STATE/launch-$BOOT" 2>/dev/null; exit 0; }
 done
 
-# Home and the player both draw into the same DECON: only one may run.
-am force-stop com.android.launcher3 >> "$LOG" 2>&1
+# Display ownership. Android and the player both submit full window
+# configurations to the same DECON controller, so the last writer wins and the
+# two trade the panel frame by frame (seen as a fast flicker between the Home
+# screen and the player). force-stop launcher3 does not help: system_server
+# starts it again, and a second Android activity takes over instead.
+#
+# The player must be the only submitter. `stop surfaceflinger` is the right
+# tool and the framework is not involved: it is an init service, it does not
+# need `am`, and the rest of Android (wpa_supplicant, the player's own IPC)
+# keeps running. Restored on exit below.
+stop surfaceflinger >> "$LOG" 2>&1
 settle=0
-while [ "$(getprop init.svc.surfaceflinger)" != running ]; do
+while [ "$(getprop init.svc.surfaceflinger)" = running ]; do
     sleep 1; settle=$((settle + 1))
-    [ "$settle" -lt 30 ] || { touch "$BASE/disabled"; echo "no surfaceflinger" >> "$LOG"; exit 0; }
+    [ "$settle" -lt 20 ] || { touch "$BASE/disabled"; echo "surfaceflinger still running after stop" >> "$LOG"; exit 0; }
 done
+echo "surfaceflinger stopped, the player owns the panel" >> "$LOG"
+# Any exit before the player is actually ready must hand the panel back:
+# leaving Android without a compositor gives a black screen and no UI.
+sl_restore_display() {
+    [ "$(getprop init.svc.surfaceflinger)" = stopped ] || return 0
+    start surfaceflinger >> "$LOG" 2>&1
+    echo "surfaceflinger restarted on exit" >> "$LOG"
+}
 # Keep Android's own screen timer from powering the panel down under the player.
 OLD_TIMEOUT=$(settings get system screen_off_timeout 2>/dev/null)
 echo "$OLD_TIMEOUT" > "$STATE/screen_off_timeout.before"
@@ -85,5 +102,6 @@ while [ "$i" -lt 60 ]; do
 done
 touch "$BASE/disabled"
 rm -f "$STATE/starting"
+sl_restore_display
 echo "no frames in 60 s; autostart disabled" >> "$LOG"
 exit 0
