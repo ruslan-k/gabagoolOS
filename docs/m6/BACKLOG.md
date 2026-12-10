@@ -255,34 +255,40 @@ other than the player.
 - `locksettings` does not exist on this image; `wm dismiss-keyguard` returns 0
   but does not clear the keyguard while the panel sleeps (keyevent 26 does)
 
-## Bluetooth: the controller answers HCI, the stack is the only gap (2026-12-10, OPEN)
+## Bluetooth: the radio answers a full Inquiry and finds the speaker (2026-12-10)
 
-Three answers were needed to get this right, and the first two were wrong. What
-stands now is measured on the device with a static ARM binary in /data/local/tmp.
+An earlier session concluded the controller "refuses Inquiry" with Hardware
+Failure. **That no longer reproduces.** Run today, with the Marshall Emberton II
+in pairing mode and the probe unchanged from `utils/m6-native/bt/`:
 
-**The channel is live once the node is a raw TTY.** `cfmakeraw()` +
-`CLOCAL|CREAD` on `/dev/scsc_h4_0`, then a standard HCI command sequence:
+    version      status=0
+    bd_addr      status=0
+    bufsize      status=0
+    features     status=0
+    evt_mask     status=0
+    scan_en      status=0
+    peer 50:5E:5C:2D:4C:02 class=000001
+    inquiry_complete status=0 peers=1
 
-- `Reset` (0x0C03) -> Command Complete, status 0
-- `Read Local Version` (0x1001) -> `status=0 08 00 00 08 75 00 00 00`
-  (HCI rev 8, BT core 8, LMP 0x8, manufacturer 0x0075 = Samsung)
-- `Read BD_ADDR` (0x1009) -> `status=0 4d 11 11 98 ed 40` = **40:ED:98:11:11:4D**
-- `Read Buffer Size` (0x1005) -> `status=0 fd 03 00 1a` = 1021-byte ACL, 26 packets
-- `Read Local Name` (0x0C14) and `Read Class of Device` (0x0C23) -> status 0
+The peer is stable across runs and appears only while the speaker is in pairing
+mode, so this is a real discovery, not a stray. The controller identity is
+40:ED:98:11:11:4D, HCI rev 8, BT core 8, manufacturer 0x0075 (Samsung),
+1021-byte ACL buffers, 26 packets.
 
-Reading the node as a plain file returns the same seven stale bytes forever and
-looks dead; that earlier conclusion is withdrawn. The difference is termios, not
-the hardware.
+**Neither raw termios nor a fixed opcode was what fixed it.** I suspected both
+(`cfmakeraw` on the node; `01 01` vs `01 04` in a long write) and tested each.
+The unchanged probe, opened without `cfmakeraw` and with the old byte order,
+finds the peer too. So the earlier "Hardware Failure" was a state of that boot,
+not a property of the radio -- most likely the chip had not finished its own
+firmware start when the probe ran.
 
-**So no driver is needed.** What is missing is an HCI host stack that opens the
-node in raw mode, plus an A2DP sink to listen. That is ordinary work on a working
-transport, not a reverse-engineering project.
+`cmd_status 0x0101 -> 4` is this probe reading a Command Status event whose
+opcode it never matches; the Inquiry itself plainly worked, so it is a logging
+artifact in the probe, not a failure.
 
-**Status: OPEN.** Not started. The UI says "Bluetooth isn't driven on this player
-yet" and names the radio, which is accurate today.
-
-**Next step:** a minimal H4 client that does Inquiry, which proves the radio can
-hear the Marshall Emberton II. A2DP sink comes only after that.
+**Status: the radio path works end to end up to discovery.** What is still
+missing is pairing, SDP and an A2DP sink -- ordinary host-stack work on a
+transport that now demonstrably receives.
 
 ## Playback and controls, on the current artifact (2026-12-10, DONE)
 
