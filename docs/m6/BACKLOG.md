@@ -73,13 +73,33 @@ Device quirks that cost round trips, do not re-discover:
 - a backgrounded process dies with the adb shell, so a broker that "is not
   running" after a push may just have been killed by the disconnect.
 
-Still open: **writes** (scan, select, add, psk, disconnect, reconnect). This
-Android 7.0 has no `cmd wifi`, only `svc wifi enable|disable`, and `wpa_cli`
-cannot attach to the supplicant's socket: the socket is present and
-`srwxrwx--- wifi:wifi`, the CLI is an ARM32 musl build from the native root,
-and it reports ENOENT for that socket under root, with `-p`, with `-g`, with
-SELinux Permissive, and from inside `chroot`. A UI join is the next real task,
-and it needs a different route to the supplicant -- not another flag sweep.
+Still open: **writes** (scan, select, add, psk, disconnect, reconnect).
+
+The cause is now proven, and it is not a flag, a permission or SELinux:
+
+- `wpa_cli` is a musl build whose client socket template is
+  **`/tmp/wpa_ctrl_%d-%d`** (visible in `strings`). There is **no `/tmp`** on
+  this image and `/` is mounted `rootfs ... (ro)`, so `/tmp` cannot be created
+  or used as a bind target.
+- `-s <path>` overrides that template and is parsed, but every writable
+  directory tried -- `/data/local/tmp`, `/dev`, `/sbin`, `/data/misc/wifi/sockets`,
+  our own `/data/local/gabagool/wtmp` -- produces
+  `<path>: No such file or directory` printed by `wpa_ctrl` itself, i.e. the
+  *client* socket `bind()` fails, not the connect to the supplicant.
+- So the target socket was never the problem: `/data/misc/wifi/sockets/wlan0`
+  is present, `srwxrwx--- wifi:wifi`, and the supplicant (pid reported by
+  `pidof wpa_supplicant`) sits in the same mount namespace.
+
+Reopen condition: only if a `wpa_cli` built so its client socket lives
+somewhere this image can bind (or a client that speaks the ctrl protocol over
+an abstract socket) is available. Do not spend more rounds on `-p`, `-g`, `-s`,
+uid, or SELinux -- all four are eliminated above.
+
+The route that does work today, and the one to build on: **the framework**. It
+reports association, address, signal and internet reachability (the reads
+above), and `svc wifi enable|disable` toggles the radio. What the framework
+cannot do on Android 7.0 is scan or join, because `cmd wifi` does not exist on
+this build.
 
 ## Cold boot on the current build (2026-12-10, DONE)
 
