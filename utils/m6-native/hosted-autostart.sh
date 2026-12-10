@@ -28,7 +28,7 @@ mkdir "$STATE/launch-$BOOT" 2>/dev/null || { echo "already launched this boot" >
 echo "$BOOT" > "$STATE/starting"
 
 for f in "$LAUNCH" "$PLAYER"; do
-    [ -e "$f" ] || { touch "$BASE/disabled"; echo "missing $f" >> "$LOG"; exit 0; }
+    [ -e "$f" ] || { touch "$BASE/disabled"; echo "missing $f" >> "$LOG"; rmdir "$STATE/launch-$BOOT" 2>/dev/null; exit 0; }
 done
 
 # Home and the player both draw into the same DECON: only one may run.
