@@ -42,63 +42,46 @@ Facts proved on the device, so the next session does not re-derive them:
   `screencap` as proof the screen is blank; compare frame counters and backlight
   instead (`/sys/class/backlight/*/brightness`, `dumpsys power`).
 
-## Wi-Fi IPC — what the broker actually needed (2026-12-10)
+## Wi-Fi IPC (2026-12-10)
 
-The broker was written but never ran. Three concrete defects, all fixed and
-verified on the device:
+The broker was written but never ran. Fixed and verified:
 
-- **It was not started by anything.** `m6-wifi-broker.sh` appeared in no
-  `inittab` and no Magisk entry, so the player's Wi-Fi calls had no server.
-  Added as `::respawn:` in `utils/m6-native/inittab`.
-- **`PATH=/usr/sbin:/usr/bin:/sbin:/bin`** — none of those exist on an
-  Android-hosted boot, so the script died on its first `mkdir`. The path now
-  also carries `/system/bin` and `/system/xbin`.
-- **Abandoned request dirs were never reaped.** A player killed mid-request
-  left its dir behind forever (one from 15:36 was still there). Added a sweep
-  using `stat -c %Y`, because toybox `find` has no `-mmin`.
+- **Nothing started it.** `hosted-autostart.sh` (the script the device really
+  boots from) now starts it detached before the player. That script had lived
+  only on the unit, which is why the fix could not reach it; it is in the tree
+  now.
+- **`PATH`** did not include `/system/bin`, `/system/xbin` or the hosted tree,
+  so it died on its first `mkdir` on an Android-hosted boot.
+- **Abandoned request dirs** were never reaped; swept with `stat -c %Y`
+  because toybox `find` has no `-mmin`.
 
-Verified end to end on the device: a `req/<id>.status` dir is consumed and
-`res/reply` comes back with the matching `id=` line, so request/reply
-correlation works. The client's wait is 24 x 125 ms = **3 s**, not the 15 s
-the brief feared, and it unlinks its own args and dir on every exit path.
+Verified on the device: `<id>.status` is consumed and `res/reply` carries the
+matching `id=` line; three requests sent at once are all consumed with nothing
+left behind. The client's own wait is 3 s, not 15 s.
 
-**Open, and it is an interop boundary rather than our bug:** on an
-Android-hosted boot the supplicant in charge is Android's own (pid 2589,
-uid/gid 1010), and `/proc/net/unix` shows it listening on an *abstract*
-socket, `@/dev/socket/wpa_wlan0`. The native-root `wpa_cli` binary cannot
-address abstract sockets, so it fails with ENOENT whether given
-`-p /data/misc/wifi/sockets`, `-g /dev/socket/...` or run as uid 1010. Do not
-re-try those three without new evidence. The broker's socket selection
-(native `/run/ws` vs `/data/misc/wifi/sockets`) is still correct for a native
-boot, where the native supplicant does listen on the filesystem.
+**Open, and stop re-trying these three:** Android's supplicant does listen on a
+filesystem socket — `/proc/net/unix` shows `@/dev/socket/wpa_wlan0` *and*
+`/data/misc/wifi/sockets/wlan0`, the latter `srwxrwx--- wifi:wifi`. The native
+`wpa_cli` v2.11 nonetheless fails on it with "Failed to connect to non-global
+ctrl_ifname: wlan0 error: No such file or directory", and does the same with
+`-g /data/misc/wifi/sockets/wlan0`, and the same while running as root with
+SELinux in Permissive. So it is neither permissions nor SELinux. Do not repeat
+`-p`, `-g`, or a uid change.
 
-## Audio thread missing: a hand-copied build dir, not a source bug (2026-12-10, DONE)
+Also ruled out before writing any code: `cmd wifi` does not exist on this
+device (Android 7.0 answers "No shell command implementation"), so the
+framework-CLI route is not available. What *does* work is `svc wifi
+enable|disable`, which covers the radio on/off the UI needs for a start.
 
-`build-mt` was made by copying `m6-arm-active`'s Makefile and repointing
-`ROOTDIR`/`BUILDDIR`. It linked, booted and ran the command channel, but had
-**no `m6pcm` thread**: PCM stayed `closed`, every track logged "no sound 10 s
-after a list started", and `dump` returned -1. Diagnostic builds showed
-`pcm_init()` was reached but the audio init never ran.
+`/data/misc/wifi/wpa_supplicant.conf` confirms `ctrl_interface=/data/misc/wifi/sockets`
+and `update_config=1`, so the path the broker builds is right; it is the CLI
+that cannot attach. `wpa_cli` here is an ARM32 musl binary from the native
+root, and it fails the same way from inside that root and from /data/local.
 
-It was the build dir, not the source. A copied Makefile silently drops the
-per-subdir makefiles (`libopus.make` and friends) that supply include paths and
-source lists, so whole subsystems were compiled out. Two tell-tales: `make`
-kept hitting undefined symbols whose definitions were present
-(`channel_mode_set_swap`, `playlist_reorder`, `sl_art_keep_kb`,
-`sloppy_boot_trace`), and the binary was 11,513,056 B against 11,689,276 B for
-a correct build.
-
-Rule: build an out-of-tree directory only with `../tools/configure
---target=fiiom6linux --type=n` from the tree itself, with the pinned toolchain
-on PATH. Never copy another build dir's Makefile: it carries absolute paths and
-loses the sub-makefiles. If undefined references name symbols that plainly
-exist in the source, suspect the build dir before the code.
-
-Corrected build `e2e83bec` (11,689,276 B) was then verified on the device:
-`m6pcm` thread present, PCM `RUNNING`, `play 0` -> "play 7 from 0 of 7", `next`
-gives sound in 199 ms and advances to `/Music/test48k.mp3`, and a 150 s
-continuous run held PCM `RUNNING` with RSS flat at 43552k, 16 fds, 0 xruns and
-0 stream errors.
+Next action: run the supplicant client inside the native root's own namespace,
+where its musl and paths match, and if it attaches there, have the broker call
+it through that entry point. One run decides it; do not vary the CLI flags
+again.
 
 ## Cold boot on the current build (2026-12-10, DONE)
 
