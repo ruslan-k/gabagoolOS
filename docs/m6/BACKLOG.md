@@ -357,7 +357,51 @@ clean when nothing has opened the node yet. If the crash is already recorded at
 first open after a reboot, it is in flash, not in session state -- a different
 and much harder problem.
 
-**Status: discovery works; pairing blocked by firmware state; SDP and A2DP remain.** The open question is
+### RETRACTED: pairing was never blocked by the firmware, my parser lost the reply
+
+Everything in the previous section is wrong in one specific way: Create_Connection
+was replaced by an intermediate model of a firmware fault. It is actually
+`Page Timeout`.
+
+The tell is the raw byte trace. This controller splits one event across two
+`read()` calls:
+
+    raw rx (3): 04 0f 04
+    raw rx (4): 00 01 05 04
+    ev code=0x0f plen=4
+    COMMAND STATUS op=0x0501 st=4
+    raw rx (3): 04 03 0b
+    raw rx (11): 04 00 00 02 4c 2d 5c 5e 50 01 00
+    ev code=0x03 plen=11
+    CONNECTION COMPLETE status=4 handle=0x0000
+
+My earlier probe read the opcode from `b[4] | b[5] << 8` on the first chunk,
+which was only 3 bytes long, so it compared against garbage, never matched, and
+printed "no reply". The controller had answered every time. The TX frame itself
+was correct and always was:
+
+    01 05 04 0d 02 4c 2d 5c 5e 50 18 00 00 00 00 01 00
+
+17 bytes, opcode 0x0405 little-endian, 13 parameter bytes, BD_ADDR LSB-first,
+and `write()=17`.
+
+So:
+
+- `SCSC_PANIC_ORIGIN_FW` with `scsc_panic_code=0x0` and `FAULT_IND id 0x00F7`
+  are real but are **not** what blocks a connection. They coexisted with a
+  healthy, answering controller.
+- `st=4` is HCI `Page Timeout` (0x04): the chip paged the peer and got no
+  answer. The peer was not in pairing mode when these runs executed. That is a
+  property of the speaker's state, not of the radio.
+- Wi-Fi and the player were unaffected throughout (wlan0 UP RUNNING,
+  192.168.50.226; one `libc.so`).
+
+**Lesson, recorded because it cost this session two wrong conclusions:** dump
+every raw `read()` before parsing, and never read a response field from a
+partial chunk. On this transport one event can arrive in two chunks.
+
+**Status: discovery works; connection attempt reaches the peer and times out
+when the peer is not discoverable. SDP and A2DP remain.** The open question is
 not whether the radio can work but which configuration makes the PHY stop
 faulting. `firmware_variant` (mx140 vs mx140_t) is the documented discriminator
 and must not be flipped blind: the `-t` images are recovery/flash-time, and this
