@@ -953,6 +953,24 @@ Two device facts this depends on, both non-obvious:
 
 **Status: DONE.** Reopen only on a demonstrated regression.
 
+### Cold boot, production build 7e703d11 (2026-12-11)
+
+A real `reboot`, not a restart. No adb input while it came up:
+
+```
+player PID 3081 started by itself
+rockbox.m6 = 7e703d11 (the build carrying the PCM tap)
+zombies 0
+surfaceflinger stopped   -> the panel belongs to the player
+wlan0 192.168.50.226
+library read finished: 7 songs, 2 albums in 58 ms
+/dev/scsc_h4_0 absent    -> expected; the BT node is made per session
+```
+
+The tap is inert without BTstack: it opens the FIFO, gets ENOENT, and returns.
+Playback is unaffected. The pre-tap build is kept on the device as
+`rockbox.m6.bak-b35d4b83`.
+
 The tap code is in the tree but is not wired to anything that works. It must not
 be mistaken for a working feature: it writes nothing.
 
