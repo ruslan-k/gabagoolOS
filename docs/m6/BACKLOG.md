@@ -119,6 +119,39 @@ read `status=Charging`, `capacity=100`, `current_now=3` (i.e. full on trickle).
 A discharge run cannot start until the M6 is unplugged. Do not report an
 autonomy figure from a charging sample.
 
+## Test channel: how to actually drive the player (2026-12-10)
+
+Landed here by losing several rounds to it, so:
+
+- **Candidate means a different player filename.** `candidate` is
+  `strcmp(player, "opt/gabagool/rockbox.m6") != 0`. Passing that exact path to
+  `--player=` is a *production* run: the launcher unsets `M6_CMD` and never sets
+  `M6_CANDIDATE`, so the channel is dead and the card is not bound. Copy the
+  binary to another name (e.g. `rockbox.cand.m6`) and pass that.
+- **A candidate binds the card by itself**; `--keep-card` is only needed if the
+  session is not a candidate.
+- **The command file is `<card>/.gabagoolos-m6/sloppy/cmd`**, not under
+  `/data/local/gabagool`. The player is chrooted, so from outside the host the
+  same file is under `/proc/<player-pid>/root/data/mnt/sd_0/.gabagoolos-m6/sloppy/cmd`.
+  Its own stdout goes to `/data/m6-session-log`, while `sl_*` lines go to that
+  sloppy dir's `sloppy.log`.
+- Writing the file from outside the sandbox works and it is consumed (renamed to
+  `cmd.take`), so the channel itself is fine.
+- **A sleeping panel stops the UI loop**: `mWakefulness=Asleep`,
+  `backlight=1`, and the command is never read. `input keyevent KEYCODE_WAKEUP`
+  first.
+
+`pgrep -f <name>` kills the adb shell when the pattern matches the shell's own
+command line; match on `/proc/<pid>/cmdline` from a script instead.
+
+**New defect found this way, not yet diagnosed:** with the channel proven live
+and commands consumed, the player sits in `doing starting; stopped` -- that is
+the *initial* value of `sl_doing`, so the UI loop never reached its first
+`sl_doing_is()` and never moved on to playback. PCM stays `SETUP`. The screen
+was awake when last checked. This matches the older note about the
+`starting music` state being entered and never completed, and it is the next
+thing to chase -- not the command channel.
+
 ## Cold boot on the current build (2026-12-10, DONE)
 
 `e2e83bec` (the correctly configured build) was installed as the production
