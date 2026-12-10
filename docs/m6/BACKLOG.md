@@ -72,6 +72,34 @@ re-try those three without new evidence. The broker's socket selection
 (native `/run/ws` vs `/data/misc/wifi/sockets`) is still correct for a native
 boot, where the native supplicant does listen on the filesystem.
 
+## Audio thread missing on the merge-try build (2026-12-10, OPEN)
+
+Built `build-mt` from `merge-try` (configure copied from `m6-arm-active`, only
+`ROOTDIR`/`BUILDDIR` repointed, otherwise identical `autoconf.h` and `CFLAGS`).
+It links and boots, and the command channel works, but the player reports
+`mtadiag calling MP3` and then nothing: there is **no `m6pcm` thread**, PCM
+stays `closed`, and every track logs "no sound 10 s after a list started".
+`dump` returns -1 as well, so the device never opened.
+
+Ruled out, so do not re-check:
+- build config: `autoconf.h` and `CFLAGS` are byte-identical to `m6-arm-active`;
+- sandbox devices: `/proc/<pid>/root/dev/snd/` does contain `pcmC0D0p`
+  (root 0600) and the player runs as uid 0, so it can open it;
+- `pcm_alsa_sleep()`: `sloppy.c` calls it only under `HIBY_R1`, and it has no
+  symbol in the M6 link at all;
+- `audiohw-m6.c`, `pcm_m6_mixer.c`, `system-fiio-m6.c`: zero diff against
+  `port-active`.
+
+The one substantive difference is `pcm-m6.c`: `port-active` uses
+`open()` and has the diagnostic `fprintf` lines; `merge-try` uses
+`openat(AT_FDCWD, ...)` and adds `m6_underrun()`. The released artifact that
+plays is built from that `open()` tree.
+
+Next action: build `build-mt` with the `fprintf` diagnostics restored to
+`pcm-m6.c` so the first open attempt says why it failed; that one run decides
+between a failed open and an init never called. Do not vary anything else in
+the same run.
+
 ## CLEARED - the A-B turn the review rejected was still compiled into the M6 build
 
 `AB_REPEAT_ENABLE` came back with the 1.5 merge because upstream sloppy needs
