@@ -832,10 +832,40 @@ Two real defects were found and fixed on the way, and both stay:
   before the open, so a FIFO with no reader disabled the tap for the rest of the
   session. It re-arms now.
 
-**Reopen condition:** with the real write path identified (it needs `strace` on
-the player's `ioctl`/`write` to the PCM node, and this device has no `strace`),
-place the tap there. Do not guess another insertion point: three attempts at
-guessing is enough.
+### strace now exists on this device, and it changed the picture
+
+`strace 6.12` builds static against the same musl toolchain the player uses and
+runs on the M6 (`--version` prints, `-f -p` attaches to all four player threads).
+Keep it at `/data/local/tmp/strace`. Build recipe: `./configure --host=arm-linux
+--disable-mpers --without-libunwind --without-libdw CC=<musl-gcc> LDFLAGS=-static`,
+then `make -j8`.
+
+Traced while `pcmC0D0p` was `state: RUNNING`:
+
+```
+thread 20605 (comm m6pcm) -> 4034 x ioctl(11, SNDRV_PCM_IOCTL_SYNC_PTR, ...)
+fd 11 -> /data/local/br/dev/snd/pcmC0D0p
+thread 20593 (comm m6ui)  -> ioctl on /dev/ion, /dev/graphics/fb0, plus log writes
+```
+
+So `m6pcm` is alive and does run, and it touches the PCM node only through
+`SYNC_PTR` -- the samples go through the mmap'd ring, not through a syscall the
+tap could sit beside. A tap placed on the copy-into-ring line is therefore
+correct in principle; it simply was never reached in the runs tried, and the
+diagnostic written on entry never appeared, so the reason is still unproven.
+
+Two confounds found, both worth knowing before the next attempt:
+
+- **The tap needs the FIFO to exist.** `open()` returns `ENOENT` and the tap
+  exits silently if `/usr/data/m6-bt-pcm` was removed. It does not create it.
+- **A restarted session can come up with an empty track list.** `cmd: play 0
+  from 0 of 0` while `library.bin` is present and valid (starts with `COLS`) and
+  `/Music` holds the files. Playback tests must assert a track was actually
+  started, not just that the player is up.
+
+**Reopen condition:** reach a state where `play N` reports a real index and the
+PCM node is `RUNNING`, then confirm the tap runs (one diagnostic line) before
+judging whether it moves audio. Until then this is unproven, not working.
 
 The tap code is in the tree but is not wired to anything that works. It must not
 be mistaken for a working feature: it writes nothing.
