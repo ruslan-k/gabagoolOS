@@ -217,6 +217,30 @@ int button_read_device(void)
     return button_bitmap;
 }
 
+/* Test channel ("tap x y" in the cmd file): put a contact where a finger
+ * would.  The queue path carries a button id but no position, and
+ * button_status_wdata() reads last_x/last_y, which only real evdev events
+ * used to fill -- so an injected tap landed wherever the last real touch was.
+ * touch_down and button_bitmap are updated together with the position so the
+ * LVGL reader sees the same pair it sees from a finger. */
+void touchscreen_inject(int x, int y, bool down)
+{
+    if (x < 0) x = 0;
+    if (y < 0) y = 0;
+    if (x >= LCD_WIDTH) x = LCD_WIDTH - 1;
+    if (y >= LCD_HEIGHT) y = LCD_HEIGHT - 1;
+    last_x = x;
+    last_y = y;
+    touch_down = down;
+    if (down)
+        button_bitmap |= BUTTON_TOUCHSCREEN;
+    else
+    {
+        button_bitmap &= ~BUTTON_TOUCHSCREEN;
+        trail_push(false);
+    }
+}
+
 bool headphones_inserted(void)
 {
     int status = 0;

@@ -438,6 +438,53 @@ int sl_net_get(const char *url, char *out, size_t cap)
 bool sl_net_share_start(void) { return true; }
 void sl_net_share_stop(void) {}
 #else
+#ifdef FIIO_M6_LINUX
+/* The player only ever has the two bind-mounted directories below; it cannot
+ * run wpa_cli itself, because its client socket would land in the player's own
+ * /tmp where the supplicant (another mount namespace) can never answer. */
+#define WIFI_REQ "/run/wifi/req"
+#define WIFI_RES "/run/wifi/res/reply"
+
+static int wpa(char *out, size_t cap, const char *a1, const char *a2, const char *a3, const char *a4)
+{
+    static unsigned seq;
+    char req[64], reply[4096];
+    unsigned id = (unsigned)time(NULL) * 100 + (seq++ % 100);
+    FILE *f;
+    int i;
+
+    if (!a1) return -1;
+    snprintf(req, sizeof req, WIFI_REQ "/%u.%s", id, a1);
+    if (mkdir(req, 0700) < 0) return -1;
+
+    /* The broker rewrites the reply atomically, so a short read is safe to retry;
+     * the id line ties the answer to this request. */
+    for (i = 0; i < 60; i++) {
+        size_t n = 0;
+        if ((f = fopen(WIFI_RES, "r"))) {
+            n = fread(reply, 1, sizeof reply - 1, f);
+            fclose(f);
+        }
+        reply[n] = '\0';
+        if (n && !strncmp(reply, "id=", 3) && (unsigned)atoi(reply + 3) == id) {
+            const char *body = strchr(reply, '\n');
+            if (body) {
+                snprintf(out, cap, "%s", body + 1);
+                return 0;
+            }
+        }
+        usleep(250000);
+    }
+    return -1;
+}
+
+static bool wpa_ready(void)
+{
+    char out[256];
+    return wpa(out, sizeof out, "status", NULL, NULL, NULL) == 0 &&
+           strstr(out, "wpa_state=") != NULL;
+}
+#else
 static int wpa(char *out, size_t cap, const char *a1, const char *a2, const char *a3, const char *a4)
 {
     const char *argv[] = { "wpa_cli", "-i", "wlan0", a1, a2, a3, a4, NULL };
@@ -450,6 +497,7 @@ static bool wpa_ready(void)
     const char *argv[] = { "wpa_cli", "-i", "wlan0", "ping", NULL };
     return net_run(out, sizeof out, 1500, argv) == 0 && !strncmp(out, "PONG", 4);
 }
+#endif
 
 #ifndef SIMULATOR
 /* The M6 page drives the Linux supplicant directly; uisimulator has its own. */
@@ -673,9 +721,23 @@ static void wifi_status(struct sl_wifi_status *s, char *state, size_t n)
     static char out[2048];
     memset(s, 0, sizeof *s);
     if (state) state[0] = '\0';
+#if defined(FIIO_M6_LINUX)
+    /* One line saying which early exit fired: "unavailable" on the page cannot
+     * tell a missing interface from a supplicant that never answered. */
+    {
+        int have_net = access("/sys/class/net/wlan0", F_OK) == 0;
+        int rc = have_net ? wpa(out, sizeof out, "status", NULL, NULL, NULL) : -1;
+        sl_log("wifi status: netsys=%d rc=%d state=%d", have_net, rc,
+               strstr(out, "wpa_state=") != NULL);
+        if (!have_net) return;
+        if (rc) return;
+        if (!strstr(out, "wpa_state=")) return;
+    }
+#else
     if (access("/sys/class/net/wlan0", F_OK)) return;
     if (wpa(out, sizeof out, "status", NULL, NULL, NULL)) return;
     if (!strstr(out, "wpa_state=")) return;
+#endif
     s->on = true;
     bool complete = false;
     for (char *line = out; line && *line; )

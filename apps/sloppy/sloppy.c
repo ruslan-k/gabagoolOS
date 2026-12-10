@@ -6016,6 +6016,15 @@ static void lib_empty(lv_obj_t *body, const char *what)
  * offers nothing that would only fail */
 static void sl_wireless_gone(lv_obj_t *body, int icon, const char *what)
 {
+#if defined(FIIO_M6_LINUX)
+    /* The M6's radio is a Samsung SCSC combo behind /dev/scsc_h4_0 and scsc_wlan,
+     * not an AIC chip. Naming the wrong chip sent bug reports at hardware this
+     * player does not have, so say what the board actually carries. */
+    lv_obj_t *c = sl_empty(body, icon, 96, what,
+        "This build has no audio backend for this player's radio. Wi-Fi and Bluetooth "
+        "stay independent of each other. Everything else works.", 56);
+    lv_obj_t *n = text(body, "Chip: Samsung SCSC (Exynos combo)", &ss_regular_16, C_DIM);
+#else
     /* no driver on this system (a boot menu built on 1.6), or HiBy 2.0's
      * failed to load at boot */
     lv_obj_t *c = sl_empty(body, icon, 96, what, sl_net_aic_state() == 0 ?
@@ -6024,6 +6033,7 @@ static void sl_wireless_gone(lv_obj_t *body, int icon, const char *what)
     char b[96];
     snprintf(b, sizeof b, "%s: AIC8800D40 \xc2\xb7 %s", sl_tr("Chip"), sl_net_soc_name(sl_net_soc_id()));
     lv_obj_t *n = text(body, b, &ss_regular_16, C_DIM);
+#endif
     lv_obj_set_width(n, lv_pct(100));
     lv_obj_set_style_text_align(n, LV_TEXT_ALIGN_CENTER, 0);
     lv_obj_set_style_margin_top(n, SL_INSET, 0);
@@ -9235,6 +9245,7 @@ static unsigned m6_cmd_ticks;        /* passes of the loop that read /run/m6-cmd
 /* A tap asked for by the host: press is queued at once, the release on the
  * next pass, as a real contact reaches the button thread. */
 static uint32_t sl_cmd_tap_at;
+static int cmd_tap_x, cmd_tap_y;     /* where the injected contact is, for its lift */
 /* The press is already queued; the release goes a frame later, the way a
  * real contact reaches the button thread (a press and release in one pass
  * is read as nothing: proved on the M6, 2026-12-06). */
@@ -9243,6 +9254,9 @@ static void sl_cmd_tap_release(void)
     if (!sl_cmd_tap_at) return;
     if (sl_ms() - (sl_cmd_tap_at & ~1u) < 40) return;
     sl_cmd_tap_at = 0;
+    /* The injected contact must lift too, or the driver keeps reporting a
+     * finger down and every later tap is read as a drag. */
+    touchscreen_inject(cmd_tap_x, cmd_tap_y, false);
     button_queue_post(BUTTON_NONE, 0);
 }
 /* The host reaches the UI through a file beside the log, on the card the
@@ -9434,6 +9448,11 @@ static void m6_cmd_run(char *w)
              * is data and then release, and a one-shot report is not seen as
              * a touch (proved on the M6, 2026-12-06). */
             (void)ms;
+            /* The queue carries the id, not the position: touch_read() reads
+             * coordinates from button_status_wdata(), filled only by evdev.
+             * Injecting there too is what makes the tap land where asked. */
+            touchscreen_inject(x, y, true);
+            cmd_tap_x = x; cmd_tap_y = y;
             button_queue_post(BUTTON_TOUCHSCREEN, (intptr_t)((x << 16) | y));
             /* the release follows this pass: the reader must have been woken
              * by the press first, or the pair collapses into nothing */

@@ -621,10 +621,30 @@ int main(int argc,char **argv) {
     else fprintf(stderr,"host wifi ctrl dir unavailable: %s\n",strerror(errno));
     join(path,"run");directory(path);
     join(path,"run/ws");directory(path);
-    if(wifi) {
-        if(mount("/run/ws",path,NULL,MS_BIND,NULL)<0)fail("bind wifi ctrl");
-        if(mount(NULL,path,NULL,MS_BIND|MS_REMOUNT|MS_RDONLY|MS_NOSUID|MS_NODEV|MS_NOEXEC,NULL)<0)fail("readonly wifi ctrl");
+    {
+        /* The player must not talk to the supplicant directly: wpa_cli creates
+         * its client socket at /tmp/wpa_ctrl_<pid>, the player's /tmp is not the
+         * supplicant's /tmp (different mount namespaces), so connect() succeeds
+         * and the reply never comes back.  /run/ws is therefore not handed over
+         * at all; the player talks to a broker outside the sandbox through two
+         * directory binds: requests writable, replies read-only. */
+        /* Both ends of the IPC live on the host side; this process may run with
+         * /run read-only (Android boot), so the directories are not created
+         * here — m6-wifi-broker.sh owns them and fails loudly if it cannot. */
+        const char *ipc="/data/local/gabagool/wifi-ipc";
+        snprintf(path,sizeof path,ROOT "/run/wifi");
+        if(mkdir(path,0755)<0 && errno!=EEXIST)fail("mkdir wifi ipc");
+
+        snprintf(path,sizeof path,ROOT "/run/wifi/req");
+        if(mkdir(path,0755)<0 && errno!=EEXIST)fail("mkdir wifi req");
+        if(mount("/data/local/gabagool/wifi-ipc/req",path,NULL,MS_BIND|MS_NOSUID|MS_NODEV|MS_NOEXEC,NULL)<0)fail("bind wifi req");
+
+        snprintf(path,sizeof path,ROOT "/run/wifi/res");
+        if(mkdir(path,0755)<0 && errno!=EEXIST)fail("mkdir wifi res");
+        if(mount("/data/local/gabagool/wifi-ipc/res",path,NULL,MS_BIND|MS_NOSUID|MS_NODEV|MS_NOEXEC,NULL)<0)fail("bind wifi res");
+        if(mount(NULL,path,NULL,MS_BIND|MS_REMOUNT|MS_RDONLY|MS_NOSUID|MS_NODEV|MS_NOEXEC,NULL)<0)fail("readonly wifi res");
     }
+
     /* Candidate sessions get their own writable /usr/data: settings, caches and
      * logs land in a scratch directory, so a test run cannot alter the user's
      * configuration or library.  The directory is created here, owned by the
@@ -752,7 +772,8 @@ int main(int argc,char **argv) {
         struct stat st;struct statvfs fs;
         if(stat("/dev/mem",&st)==0 || stat("/dev/mmcblk0",&st)==0)fail("raw device exposed");
         if(statvfs("/sys",&fs)<0 || !(fs.f_flag&ST_RDONLY))fail("sys not readonly");
-        if(statvfs("/run/ws",&fs)<0 || !(fs.f_flag&ST_RDONLY))fail("wifi ctrl not readonly");
+        if(statvfs("/run/ws",&fs)<0)fail("wifi ctrl statvfs");
+        if(access("/run/ws",W_OK)<0)fail("wifi ctrl not writable");
         if(statvfs("/proc",&fs)<0 || !(fs.f_flag&ST_RDONLY))fail("proc not readonly");
         if(statvfs("/sys/class/backlight/pwm_backlight/brightness",&fs)<0 || !(fs.f_flag&ST_RDONLY))fail("brightness mount writable");
         if(fcntl(M6_BRIGHTNESS_FD,F_GETFL)<0 ||

@@ -58,6 +58,21 @@ static int sl_bt_devices(struct hiby_bt_device *d, int max)
     for (int i = 0; i < n; i++) { memset(&d[i], 0, sizeof d[i]); strlcpy(d[i].mac, p.mac[i], sizeof d[i].mac); strlcpy(d[i].name, p.mac[i], sizeof d[i].name); }
     return n;
 }
+/* Bluetooth capability, asked of the Bluetooth backend rather than of Wi-Fi.
+ * This used to be sl_net_wireless_unsupported(), which on the M6 is
+ * !sl_net_wifi_up() - a wpa_cli ping. So a Wi-Fi supplicant that was merely not
+ * up made Settings claim "Bluetooth isn't supported", and the page never even
+ * reached its own code. Report what this build can actually do. */
+static bool sl_bt_supported(void)
+{
+#if defined(HAVE_HIBY_BLUETOOTH) && !defined(SIMULATOR)
+    return true;                       /* a real BlueZ backend is compiled in */
+#elif defined(FIIO_M6_LINUX)
+    return false;                      /* radio proven, but this build has no A2DP backend */
+#else
+    return true;                       /* the simulator plays every backend */
+#endif
+}
 static bool sl_bt_power(bool on) { return on; }
 static bool sl_bt_connect(const struct hiby_bt_device *d) { (void)d; return false; }
 static bool sl_bt_disconnect(void) { return false; }
@@ -825,7 +840,7 @@ static void sl_bt_job_cb(lv_timer_t *timer)
 }
 static void sl_bt_begin(int job, const char *message)
 {
-    if (sl_bt_busy || sl_net_wireless_unsupported()) return;   /* an AIC8800 unit: nothing to drive */
+    if (sl_bt_busy || !sl_bt_supported()) return;   /* an AIC8800 unit: nothing to drive */
     /* receiving owns BlueALSA and the radio; a quiet look is still fine */
     if (sl_btrx_on && job != SL_BT_JOB_REFRESH)
     {
@@ -1096,7 +1111,7 @@ static void sl_bt_rc_tick(lv_timer_t *t);
 static void sl_bt_rc_arm(const char *why)
 {
     char mac[18];
-    if (sl_net_wireless_unsupported() || sl_btrx_on || !sl_bt_last_device(mac)) return;
+    if (!sl_bt_supported() || sl_btrx_on || !sl_bt_last_device(mac)) return;
     if (sl_bt_routed_mac()) return;
     uint32_t now = lv_tick_get();
     if (!sl_bt_rc.armed) sl_log("bluetooth: reconnecting to %s (%s)", mac, why);
@@ -1173,7 +1188,7 @@ static void sl_bt_on_lost(void) { sl_bt_rc_arm("link lost"); }
  * headphones are looked for. bt_init leaves the adapter powered off. */
 static void sl_bt_startup(void)
 {
-    if (sl_net_wireless_unsupported() || sl_bt_suspended_now()) return;
+    if (!sl_bt_supported() || sl_bt_suspended_now()) return;
     sl_log("bluetooth: left on, powering on and reconnecting");
     sl_bt_job_power = true;
     sl_bt_quiet_power = true;
@@ -1467,7 +1482,7 @@ static void sl_bt_rebuild(void)
     lv_obj_clean(sl_bt_body);
     sl_bt_busy_label = sl_bt_scan_label = NULL;
     sl_bt_switch = NULL;
-    if (sl_net_wireless_unsupported()) { sl_wireless_gone(sl_bt_body, IC_BLUETOOTH, "Bluetooth isn't supported on this R1 yet"); return; }
+    if (!sl_bt_supported()) { sl_wireless_gone(sl_bt_body, IC_BLUETOOTH, "Bluetooth audio is not available in this build"); return; }
 
     /* the switch, and what Bluetooth is doing, in Settings' own rows */
     lv_obj_t *g = set_group(sl_bt_body, NULL);
