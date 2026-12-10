@@ -867,6 +867,34 @@ Two confounds found, both worth knowing before the next attempt:
 PCM node is `RUNNING`, then confirm the tap runs (one diagnostic line) before
 judging whether it moves audio. Until then this is unproven, not working.
 
+### The clean run: conditions all met, still no byte (2026-12-11)
+
+The previous attempts were confounded. This one was not:
+
+```
+library read finished: 7 songs, 2 albums        <- real library
+cmd: play 0                                     <- accepted, not "0 of 0"
+pcmC0D0p: state: RUNNING                        <- audio genuinely playing
+/usr/data/m6-bt-pcm                             <- FIFO existed before playback
+busybox reader on the FIFO: pipe_wait           <- reader attached
+bytes delivered to the reader                   <- 0
+```
+
+`m6pcm` thread alive, candidate binary is the one carrying the tap
+(`grep -a usr/data/m6-bt-pcm` = 1 in it, 0 in production), and the copy line is
+the one strace showed as the live path. It still writes nothing.
+
+**Method is exhausted.** Three attempts at this insertion point all produce
+zero bytes under conditions that are now verified individually. What is missing
+is the ability to watch the tap's own state on a live process: there is no
+`gdb` on this device (`logd` and `sgdisk` are the only gd* entries), so
+`bt_tap_tried`/`bt_tap_fd` cannot be read at runtime.
+
+**Next action, when picked up:** build a `gdbserver`-capable static ARM binary
+(or add a `/proc`-readable counter written by the tap) so its state is
+observable, then decide. Until that exists, do not try another insertion
+point -- the placement is already supported by the strace evidence.
+
 The tap code is in the tree but is not wired to anything that works. It must not
 be mistaken for a working feature: it writes nothing.
 
