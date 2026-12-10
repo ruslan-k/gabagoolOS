@@ -10,7 +10,8 @@
 | Card | FAT32, mounted by the launcher at `/data/mnt/sd_0` |
 
 No other model is supported or tested. The same source still builds for the
-original HiBy R1 target, but this fork's test evidence is M6 only.
+original R1 target carried over from upstream, but this fork targets the FiiO M6
+and every piece of test evidence here is M6 only.
 
 ## Verified on the M6
 

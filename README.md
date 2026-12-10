@@ -5,7 +5,7 @@
 <a href="https://github.com/SmallGaps/gabagoolOS/releases/latest">
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/hero-dark.png">
-  <img src="assets/hero-light.png" width="880" alt="gabagoolOS 1.2, Capicola. A neon sign reads: gabagool? ova haaaa! Your R1 just got made: fast, pretty new software for your HiBy R1. It runs from your SD card, and it's open source. Beside it, three R1s: the Songs list, Now Playing with Umbrella by Rihanna, and the album Hit Me Hard and Soft by Billie Eilish.">
+  <img src="assets/hero-light.png" width="880" alt="gabagoolOS 1.2, Capicola. A neon sign reads: gabagool? ova haaaa! Your M6 just got made: fast, pretty new software for your FiiO M6. It runs from your SD card, and it's open source. Beside it, three screens: the Songs list, Now Playing with Umbrella by Rihanna, and the album Hit Me Hard and Soft by Billie Eilish.">
 </picture>
 </a>
 
@@ -15,13 +15,19 @@
 [Questions](#you-got-questions) &nbsp;·&nbsp;
 [r/GabagoolOS](https://www.reddit.com/r/GabagoolOS/)
 
-The HiBy R1 is a lovely little music player. Tiny, colourful, sounds great.
-The software? Not so much. So we made new software for it.
+The FiiO M6 is a lovely little music player. Tiny, colourful, sounds great.
+The software? Not so much. So this fork brought GabagoolOS to it.
 
-GabagoolOS is fast, pretty and packed: smooth scrolling even with a huge
-library, lyrics that follow the song, a real equalizer, radio, podcasts,
-audiobooks and more. It lives on your SD card, never touches your music, and
-the original HiBy software is always one button away.
+GabagoolOS on the M6 is fast, pretty and packed: smooth scrolling even with a
+huge library, lyrics that follow the song, a real equalizer, and more. It runs
+alongside the stock firmware rather than replacing it -- your music and your
+data are never touched -- and the original FiiO software is always one step
+away.
+
+This fork tracks [upstream GabagoolOS](https://github.com/SmallGaps/gabagoolOS)
+and adds the FiiO M6 target: the M6's own audio path, touchscreen and buttons,
+card handling and power management. Upstream builds for the HiBy R1; the work
+here is the M6 port of it.
 
 ## the main course
 
@@ -106,6 +112,13 @@ We test every screen so you don't run into anything weird.
 </picture>
 
 ## no funny business
+
+> **These installation steps are the upstream ones and are written for the HiBy
+> R1.** They do not install on a FiiO M6, and this fork has no stock-device
+> installer yet: the M6 build is deployed by the maintainer's own
+> `utils/m6-native/deploy` tooling against a prepared unit. Do not follow the
+> steps below on an M6. A supported M6 install path is open work, tracked in
+> `docs/m6/BACKLOG.md`.
 
 Three steps, about ten minutes. Back up your card first, just in case.
 

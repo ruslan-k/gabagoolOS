@@ -96,7 +96,8 @@ display; the panel is gated by `/sys/class/backlight/pwm_backlight/bl_power`
 `apps/sloppy/tests/run-decode-fuzz.sh -n 3` now exits 0 on this host:
 "ok decode/: 6 files that once crashed or hung".
 
-The blocker was `undefined reference to CONVOLVER_proc_db_entry`. hibyr1.h sets
+The blocker was `undefined reference to CONVOLVER_proc_db_entry`. The R1 config
+header (`hibyr1.h`) sets
 HAVE_SLOPPY_UI, so the DSP proc database names CONVOLVER, but
 apps/sloppy/sloppy_ir_dsp.c is not among warble's objects.
 

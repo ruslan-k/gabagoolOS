@@ -72,33 +72,33 @@ re-try those three without new evidence. The broker's socket selection
 (native `/run/ws` vs `/data/misc/wifi/sockets`) is still correct for a native
 boot, where the native supplicant does listen on the filesystem.
 
-## Audio thread missing on the merge-try build (2026-12-10, OPEN)
+## Audio thread missing: a hand-copied build dir, not a source bug (2026-12-10, DONE)
 
-Built `build-mt` from `merge-try` (configure copied from `m6-arm-active`, only
-`ROOTDIR`/`BUILDDIR` repointed, otherwise identical `autoconf.h` and `CFLAGS`).
-It links and boots, and the command channel works, but the player reports
-`mtadiag calling MP3` and then nothing: there is **no `m6pcm` thread**, PCM
-stays `closed`, and every track logs "no sound 10 s after a list started".
-`dump` returns -1 as well, so the device never opened.
+`build-mt` was made by copying `m6-arm-active`'s Makefile and repointing
+`ROOTDIR`/`BUILDDIR`. It linked, booted and ran the command channel, but had
+**no `m6pcm` thread**: PCM stayed `closed`, every track logged "no sound 10 s
+after a list started", and `dump` returned -1. Diagnostic builds showed
+`pcm_init()` was reached but the audio init never ran.
 
-Ruled out, so do not re-check:
-- build config: `autoconf.h` and `CFLAGS` are byte-identical to `m6-arm-active`;
-- sandbox devices: `/proc/<pid>/root/dev/snd/` does contain `pcmC0D0p`
-  (root 0600) and the player runs as uid 0, so it can open it;
-- `pcm_alsa_sleep()`: `sloppy.c` calls it only under `HIBY_R1`, and it has no
-  symbol in the M6 link at all;
-- `audiohw-m6.c`, `pcm_m6_mixer.c`, `system-fiio-m6.c`: zero diff against
-  `port-active`.
+It was the build dir, not the source. A copied Makefile silently drops the
+per-subdir makefiles (`libopus.make` and friends) that supply include paths and
+source lists, so whole subsystems were compiled out. Two tell-tales: `make`
+kept hitting undefined symbols whose definitions were present
+(`channel_mode_set_swap`, `playlist_reorder`, `sl_art_keep_kb`,
+`sloppy_boot_trace`), and the binary was 11,513,056 B against 11,689,276 B for
+a correct build.
 
-The one substantive difference is `pcm-m6.c`: `port-active` uses
-`open()` and has the diagnostic `fprintf` lines; `merge-try` uses
-`openat(AT_FDCWD, ...)` and adds `m6_underrun()`. The released artifact that
-plays is built from that `open()` tree.
+Rule: build an out-of-tree directory only with `../tools/configure
+--target=fiiom6linux --type=n` from the tree itself, with the pinned toolchain
+on PATH. Never copy another build dir's Makefile: it carries absolute paths and
+loses the sub-makefiles. If undefined references name symbols that plainly
+exist in the source, suspect the build dir before the code.
 
-Next action: build `build-mt` with the `fprintf` diagnostics restored to
-`pcm-m6.c` so the first open attempt says why it failed; that one run decides
-between a failed open and an init never called. Do not vary anything else in
-the same run.
+Corrected build `e2e83bec` (11,689,276 B) was then verified on the device:
+`m6pcm` thread present, PCM `RUNNING`, `play 0` -> "play 7 from 0 of 7", `next`
+gives sound in 199 ms and advances to `/Music/test48k.mp3`, and a 150 s
+continuous run held PCM `RUNNING` with RSS flat at 43552k, 16 fds, 0 xruns and
+0 stream errors.
 
 ## CLEARED - the A-B turn the review rejected was still compiled into the M6 build
 
