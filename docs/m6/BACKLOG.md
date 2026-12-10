@@ -798,9 +798,47 @@ the 441 Hz tone audible to the owner, player responsive with 0 zombies, Wi-Fi
 still associated (see `TEST_RESULTS.md`).
 
 **Next action:** BT audio is not connected to the player's PCM yet. The demo
-generates its own sine. The integration step is to feed the player's decoded
-output into BTstack instead of the generator, keeping BTstack as a separate
-process and leaving its encoder, A2DP state machine and H4 transport alone.
+generates its own sine.
+
+### PCM tap attempt: written, built, and NOT reachable (2026-12-11)
+
+`m6_pcm_bt_tap()` was added to `pcm-m6.c` at the point where the writer copies a
+finished chunk into the ring, and BTstack's `produce_audio()` was changed to read
+`/usr/data/m6-bt-pcm` instead of the sine. Builds fine, symlinks fine, the
+instruction is genuinely emitted (`30c554: bl m6_pcm_bt_tap`, right before the
+release fence in `writer_thread`).
+
+It never runs. Evidence, in the order it was gathered:
+
+| check | result |
+|---|---|
+| `m6pcm` thread in `/proc/<pid>/task/*/comm` | present, so the thread is alive |
+| PCM status while playing | `RUNNING`, `dma_stop active=1` |
+| diagnostic file written on entry | never created |
+| bytes crossing the FIFO | 0 |
+
+So the audio that reaches the card does not come through the line the tap was
+placed on. `pcm_play_dma_init` -> `m6_start_audio` -> `pthread_create` exists and
+the thread starts, but the copy the tap sits in is not the one feeding the card
+in this configuration.
+
+Two real defects were found and fixed on the way, and both stay:
+
+- **A FIFO reader vanishing killed the player.** `SIGPIPE` on `write()` took the
+  process down (`syscall 403`, `m6ui` panic in dmesg). The tap now blocks
+  `SIGPIPE` around the write only and consumes the pending signal before
+  unblocking.
+- **The tap died permanently after the first `ENXIO`.** The "tried" flag was set
+  before the open, so a FIFO with no reader disabled the tap for the rest of the
+  session. It re-arms now.
+
+**Reopen condition:** with the real write path identified (it needs `strace` on
+the player's `ioctl`/`write` to the PCM node, and this device has no `strace`),
+place the tap there. Do not guess another insertion point: three attempts at
+guessing is enough.
+
+The tap code is in the tree but is not wired to anything that works. It must not
+be mistaken for a working feature: it writes nothing.
 
 **Reopen condition:** only if `HCI_STATE_WORKING` is reached *and* an Inquiry
 with the speaker confirmed discoverable still returns no peer.

@@ -23,6 +23,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <pthread.h>
+#include <signal.h>
 #include <time.h>
 #include <stdint.h>
 #include <sys/mman.h>
@@ -200,8 +201,12 @@ static size_t dump_len;
  * way to the card, so an A2DP source can play the same samples the DAC gets.
  * Non-blocking by construction -- the audio thread must never wait on a reader,
  * so a missing reader or a full pipe drops the chunk instead of stalling.
- * Cached so the common case is one atomic load, not an open() per period. */
-#define M6_BT_TAP_FIFO "/tmp/m6-bt-pcm"
+ * Cached so the common case is one atomic load, not an open() per period.
+ *
+ * A reader that disappears kills the process with SIGPIPE by default; this
+ * player died that way once. Block the signal for the duration of the write
+ * instead of blocking it process-wide, so nothing else here is affected. */
+#define M6_BT_TAP_FIFO "/usr/data/m6-bt-pcm"
 static int bt_tap_fd = -1;
 static int bt_tap_tried;
 
@@ -209,16 +214,32 @@ static void m6_pcm_bt_tap(const void *p, size_t len)
 {
     if (!bt_tap_tried)
     {
-        bt_tap_tried = 1;
         bt_tap_fd = open(M6_BT_TAP_FIFO, O_WRONLY | O_NONBLOCK);
+        /* ENXIO: the FIFO exists but nobody is reading yet. Re-arm on the next
+         * period instead of giving up -- the reader usually arrives later. */
+        bt_tap_tried = (bt_tap_fd >= 0);
     }
-    if (bt_tap_fd < 0) return;
-    if (write(bt_tap_fd, p, len) < 0)
+    if (bt_tap_fd < 0) { bt_tap_tried = 0; return; }
+
+    sigset_t pipe_set, old_set;
+    sigemptyset(&pipe_set);
+    sigaddset(&pipe_set, SIGPIPE);
+    pthread_sigmask(SIG_BLOCK, &pipe_set, &old_set);
+
+    ssize_t w = write(bt_tap_fd, p, len);
+    int lost = (w < 0 && (errno == EPIPE || errno == ENXIO));
+
+    if (lost)
     {
         close(bt_tap_fd);
         bt_tap_fd = -1;
         bt_tap_tried = 0;      /* a reader that comes back re-arms the tap */
     }
+
+    sigpending(&pipe_set);
+    if (sigismember(&pipe_set, SIGPIPE) == 1)
+        sigwaitinfo(&pipe_set, NULL);   /* consume it; it must not fire on unblock */
+    pthread_sigmask(SIG_SETMASK, &old_set, NULL);
 }
 
 int m6_pcm_dump(const char *path)
