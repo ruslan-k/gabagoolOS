@@ -185,6 +185,29 @@ pid plus `kill -0` is what works.
 `$!` after `setsid cmd &` is setsid's pid, not cmd's, and setsid exits at once.
 Read the pid back from `ps` instead.
 
+## Cold boot + playback, on the current artifact (2026-12-10, DONE)
+
+One real power cycle on `5a5a862e` with the pid-based autostart lock
+(boot id `3c18fe04`):
+
+- the lock recorded `3095` and the live launcher was `3095` -- the mechanism
+  works on a real boot, not only in the takeover test;
+- the player came up as pid 3103 and drew 600+ frames, `m6pcm` present, PCM
+  `SETUP` while idle;
+- the library read back from `library.bin`: 7 songs, 2 albums, 2 artists, and
+  all seven files were on the card.
+
+Playback after that boot, through the candidate channel on the same binary:
+`play 0` -> `play 7 from 0 of 7`, `track: /Music/Floor1.mp3`, sound in 3390 ms,
+PCM `RUNNING`; `next` 198 ms; pause to `SETUP` and resume in 222 ms; `prev`
+1240 ms; `volup` applied without interrupting.
+
+**How to send a command, or it silently does nothing.** Write the file with a
+script, not through `su -c "..."` with nested quoting: the quoting produced an
+empty `cmd`, the player consumed it and did nothing, and the log showed
+`play: no sound 10 s after next` with `the audio thread: nothing told`, which
+looks like a playback bug and is not. Check `wc -c` on the file you wrote.
+
 ## Cold boot on the current build (2026-12-10, DONE)
 
 `e2e83bec` (the correctly configured build) was installed as the production
