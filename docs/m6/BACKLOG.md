@@ -31,7 +31,7 @@ Checked end to end on HEAD `df28a30`:
 | Bluetooth | discovery finds the peer; Create_Connection returns status 0 handle 0x0001 |
 | CI | `host-tests` run #237 on `ca343b4` (last code commit): success |
 | Host tests | `test_deploy.py` 52/52; cmd-channel, m6-gate, power-profile, install-preflight, release-packaging, m6-update, ota-guard all ok |
-| Zombie fix | `927f07a`: dead `/m6-ready-ui` fork removed; 0 zombies 20 s into a session, CI #238 host+cross success, deployed as production `b35d4b83` |
+| Zombie fix | `927f07a`: dead `/m6-ready-ui` fork removed. Acceptance met: 0 zombies across 16 consecutive sessions (10 + 5 + 1 runs), frames to 800, playback intact. CI #238 host+cross success. Production `b35d4b83`, previous kept as `rockbox.m6.bak-01099ef6`. |
 | `proof_ok()` | present and strict: exact sha+size, display_ready=1, frames>=1, audio_started=1, controls=pass, soak>=30 |
 
 Open, and each needs a decision rather than more probing:
