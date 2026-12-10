@@ -11538,8 +11538,12 @@ static void sloppy_run(void)
         if (bl_loops == 2 && !ui_drawn)
         {
             ui_drawn = 1;
-            static const char *const argv[] = { "/m6-ready-ui", NULL };
-            if (!fork()) { execv(argv[0], (char *const *)argv); _exit(127); }
+            /* The old /m6-ready-ui hook is gone: nothing creates that file, the
+             * exec always failed with _exit(127), and the player runs as PID 1
+             * of its own pid namespace, so the unreaped child could never be
+             * re-parented away and stayed a zombie for the whole session.
+             * Readiness is already reported by M6_DISPLAY_READY and
+             * M6_PRESENT, which the launcher and the logs actually use. */
         }
         uint32_t lap_us[5] = { 0 };
 #define LAP(i) do { uint64_t t_ = sl_perf_now_us(); lap_us[i] += (uint32_t)(t_ - lap_at); lap_at = t_; } while (0)
