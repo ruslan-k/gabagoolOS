@@ -15,6 +15,10 @@ exec >>"$LOG" 2>&1
 # so a rollback can hand control back to BusyBox init instead of parking forever.
 m6_hold() { while :; do sleep 60; done; }
 m6_deploy_hold() {
+    # Release the gate's inherited locks before parking: holding them here
+    # would deadlock the deployment that asked the player to stop.
+    exec 8>&- 2>/dev/null || :
+    exec 9>&- 2>/dev/null || :
     echo GABA_NATIVE_DEPLOY_STOPPED
     while [ -e "$DEPLOY_STOP" ]; do sleep 1; done
     echo GABA_NATIVE_DEPLOY_RELEASED
@@ -40,6 +44,24 @@ m6_stop_player() {
     while [ "$n" -lt 10 ] && [ -e "/proc/$only/cmdline" ]; do sleep 1; n=$((n + 1)); done
     if [ -e "/proc/$only/cmdline" ]; then kill -KILL "$only" 2>/dev/null || true; fi
     return 0
+}
+# wait(1) cannot notice the deploy stop file.  Poll the launcher instead, and
+# ask it to finish as soon as a deployment starts.  The caller still reaps it.
+m6_wait_player() {
+    pid=$1
+    while kill -0 "$pid" 2>/dev/null; do
+        if [ -e "$DEPLOY_STOP" ]; then
+            echo "GABA_NATIVE_DEPLOY_STOP_PLAYER pid=$pid"
+            kill -TERM "$pid" 2>/dev/null || :
+            n=0
+            while [ "$n" -lt 10 ] && kill -0 "$pid" 2>/dev/null; do sleep 1; n=$((n + 1)); done
+            kill -KILL "$pid" 2>/dev/null || :
+            break
+        fi
+        sleep 1
+    done
+    if wait "$pid"; then rc=0; else rc=$?; fi
+    return "$rc"
 }
 # An armed power latch (exit 80/81) keeps respawn from restarting the player
 # even while the smoke gate is still set.
@@ -118,7 +140,7 @@ while [ "$i" -le 60 ]; do
         mv -f "$READY.new" "$READY"
         sync
         echo "GABA_NATIVE_FIRST_FRAME launcher=$pid"
-        if wait "$pid"; then rc=0; else rc=$?; fi
+        m6_wait_player "$pid"; rc=$?
         if [ -e "$DEPLOY_STOP" ]; then
             rm -f /run/m6-boot-accepted /etc/m6-boot-accepted "$READY"
             sync
@@ -144,7 +166,7 @@ if kill -0 "$pid" 2>/dev/null; then
     done
     if kill -0 "$pid" 2>/dev/null; then kill -KILL "$pid" 2>/dev/null || true; fi
 fi
-if wait "$pid"; then rc=0; else rc=$?; fi
+m6_wait_player "$pid"; rc=$?
 # A requested deployment stop is not a playback exit and must not reach power.
 if [ -e "$DEPLOY_STOP" ]; then
     rm -f /run/m6-boot-accepted /etc/m6-boot-accepted "$READY"

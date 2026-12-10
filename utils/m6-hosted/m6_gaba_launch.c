@@ -772,8 +772,8 @@ int main(int argc,char **argv) {
         struct stat st;struct statvfs fs;
         if(stat("/dev/mem",&st)==0 || stat("/dev/mmcblk0",&st)==0)fail("raw device exposed");
         if(statvfs("/sys",&fs)<0 || !(fs.f_flag&ST_RDONLY))fail("sys not readonly");
-        if(statvfs("/run/ws",&fs)<0)fail("wifi ctrl statvfs");
-        if(access("/run/ws",W_OK)<0)fail("wifi ctrl not writable");
+        /* /run/ws is intentionally not handed to the player any more;
+           Wi-Fi goes through the req/res bind mounts above. */
         if(statvfs("/proc",&fs)<0 || !(fs.f_flag&ST_RDONLY))fail("proc not readonly");
         if(statvfs("/sys/class/backlight/pwm_backlight/brightness",&fs)<0 || !(fs.f_flag&ST_RDONLY))fail("brightness mount writable");
         if(fcntl(M6_BRIGHTNESS_FD,F_GETFL)<0 ||

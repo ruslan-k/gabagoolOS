@@ -94,6 +94,8 @@ if [ "$TOPMODE" = prod ]; then
 fi
 
 NAMES="rockbox.m6 m6-gaba-launch m6-gabagool.sh"
+PREPARED=$here/prepared
+PROOF=$here/proof
 CLEAR_POWER=${M6_DEPLOY_CLEAR_POWER-0}
 ROLLBACK_ONLY=${M6_DEPLOY_ROLLBACK_ONLY-0}
 DEBUG_STDERR=${M6_DEPLOY_DEBUG_STDERR-0}
@@ -218,6 +220,17 @@ live_ok() {  # $1 = manifest; true only when all three targets hold its digests
         [ "$got" = "$want" ] || return 1
     done
     return 0
+}
+
+prepared_ok() {
+    # Explicit maintenance transition written by prepare; it prevents a stale
+    # INSTALLING state from being adopted by an unrelated start.
+    [ -s "$PREPARED" ] || return 1
+    p_old=$(sed -n '1p' "$PREPARED") || return 1
+    p_new=$(sed -n '2p' "$PREPARED") || return 1
+    [ -n "$p_old" ] && [ -n "$p_new" ] &&
+        [ "$p_old" = "$(hash "$here/old.sha256")" ] &&
+        [ "$p_new" = "$(hash "$here/new.sha256")" ]
 }
 
 # Stage a verified copy beside each target so the swap window is a rename only.
@@ -346,9 +359,12 @@ supervise() {  # $1 = absolute deadline in monotonic seconds
             echo DEPLOY_ACCEPT_REFUSED_ROLLBACK_ONLY
         fi
         # The request file is untrusted; CLI refusal alone cannot block prod accept.
-        if [ "$TOPMODE" != prod ] && [ "$ROLLBACK_ONLY" = 0 ] && [ -e "$here/accept.req" ] && [ "$(now)" -lt "$deadline" ] &&
+        if [ "$ROLLBACK_ONLY" = 0 ] && [ -e "$here/accept.req" ] && [ "$(now)" -lt "$deadline" ] &&
            { [ "$(st)" = ACTIVE ] || [ "$(st)" = ARMED ]; }; then
-            if live_ok "$here/new.sha256"; then
+            if [ "$TOPMODE" = prod ] && ! proof_ok; then
+                echo DEPLOY_ACCEPT_PROOF_REQUIRED
+                rm -f "$here/accept.req"
+            elif live_ok "$here/new.sha256"; then
                 # The gate needs the new committed digest on the persistent
                 # filesystem before ACCEPTED permits any new player launch.
                 if publish_committed "$here/new.sha256" && set_st ACCEPTED; then
@@ -360,10 +376,11 @@ supervise() {  # $1 = absolute deadline in monotonic seconds
                 echo DEPLOY_STATE_UNVERIFIED
                 restore_originals && return 1
                 return 1
+            else
+                echo DEPLOY_ACCEPT_HASH_MISMATCH
+                restore_originals && return 1
+                return 1
             fi
-            echo DEPLOY_ACCEPT_HASH_MISMATCH
-            restore_originals && return 1
-            return 1
         fi
         if live_ok "$here/new.sha256"; then
             [ "$(st)" = ARMED ] && { set_st ACTIVE || { echo DEPLOY_STATE_UNVERIFIED; restore_originals; return 1; }; }
@@ -411,6 +428,48 @@ recover() {
     return "$rc"
 }
 
+# A deliberately reversible maintenance transition.  It publishes INSTALLING
+# and STOP but does not touch a target; the gate may then release its locks.
+prepare() {
+    take_lock || return 1
+    case $(st) in
+        RESTORED|ACCEPTED) ;;
+        *) release_lock; fail "prepare needs a terminal state (state=$(st))" ;;
+    esac
+    manifest_bad "$here/old.sha256" old && { release_lock; fail "old manifest"; }
+    manifest_bad "$here/new.sha256" new && { release_lock; fail "new manifest"; }
+    [ "$(hash "$here/committed.sha256")" = "$(hash "$here/old.sha256")" ] ||
+        { release_lock; fail "committed triple is not the old snapshot"; }
+    live_ok "$here/old.sha256" || { release_lock; fail "targets are not the originals"; }
+    set_st INSTALLING || { release_lock; fail "state not durable"; }
+    make_stop || { release_lock; fail "stop not durable"; }
+    ( hash "$here/old.sha256"; hash "$here/new.sha256" ) > "$here/prepared.tmp" || {
+        release_lock; fail "cannot write prepared marker"; }
+    durable && mv -f "$here/prepared.tmp" "$PREPARED" && durable &&
+        [ -s "$PREPARED" ] || { release_lock; fail "prepared marker not durable"; }
+    sync
+    echo DEPLOY_PREPARED
+    release_lock
+    return 0
+}
+
+rollback() {
+    take_lock || return 1
+    case $(st) in
+        ACCEPTED|ACTIVE|ARMED) ;;
+        *) release_lock; fail "rollback needs a held new triple (state=$(st))" ;;
+    esac
+    manifest_bad "$here/old.sha256" old && { release_lock; fail "old manifest"; }
+    [ "$(hash "$here/committed.sha256")" = "$(hash "$here/new.sha256")" ] ||
+        { release_lock; fail "committed triple is not the new snapshot"; }
+    live_ok "$here/new.sha256" || { release_lock; fail "live triple is not the new snapshot"; }
+    own_exec=0
+    restore_originals
+    rc=$?
+    release_lock
+    return "$rc"
+}
+
 run_session() {  # $1 = seconds, $2 = rollback-only
     ROLLBACK_ONLY=${M6_DEPLOY_ROLLBACK_ONLY-0}
     [ "${2-}" = rollback-only ] && ROLLBACK_ONLY=1
@@ -431,7 +490,12 @@ run_session() {  # $1 = seconds, $2 = rollback-only
     [ "$committed_hash" = "$old_hash" ] ||
         { release_lock; fail "old snapshot differs from committed triple"; }
     if [ "$TOPMODE" = prod ]; then
-        case $(st) in RESTORED|ACCEPTED) ;; *) release_lock; fail "production session not terminal" ;; esac
+        case $(st) in
+            RESTORED|ACCEPTED) ;;
+            INSTALLING)
+                prepared_ok || { release_lock; fail "unprepared INSTALLING state"; } ;;
+            *) release_lock; fail "production session not terminal" ;;
+        esac
     fi
     live_ok "$here/committed.sha256" || { release_lock; fail "targets are not the originals"; }
     durable || { release_lock; fail "snapshot not durable"; }
@@ -470,10 +534,31 @@ run_session() {  # $1 = seconds, $2 = rollback-only
     return "$rc"
 }
 
+proof_ok() {
+    # Production acceptance is a separate permission from a hash match.  A
+    # proof is emitted by the candidate runner after real playback; a stale or
+    # different artifact is rejected here, and the target is rehashed again by
+    # the supervisor's committed manifest before any launch.
+    [ -s "$PROOF" ] || return 1
+    p_sha=$(awk -F= '$1 == "artifact_sha256" { print $2; exit }' "$PROOF")
+    p_size=$(awk -F= '$1 == "artifact_size" { print $2; exit }' "$PROOF")
+    p_display=$(awk -F= '$1 == "display_ready" { print $2; exit }' "$PROOF")
+    p_frames=$(awk -F= '$1 == "frames" { print $2; exit }' "$PROOF")
+    p_audio=$(awk -F= '$1 == "audio_started" { print $2; exit }' "$PROOF")
+    p_controls=$(awk -F= '$1 == "controls" { print $2; exit }' "$PROOF")
+    p_soak=$(awk -F= '$1 == "soak_seconds" { print $2; exit }' "$PROOF")
+    [ "$p_sha" = "$(want_of "$here/new.sha256" rockbox.m6)" ] &&
+        [ "$p_size" = "$(wc -c < "$here/new/rockbox.m6")" ] &&
+        [ "$p_display" = 1 ] && [ "${p_frames:-0}" -ge 1 ] &&
+        [ "$p_audio" = 1 ] && [ "$p_controls" = pass ] &&
+        [ "${p_soak:-0}" -ge 30 ]
+}
+
 accept() {
     [ $# -eq 1 ] || fail "accept needs a commit id"
-    # shortcut: ACTIVE proves hashes, not playback; enable production accept only after live candidate validation exists.
-    [ "$TOPMODE" != prod ] || fail "production accept disabled: candidate has no runtime proof"
+    if [ "$TOPMODE" = prod ]; then
+        proof_ok || fail "production accept requires exact candidate runtime proof"
+    fi
     [ "$(st)" = ACTIVE ] || fail "not ACTIVE (state=$(st))"
     [ -e "$here/accept.req" ] && fail "accept already requested"
     (printf '%s\n' "$1" > "$here/accept.req.tmp") &&
@@ -521,10 +606,12 @@ export CALLER_CWD
 case "${1-}" in
     start) run_session "${2-$BUDGET}" "${3-}" ;;
     daemon) ( run_session "${2-$BUDGET}" ) & echo "DEPLOY_DAEMON_PID $!" ;;
+    prepare) prepare ;;
+    rollback) rollback ;;
     accept) shift; accept "$@" ;;
     restore) request_restore ;;
     recover) recover ;;
     check) check_only ;;
     status) status ;;
-    *) echo "usage: $0 start [budget]|daemon [budget]|accept <commit>|restore|recover|check|status"; exit 2 ;;
+    *) echo "usage: $0 start [budget]|daemon [budget]|prepare|rollback|accept <commit>|restore|recover|check|status"; exit 2 ;;
 esac

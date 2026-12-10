@@ -6,6 +6,7 @@ PATH=/bin:/sbin:/usr/bin:/usr/sbin
 SUP=/etc/m6-gabagool.sh
 EXEC=/run/m6-player-exec.lock
 DEPLOY=/run/m6-deploy.lock
+STOP=/run/m6-deploy-stop
 SESSION=/data/m6-deploy/prod
 START=/run/m6-brain.start
 LOG=/data/m6-gate.log
@@ -42,12 +43,24 @@ committed_ok() {
 
 command -v flock >/dev/null 2>&1 || { say 'flock missing'; while :; do sleep 30; done; }
 while :; do
+    if [ -e "$STOP" ]; then
+        say 'stop requested; not starting a player'
+        sleep 5
+        continue
+    fi
     exec 8>>"$DEPLOY"
     if flock -s -n 8; then
         exec 9>>"$EXEC"
         # Never block on EXEC while holding shared DEPLOY: a deployer may hold
         # EXEC and need exclusive DEPLOY, which would deadlock both parties.
         if flock -x -n 9; then
+            if [ -e "$STOP" ]; then
+                say 'stop requested while acquiring locks'
+                exec 9>&-
+                exec 8>&-
+                sleep 5
+                continue
+            fi
             if committed_ok; then
                 now=$(cut -d' ' -f1 /proc/uptime); now=${now%.*}
                 (printf 'supervisor %s\n' "$now" > "$START.tmp") &&

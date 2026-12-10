@@ -441,41 +441,75 @@ void sl_net_share_stop(void) {}
 #ifdef FIIO_M6_LINUX
 /* The player only ever has the two bind-mounted directories below; it cannot
  * run wpa_cli itself, because its client socket would land in the player's own
- * /tmp where the supplicant (another mount namespace) can never answer. */
+ * /tmp where the supplicant (another mount namespace) can never answer. The
+ * broker outside the sandbox is the only wpa_cli caller; see
+ * utils/m6-native/m6-wifi-broker.sh. Args travel as files a2/a3/a4 inside the
+ * request dir, so quoted SSIDs/PSKs need no dir-name encoding. One request at
+ * a time: a single shared reply file cannot serve two callers. */
 #define WIFI_REQ "/run/wifi/req"
 #define WIFI_RES "/run/wifi/res/reply"
 
 static int wpa(char *out, size_t cap, const char *a1, const char *a2, const char *a3, const char *a4)
 {
     static unsigned seq;
-    char req[64], reply[4096];
-    unsigned id = (unsigned)time(NULL) * 100 + (seq++ % 100);
+    static const unsigned pid = (unsigned)getpid();
+    static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
+    char dir[64], path[96], reply[4096];
+    unsigned id;
     FILE *f;
-    int i;
+    int i, rc = -1;
+    const char *args[3] = { a2, a3, a4 };
 
-    if (!a1) return -1;
-    snprintf(req, sizeof req, WIFI_REQ "/%u.%s", id, a1);
-    if (mkdir(req, 0700) < 0) return -1;
-
-    /* The broker rewrites the reply atomically, so a short read is safe to retry;
-     * the id line ties the answer to this request. */
-    for (i = 0; i < 60; i++) {
-        size_t n = 0;
-        if ((f = fopen(WIFI_RES, "r"))) {
-            n = fread(reply, 1, sizeof reply - 1, f);
-            fclose(f);
-        }
-        reply[n] = '\0';
-        if (n && !strncmp(reply, "id=", 3) && (unsigned)atoi(reply + 3) == id) {
-            const char *body = strchr(reply, '\n');
-            if (body) {
-                snprintf(out, cap, "%s", body + 1);
-                return 0;
+    if (!a1 || !out || !cap) return -1;
+    pthread_mutex_lock(&lock);
+    id = (pid << 16) ^ (++seq * 2654435761u >> 8);
+    if (!id) id = ++seq;
+    snprintf(dir, sizeof dir, WIFI_REQ "/%u.%s", id, a1);
+    if (mkdir(dir, 0700) == 0)
+    {
+        for (i = 0; i < 3; i++)
+        {
+            if (!args[i]) continue;
+            snprintf(path, sizeof path, "%s/a%d", dir, i + 2);
+            if ((f = fopen(path, "w")))
+            {
+                fputs(args[i], f);
+                fclose(f);
             }
         }
-        usleep(250000);
+        /* Broker polls every second; 3 s bounds a status read on the UI thread. */
+        for (i = 0; i < 24 && rc != 0; i++)
+        {
+            size_t n = 0;
+            if ((f = fopen(WIFI_RES, "r")))
+            {
+                n = fread(reply, 1, sizeof reply - 1, f);
+                fclose(f);
+            }
+            reply[n] = '\0';
+            if (n && !strncmp(reply, "id=", 3) && (unsigned)atoi(reply + 3) == id)
+            {
+                const char *body = strchr(reply, '\n');
+                if (body)
+                {
+                    snprintf(out, cap, "%s", body + 1);
+                    rc = 0;
+                }
+            }
+            if (!rc) break;
+            usleep(125000);
+        }
+        /* Best-effort cleanup if the broker never claimed the request. */
+        for (i = 0; i < 3; i++)
+        {
+            if (!args[i]) continue;
+            snprintf(path, sizeof path, "%s/a%d", dir, i + 2);
+            unlink(path);
+        }
+        rmdir(dir);
     }
-    return -1;
+    pthread_mutex_unlock(&lock);
+    return rc;
 }
 
 static bool wpa_ready(void)

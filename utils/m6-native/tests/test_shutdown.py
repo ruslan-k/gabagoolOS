@@ -195,11 +195,16 @@ class ShutdownTest(unittest.TestCase):
                 'sync() { :; }\n'
                 'sleep() { :; }\n'
                 'wait() { test -n "$1" && return "$code"; }\n'
+                # The loop now reaps through m6_wait_player and captures its
+                # status with rc=$?, so the mock returns it like the real one.
+                'm6_wait_player() { if wait "$1"; then rc=0; else rc=$?; fi; return "$rc"; }\n'
                 'chmod() { :; }\n'
                 'm6_hold() { :; }\n'
                 'm6_power_request() { echo "HANDOFF=$1"; }\n')
         script = mock + loop + 'echo "HANDOFF=$?"\n'
-        result = subprocess.run(['/bin/sh', '-eu', '-c', script],
+        # The real script captures m6_wait_player's status with rc=$?; -e here
+        # would end the fixture before the loop's exit "$rc" is reached.
+        result = subprocess.run(['/bin/sh', '-u', '-c', script],
                                 capture_output=True, text=True, timeout=5)
         self.assertEqual(result.returncode, 80, result.stderr)
         self.assertIn('GABA_NATIVE_FIRST_FRAME launcher=123', result.stdout)
@@ -219,6 +224,7 @@ class ShutdownTest(unittest.TestCase):
                 'LOG=/dev/null; '
                 # The only wait in this fixture is the pre-loop reap at exit.
                 'wait() { test -n "$1" && return 0; }; m6_hold() { exit 1; }; '
+                'm6_wait_player() { if wait "$1"; then rc=0; else rc=$?; fi; return \"$rc\"; }; '
                 'm6_power_request() { :; }; m6_deploy_hold() { exit 1; }; '
                 # The harness owns fixture cleanup, not the supervisor under test.
                 'kill() { return 0; }; ')

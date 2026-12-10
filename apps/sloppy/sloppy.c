@@ -9249,6 +9249,10 @@ static int cmd_tap_x, cmd_tap_y;     /* where the injected contact is, for its l
 /* The press is already queued; the release goes a frame later, the way a
  * real contact reaches the button thread (a press and release in one pass
  * is read as nothing: proved on the M6, 2026-12-06). */
+#ifdef SIMULATOR
+/* No evdev to inject into; the simulator drives touches itself. */
+void touchscreen_inject(int x, int y, bool down) { (void)x; (void)y; (void)down; }
+#endif
 static void sl_cmd_tap_release(void)
 {
     if (!sl_cmd_tap_at) return;
