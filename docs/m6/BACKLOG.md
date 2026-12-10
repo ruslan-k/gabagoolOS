@@ -918,8 +918,35 @@ Diagnosis was possible only after the tap was made to report through `sl_log`
 (the log that demonstrably works) -- there is no `gdb` on this device, and
 separate state files were unreachable for the same VFS reason as the FIFO.
 
-**Next action:** point BTstack's `produce_audio()` at `/usr/data/m6-bt-pcm`
-instead of its sine generator, then verify the tone reaches the speaker.
+**Next action:** none -- the chain is closed.
+
+### End-to-end confirmed: the player's music plays on the speaker (2026-12-11)
+
+BTstack's `produce_audio()` reads `/usr/data/m6-bt-pcm` and falls back to its
+sine generator only when the FIFO has nothing. Run on the device:
+
+```
+hci_init_done -> HCI_STATE_WORKING
+Device found: 50:5E:5C:2D:4C:02
+pairing complete, status 00
+A2DP signaling connection established
+Received SBC codec configuration, sampling frequency 44100
+Stream established
+A2DP Source: PCM tap attached
+```
+
+The owner confirmed hearing **the track from the player**, not the test tone.
+
+Two device facts this depends on, both non-obvious:
+
+- **`/dev/scsc_h4_0` does not survive a boot.** The Linux root's `/dev` is a
+  tmpfs that starts empty, so the node has to be made every session:
+  `mknod /proc/<pid>/root/dev/scsc_h4_0 c 246 0` (major 246 is the SEC S610
+  HCI device). Without it: `scsc open failed: 2` and the whole stack exits.
+- **The FIFO must be made in `/data/m6-candidate-data`**, the directory the
+  player mounts at `/usr/data`, not through `chroot` or `/proc/<pid>/root`.
+
+**Status: DONE.** Reopen only on a demonstrated regression.
 
 The tap code is in the tree but is not wired to anything that works. It must not
 be mistaken for a working feature: it writes nothing.
