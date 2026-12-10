@@ -434,7 +434,27 @@ Measured, after a bad restart left the panel with no player:
   Wait for `pidof` to go empty and the PCM status to drop the old owner first.
 - The player is `comm=m6ui` while `ps` shows it as `libc.so`; look for both.
 
-**Next: run the play test in a debug session (`M6_CMD=1`), never in production.**
+**Correction: `M6_CMD=1` cannot work through the launcher.** `m6_gaba_launch.c:756`
+does `unsetenv("M6_CANDIDATE"); unsetenv("M6_CMD");` on every start and then sets
+`M6_CANDIDATE=1` only for a `--player=` session. So exporting M6_CMD, or
+`setsid env M6_CMD=1 autostart.sh`, both lose the variable at the exec. The only
+path that opens the command channel is a candidate session:
+
+    /data/local/br/m6-gaba-launch --player=opt/gabagool/rockbox.m6 --timeout=600
+
+The path must be **relative to ROOT** (`opt/gabagool/...`), because the launcher
+does `snprintf(player_path, ROOT"/%s", player)` and refuses an absolute one with
+"expected Gabagool binary".
+
+**Damage from restarting the session by hand.** Killing the launcher leaves the
+bind mount at `/data/mnt/sd_0` empty, and the next player then refuses to start
+with `M6: FAT32 microSD not mounted at /data/mnt/sd_0; refusing to start`. The
+mount is rebuilt by a normal `autostart.sh` start, and it is visible only inside
+the player's mount namespace (`/proc/<pid>/root/data/mnt/sd_0`), so an outer
+`ls` shows an empty directory even when the player has the card. `pkill -f
+m6-gaba-launch` also matches the adb shell running it and kills the caller.
+
+**Next: run the play test as that candidate session; production is normal.**
 
 ### Pairing works: connection established, handle 0x0001
 
