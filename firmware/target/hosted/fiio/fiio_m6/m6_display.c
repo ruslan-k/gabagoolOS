@@ -33,6 +33,11 @@ struct m6_display {
     /* frame pacing, 1 ms buckets to 64: what the panel actually got */
     unsigned hist[64];
     unsigned long long worst_us, last_us;
+    /* Where the slow frames go. Wall time inside retire() is the fence wait:
+     * if slow frames hold long polls, the display is the one not freeing the
+     * buffer; if the polls are short, the stall is somewhere else. */
+    unsigned long long retire_us, retire_worst;
+    unsigned retire_n, retire_long;      /* long = 2 ms or more */
 };
 
 /* The vendor ioctl returns 0 to mean "no fence", not -1, and 0 is a live
@@ -45,8 +50,26 @@ static int fence_take(int fd) {
     return fd;
 }
 
-static int retire(struct surface *s) {
+static int retire_locked(struct surface *s);
+
+static int retire(struct m6_display *d, struct surface *s) {
     if (s->fence < 0) return 0;
+    struct timespec t0, t1;
+    clock_gettime(CLOCK_MONOTONIC, &t0);
+    int rc = retire_locked(s);
+    clock_gettime(CLOCK_MONOTONIC, &t1);
+    /* Signed: tv_nsec alone goes negative when the second rolls over. */
+    long long dt = (long long)(t1.tv_sec - t0.tv_sec) * 1000000ll
+                 + (long long)(t1.tv_nsec - t0.tv_nsec) / 1000ll;
+    if (dt < 0) dt = 0;
+    d->retire_us += (unsigned long long)dt;
+    d->retire_n++;
+    if ((unsigned long long)dt > d->retire_worst) d->retire_worst = (unsigned long long)dt;
+    if (dt >= 2000) d->retire_long++;
+    return rc;
+}
+
+static int retire_locked(struct surface *s) {
     char path[64], name[128];
     snprintf(path,sizeof path,"/proc/self/fd/%d",s->fence);
     ssize_t n=readlink(path,name,sizeof name-1);
@@ -76,11 +99,12 @@ int m6_display_close(struct m6_display *d) {
         struct m6_win_config_data off;memset(&off,0,sizeof off);off.fence=off.fd_odma=-1;
         if(ioctl(d->fb,M6_IOCTL_WIN_CONFIG,&off)<0) {perror("M6 disable");d->failed=1;}
         off.fence=fence_take(off.fence);
-        if(off.fence>0) {struct surface tmp={.fence=off.fence};if(retire(&tmp)<0){close(off.fence);d->failed=1;}}
+        if(off.fence>0) {struct surface tmp={.fence=off.fence};{static struct m6_display sink;if(retire(&sink,&tmp)<0){close(off.fence);d->failed=1;}}}
     }
     for(int i=0;i<2;i++) {
         int pending=d->s[i].fence>=0;
-        if(retire(&d->s[i])<0 && d->s[i].fence>=0) {close(d->s[i].fence);d->failed=1;}
+        static struct m6_display sink2;
+        if(retire(&sink2,&d->s[i])<0 && d->s[i].fence>=0) {close(d->s[i].fence);d->failed=1;}
         else if(pending)++d->retired;
         if(d->s[i].pixels!=MAP_FAILED && munmap(d->s[i].pixels,BYTES)<0)d->failed=1;
         if(d->s[i].fd>=0)close(d->s[i].fd);
@@ -141,7 +165,7 @@ static int present(struct m6_display *d) {
     config.fence=fence_take(config.fence);
     s->fence=config.fence;
     if(d->active>=0) {
-        retire(&d->s[d->active]);   /* best effort: a dead fence is not fatal */
+        retire(d,&d->s[d->active]);   /* best effort: a dead fence is not fatal */
         ++d->retired;
     }
     d->active=index;
@@ -168,12 +192,14 @@ static int present(struct m6_display *d) {
     }
     if(d->frames==1 || d->frames%100==0)
     {
-        fprintf(stderr,"M6_PRESENT frames=%u h<16=%lu h16=%lu h17=%lu h33=%lu h50=%lu worst_us=%llu\n",
+        fprintf(stderr,"M6_PRESENT frames=%u h<16=%lu h16=%lu h17=%lu h33=%lu h50=%lu worst_us=%llu retire_avg=%llu retire_worst=%llu retire_long=%u/%u\n",
                 d->frames,
                 d->hist[1]+d->hist[2]+d->hist[3]+d->hist[5]+d->hist[6]+d->hist[7]+d->hist[8]+
                 d->hist[9]+d->hist[10]+d->hist[11]+d->hist[12]+d->hist[13]+d->hist[14]+d->hist[15],
                 d->hist[16], d->hist[17], d->hist[33], d->hist[50],
-                (unsigned long long)d->worst_us);
+                (unsigned long long)d->worst_us,
+                d->retire_n ? d->retire_us / d->retire_n : 0ull,
+                d->retire_worst, d->retire_long, d->retire_n);
     }
     return 0;
 }
