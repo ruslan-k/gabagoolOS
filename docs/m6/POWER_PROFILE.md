@@ -1,6 +1,45 @@
 # Power profiling on the FiiO M6
 
-Status: **comparative feature ranking NOT VALIDATED as of 2026-12-11. See below.**
+Status: **unplugged mid-SOC discharge matrix & 4 power optimizations verified on hardware (2026-12-11); fine (<10 mA) comparative feature ranking remains NOT VALIDATED without an inline ammeter (`M6-B1b`).**
+
+## 2026-12-11 — Unplugged Discharge Matrix & Power Optimizations (Verified on Hardware)
+
+Four hardware/runtime power optimizations were implemented and verified on battery (`Discharging`, mid-SOC 87%→65%, `sec-fuelgauge/current_now` + `voltage_now`, zero USB charging) comparing production baseline `401fec94` (`power-baseline-v2.csv`, SOC 98→94%) against candidate `8263f254` (`power-after-v1.csv` SOC 87→84%, `power-after-v2.csv` SOC 73→69%, `power-after-v3-lit.csv` SOC 67→65%):
+
+1. **MIPI-DSI / DECON panel power-down (`HAVE_LCD_ENABLE` + `m6_display_blank()`):** calls `FB_BLANK_POWERDOWN` on screen off and `FB_BLANK_UNBLANK` on wake. Verified via `/proc/interrupts` line 239 (`14800000.dsim`): `dsim_delta = 0` across every dark state (`bl_power=4`), vs ~60 Hz (~3600/min) when lit.
+2. **ESS ES9018Q2C DAC idle release (`pcm-m6.c`):** closes `/dev/snd/pcmC0D0p` after 3 s idle (`M6 pcm: idle release (ES9018 shutdown)`), driving `Playback Left/Right mute On` and `pcm=closed` instead of holding `SETUP` indefinitely; resumes cleanly to `RUNNING` on play (`ALIVE_AFTER_3X_BLANK=YES`).
+3. **Dark-screen UI loop throttle (`apps/sloppy/sloppy.c`):** lowers dark-mode idle cap from `HZ/10` (10 Hz) to `HZ/4` (4 Hz) when tap-to-wake is off.
+4. **Adaptive Wi-Fi broker (`utils/m6-native/m6-wifi-broker.sh`):** 1 s idle sleep after 25-tick burst, sweeping stale request dirs every 30 ticks instead of every cycle.
+
+### Before (`401fec94`) vs After (`8263f254`) — Unplugged `sec-fuelgauge`
+
+| Mode | Before `401fec94` mean (med) | After `8263f254` mean (med) | Power (after) | Notes / Verification |
+|---|---|---|---|---|
+| OS floor (no player, screen off) | −64.7 (−55.0) mA | −43.8 (−44.0) mA | −176 mW | `A0_NOPLAYER_SCR_OFF`, `dsim=0` |
+| **Idle, screen off** | **−135.8 (−130.5) mA** | **−54.0 (−45.0) mA** | **−216 mW** | **−81.8 mA (−60%)**; `pcm=closed`, `dsim=0` (+10 mA over OS floor) |
+| **Play MP3, screen off (Wi-Fi ON)** | **−135.5 (−133.5) mA** | **−105.0 (−85.0) mA** *(settled −72..−92)* | −304..−408 mW | `V2_PLAY_MP3_SCR_OFF`, `dsim=0`, `pcm=RUNNING` (sample 1 lag after LVGL stress) |
+| **Play MP3, screen off (Wi-Fi OFF)** | **−126.2 (−116.0) mA** | **−63.8 (−63.0) mA** | **−249 mW** | **−62.4 mA (−49%)**; `wifi=down`, `Floor1.mp3 pos=109545`, `dsim=0` |
+| Play FLAC, screen off (Wi-Fi ON) | — | −74.8 (−68.0) mA | −291 mW | `zz-bench.flac` (160 s), `dsim=0`, `pcm=RUNNING` |
+| Play Ogg Vorbis, screen off (Wi-Fi ON) | — | −65.8 (−63.5) mA | −256 mW | `zz-bench.ogg` (160 s), `dsim=0`, `pcm=RUNNING` |
+| Play M4A/AAC, screen off (Wi-Fi ON) | — | −65.5 (−57.5) mA | −255 mW | `zz-bench.m4a` (160 s), `dsim=0`, `pcm=RUNNING` |
+| Play MP3 + 10-band EQ + Meier crossfeed (scr off) | — | −70.8 (−64.0) mA | −275 mW | `dsim=0`, `pcm=RUNNING` |
+| **BT ON idle, screen off** | **−167.2 (−170.5) mA** | **−86.8 (−86.0) mA** | **−346 mW** | **−80.4 mA (−48%)**; `pcm=closed`, `dsim=0` |
+| BT ON play, screen off | −170.2 (−164.5) mA | −147.2 (−135.5) mA | −585 mW | `dsim=0`, `pcm=RUNNING` |
+| Idle, screen 50% (`br=128`) | −211.8 (−207.5) mA | −223.7 (−223.0) mA | −861 mW | `V3_IDLE_SCR_50`, `dsim=2695/45s`, `scr=on` |
+| Play MP3, screen 25% (`br=64`) | — | −206.7 (−194.0) mA | −796 mW | `V3_PLAY_MP3_SCR_25`, `dsim=2698/45s`, `scr=on` |
+| Play MP3, screen 50% (`br=128`) | −210.5 (−209.5) mA | −226.7 (−226.0) mA | −871 mW | `V3_PLAY_MP3_SCR_50`, `dsim=2697/45s`, `scr=on` |
+| Play MP3, screen 100% (`br=255`) | −303.8 (−305.0) mA *(idle)* | −319.3 (−313.0) mA | −1220 mW | `V3_PLAY_MP3_SCR_100`, `dsim=2697/45s`, `scr=on` |
+| Cold boot + library scan burst (30 s, `br=128`) | — | −283.0 (−283.0) mA | −1098 mW | `V2_COLD_SCAN_30S`, `dsim=1804/30s` |
+| Active LVGL redraws (1 Hz vol bar, lit) | — | −198.8 (−187.0) mA | −771 mW | `V2_LVGL_ACTIVE_SCR_50`, `dsim=3587/60s` |
+
+### Limits & Interpretation
+
+- Large hardware deltas are well above measurement noise and corroborated by kernel state (`dsim_delta=0`, `pcm=closed`, `bl_power=4`): display + backlight adds ~125–245 mA over screen-off playback, and DECON blanking + ES9018 idle shutdown cut screen-off idle by ~60% and screen-off playback by ~49%.
+- Fine deltas (<10 mA: FLAC vs Ogg vs AAC, 10-band EQ + crossfeed vs flat, Wi-Fi idle vs disconnected) sit inside `sec-fuelgauge` window variance and are **not** ranked as exact feature costs; comparative fine ranking stays gated on an inline ammeter/shunt (`M6-B1b`), and final endurance hours require a multi-hour discharge soak on the promoted production build.
+
+---
+
+## Historical 100% SOC telemetry audit (2026-12-11)
 
 Two measurements matter here and only one of them is trustworthy: a single
 absolute drain figure (the table further down) and a comparison *between*

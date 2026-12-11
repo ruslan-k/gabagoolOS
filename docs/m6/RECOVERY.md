@@ -1,8 +1,26 @@
 # Recovery on the FiiO M6
 
-Two independent paths exist. Use the first one that matches the symptom.
+Choose the path that matches how your FiiO M6 boots.
 
-## 1. The unit boots Linux but you want Android
+## 0. Hosted install (current default under stock Android + `/data/local/br`)
+
+GabagoolOS for FiiO M6 runs in userspace on `/data/local/` and never modifies the
+kernel, bootloader, DTB, recovery, `p28`, or `/system`.
+
+- **Return to stock FiiO Android immediately:** create the disable flag and reboot:
+  ```sh
+  # Over ADB:
+  adb shell 'su -c "touch /data/local/gabagool/disabled && reboot"'
+  # Or over Wi-Fi SSH (port 2222):
+  ssh -p 2222 root@<m6-ip> 'touch /data/local/gabagool/disabled && reboot'
+  ```
+- **Automatic boot recovery:** `hosted-autostart.sh` checks for `M6_PRESENT frames>=1`
+  during startup. If the player fails to come up, it automatically disables autostart
+  and restarts Android `surfaceflinger`.
+- **Restore a previous player binary:** copy `/data/local/br/opt/gabagool/rockbox.m6.bak`
+  back to `rockbox.m6`, verify `chown 0:0 && chmod 0755`, and confirm `sha256sum`.
+
+## 1. Legacy native Linux boot (`p28` / `/cache/compasos/root`)
 
 Normal boot chooses the default marker at `/etc/m6-gabagool-default` inside
 the internal root (`/cache/compasos/root`). With that file removed, the

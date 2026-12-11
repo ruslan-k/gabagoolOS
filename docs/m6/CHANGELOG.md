@@ -4,12 +4,32 @@ M6 versions use a stable `v<upstream>-m6` name; only a fully verified build is
 published. The alpha sections below are historical evidence of withdrawn
 pre-releases, not download links.
 
-## v1.6-m6
+## Unreleased (`sync/1.5-m6` — prepared rooted M6 candidate)
 
-Stable. See `MANIFEST.txt` in the package for the exact source commit and
-player sha256; `SHA256SUMS` verifies the artifact.
+Candidate build for prepared rooted FiiO M6 units (not a stock-device stable
+release while `M6-I1` remains blocked; see `docs/m6/RELEASE.md`). See
+`MANIFEST.txt` in candidate archives for exact commit and player sha256;
+`SHA256SUMS` verifies the artifact.
 
 Changed:
+- Power optimizations verified on unplugged FiiO M6 (`sec-fuelgauge` mid-SOC
+  87%→65%, `docs/m6/POWER_PROFILE.md`):
+  - MIPI-DSI / DECON panel power-down (`HAVE_LCD_ENABLE` + `m6_display_blank`
+    calling `FB_BLANK_POWERDOWN`/`FB_BLANK_UNBLANK`, verified `dsim_delta=0` in
+    dark mode).
+  - ESS ES9018Q2C idle shutdown (`pcm-m6.c`): closes `/dev/snd/pcmC0D0p` after
+    3 s idle (`pcm=closed`, DAC muted) and resumes cleanly on playback.
+  - Lower dark-screen UI loop cap (`HZ/10 → HZ/4` when tap-wake is off) and
+    adaptive Wi-Fi broker idle polling (`1 s` idle sleep after burst, periodic
+    stale request sweep).
+  - Measured impact vs `401fec94` baseline: screen-off idle −135.8 → −54.0 mA
+    (med −45.0 mA, −60%, +10 mA over OS floor); screen-off Wi-Fi-off playback
+    −126.2 → −63.8 mA (−49%); screen-off BT-on idle −167.2 → −86.8 mA (−48%).
+- `power-profile.sh`: fixed 3-digit zero-padding for `energy_mwh` (`0.010–0.099`)
+  and added `pwm_backlight` fallback for `scr_state`/`scr_bright`.
+- `docs/m6/RECOVERY.md`: documented hosted recovery (`/data/local/gabagool/disabled`,
+  `hosted-autostart.sh` automatic fallback, `rockbox.m6.bak` rollback) ahead of
+  the legacy native `p28` recovery path.
 - Bluetooth is a feature with a supervisor behind it: the switch starts and
   stops the A2DP source, the player's PCM reaches the stack, and picking a
   device in the list connects to *that* device rather than the last one written
@@ -38,13 +58,11 @@ Changed:
   launch pays no clock reads for it.
 
 Known limitations:
-- No per-feature battery figures. The gauge repeats to ±3 units over seconds
-  but moves 55-61 between identical states minutes apart, and a pinned core
-  moves it by 6, so no ranking is published and CPU time is not offered as
-  battery evidence. `docs/m6/POWER_PROFILE.md` has the numbers and the reopen
-  condition.
-- Not installable from a stock unit: `/cache` has 29408 KiB free against the
-  479 MiB an install needs, because the partition already holds the live root.
+- Fine (<10 mA) per-feature battery ranking is not validated without an inline
+  ammeter/shunt (`M6-B1b`), and final endurance hours after the 2026-12-11
+  optimizations still need a multi-hour discharge soak (`docs/m6/POWER_PROFILE.md`).
+- Not installable from a stock unrooted unit (`M6-I1`): `/cache` has 29408 KiB
+  free against the ~479 MiB hosted tree on `/data/local/br`.
 - Bluetooth and Wi-Fi share one radio; coexistence is unmeasured.
 
 ## v1.2.9-m6-alpha.5 - 2026-12-08
