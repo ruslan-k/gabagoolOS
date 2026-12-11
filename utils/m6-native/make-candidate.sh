@@ -44,19 +44,27 @@ case "$PLAYER" in
     *) PLAYER=$(cd "$(dirname "$PLAYER")" && pwd)/$(basename "$PLAYER") ;;
 esac
 
+# Read --provenance BEFORE clearing $stage so a provenance file inside $OUT/$VERSION is never deleted first
+PROV_TMP=""
+prov_status="not_supplied"
+if [ -n "$PROVENANCE" ]; then
+    [ -f "$PROVENANCE" ] || { echo "FAIL: --provenance file missing: $PROVENANCE" >&2; exit 2; }
+    PROV_TMP=$(mktemp "${TMPDIR:-/tmp}/m6-prov.XXXXXX")
+    cp "$PROVENANCE" "$PROV_TMP"
+    trap 'rm -f "$PROV_TMP"' EXIT HUP INT TERM
+fi
+
 stage=$OUT/$VERSION
 rm -rf "$stage"; mkdir -p "$stage"
 cp "$PLAYER" "$stage/rockbox.m6"
 sha=$(sha256sum "$stage/rockbox.m6" | cut -d' ' -f1)
 
-prov_status="not_supplied"
-if [ -n "$PROVENANCE" ]; then
-    [ -f "$PROVENANCE" ] || { echo "FAIL: --provenance file missing: $PROVENANCE" >&2; exit 2; }
-    prov_commit=$(sed -n 's/.*"source_commit"[[:space:]]*:[[:space:]]*"\([0-9a-f]\{40\}\)".*/\1/p' "$PROVENANCE" | head -n 1)
-    prov_sha=$(sed -n 's/.*"rootfs\/opt\/gabagool\/rockbox\.m6"[[:space:]]*:[[:space:]]*"\([0-9a-f]\{64\}\)".*/\1/p' "$PROVENANCE" | head -n 1)
+if [ -n "$PROV_TMP" ]; then
+    prov_commit=$(sed -n 's/.*"source_commit"[[:space:]]*:[[:space:]]*"\([0-9a-f]\{40\}\)".*/\1/p' "$PROV_TMP" | head -n 1)
+    prov_sha=$(sed -n 's/.*"rootfs\/opt\/gabagool\/rockbox\.m6"[[:space:]]*:[[:space:]]*"\([0-9a-f]\{64\}\)".*/\1/p' "$PROV_TMP" | head -n 1)
     [ "$prov_commit" = "$commit" ] || { echo "FAIL: provenance source_commit '$prov_commit' != HEAD '$commit'" >&2; exit 1; }
     [ "$prov_sha" = "$sha" ] || { echo "FAIL: provenance player sha256 '$prov_sha' != player '$sha'" >&2; exit 1; }
-    cp "$PROVENANCE" "$stage/PROVENANCE.json"
+    cp "$PROV_TMP" "$stage/PROVENANCE.json"
     prov_status="verified"
 fi
 

@@ -139,27 +139,29 @@ sh utils/m6-hosted/build-hosted-bundle.sh \
     --codecs-dir m6-arm-build/lib/rbcodec/codecs \
     --cc /path/to/toolchain/bin/arm-buildroot-linux-musleabihf-gcc \
     --build-dir m6-arm-build \
-    --out dist
+    --out dist/hosted
 ```
 
 Add `--ssh-target /path/to/buildroot/output/target` to include GPLv2 `busybox` and MIT `dropbear` in the bundle. For optional local Bluetooth A2DP backend compilation (BlueKitchen BTstack, excluded from GPLv2+ bundles due to BSD-3 clause 4), see `NOTICE.md` and `docs/m6/BLUETOOTH_LICENCE.md`.
 
 ### Packaging Single-Binary Archives with Build Provenance
 
+Keep single-binary outputs in a separate directory (`dist/binary`) from hosted bundles (`dist/hosted`):
+
 ```sh
 # Candidate archive (never claims stability)
 sh utils/m6-native/make-candidate.sh \
     --player m6-arm-build/rockbox.m6 \
-    --provenance dist/v1.5.1-m6-candidate/PROVENANCE.json \
+    --provenance dist/hosted/v1.5.1-m6-candidate/PROVENANCE.json \
     --version v1.5.1-m6-candidate \
-    --out dist
+    --out dist/binary
 
 # Stable release archive (only after all hardware, installer, and recovery gates pass)
 M6_STABLE_GATE=verified sh utils/m6-native/make-release.sh \
     --player m6-arm-build/rockbox.m6 \
-    --provenance dist/v1.5.1-m6/PROVENANCE.json \
+    --provenance dist/hosted/v1.5.1-m6/PROVENANCE.json \
     --version v1.5.1-m6 \
-    --out dist
+    --out dist/binary
 ```
 
 ---
@@ -170,16 +172,17 @@ M6_STABLE_GATE=verified sh utils/m6-native/make-release.sh \
 # Check live installation & transaction state (read-only)
 sh utils/m6-hosted/m6-hosted-install.sh --serial <adb-serial> --mode status
 
-# Roll back last install/update transaction
+# Roll back last install/update transaction (verifies restored checksums)
 sh utils/m6-hosted/m6-hosted-install.sh --serial <adb-serial> --mode rollback --apply
 
-# Recover from an interrupted install (cleans staging, restores backup, sets disabled)
+# Recover from an interrupted install (clears lock/staging, restores backup, sets disabled)
 sh utils/m6-hosted/m6-hosted-install.sh --serial <adb-serial> --mode recover --apply
 
 # Disable GabagoolOS without deleting files (boots straight to stock FiiO Android)
 adb -s <adb-serial> shell 'su -c "touch /data/local/gabagool/disabled && reboot"'
 
-# Uninstall hooks and /data/local/gabagool (add --purge-rootfs to also remove /data/local/br)
+# Uninstall hooks and /data/local/gabagool (add --purge-rootfs to also remove /data/local/br
+# once all mounts beneath /data/local/br are unmounted; note --purge-rootfs deletes Dropbear keys)
 sh utils/m6-hosted/m6-hosted-install.sh --serial <adb-serial> --mode uninstall --apply
 ```
 

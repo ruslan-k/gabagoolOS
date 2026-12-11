@@ -210,11 +210,17 @@ cp "$ROOT/utils/m6-hosted/hooks/90-gabagool.sh"     "$STAGE/adb/service.d/90-gab
 cp "$ROOT/utils/m6-hosted/hooks/40-m6-sshd.sh"      "$STAGE/adb/service.d/40-m6-sshd.sh"
 chmod 0755 "$STAGE/adb/post-fs-data.d/"*.sh "$STAGE/adb/service.d/"*.sh
 
-# 7. Hard license audit: BTstack binary must NEVER enter public bundles
+# 7. Hard license audit: BTstack binary must NEVER enter public bundles (by name OR symbols)
 if find "$STAGE" -name '*bt-a2dp*' -o -name '*btstack*' | grep -q .; then
-    echo "FAIL: prohibited BTstack artifact detected in bundle" >&2
+    echo "FAIL: prohibited BTstack artifact filename detected in bundle" >&2
     exit 1
 fi
+for bf in $(find "$STAGE/rootfs" -type f); do
+    if grep -a -i -q -E 'bluekitchen|btstack_run_loop' "$bf" 2>/dev/null; then
+        echo "FAIL: prohibited BTstack symbols/strings detected in $bf" >&2
+        exit 1
+    fi
+done
 
 # 8. Compute exact hashes and unpacked size
 sha_of() { sha256sum "$1" | cut -d' ' -f1; }

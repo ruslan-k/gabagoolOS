@@ -141,7 +141,7 @@ case "$cmd" in
                     echo "FIRST_BOOT_PRESENT_OK"; exit 0
                 fi
                 rewrite_script < "$opfile" > "${opfile}.rewritten"
-                sh "${opfile}.rewritten"
+                M6_ROOT_PREFIX="$ROOT" M6_MOUNTS_FILE="${FAKE_MOUNTS_FILE:-/dev/null}" sh "${opfile}.rewritten"
                 exit $?
                 ;;
             "su -c '"*"'")
@@ -176,6 +176,12 @@ case "$cmd" in
                 echo "M6_SANDBOX_SELF_TEST_OK pid=1 ppid=0 caps=0"; exit 0 ;;
         esac
 
+        if [ "${FAKE_NO_SHA256:-0}" = "1" ]; then
+            case "$inner" in
+                *"command -v sha256sum"*) exit 1 ;;
+            esac
+        fi
+
         if [ "${FAKE_READBACK_MISMATCH:-0}" = "1" ]; then
             case "$inner" in
                 *"sha256sum /data/local/br/opt/gabagool/rockbox.m6"*|*"sha1sum /data/local/br/opt/gabagool/rockbox.m6"*)
@@ -185,7 +191,7 @@ case "$cmd" in
         fi
 
         rewritten=$(printf '%s\n' "$inner" | rewrite_script)
-        sh -c "$rewritten"
+        M6_ROOT_PREFIX="$ROOT" M6_MOUNTS_FILE="${FAKE_MOUNTS_FILE:-/dev/null}" sh -c "$rewritten"
         ;;
     *)
         echo "fake-adb: unsupported subcmd $cmd" >&2; exit 2 ;;
@@ -246,6 +252,16 @@ cp -a "$WORK/bundle/v1.5.1-m6-candidate" "$WORK/bad-bt"
 printf 'BTSTACK' > "$WORK/bad-bt/rootfs/usr/data-m6-bt-a2dp"
 assert_fail "prohibited-btstack" run_inst --serial M6TEST --mode install --bundle "$WORK/bad-bt"
 
+cp -a "$WORK/bundle/v1.5.1-m6-candidate" "$WORK/bad-bt-renamed"
+printf 'ELF...bluekitchen_btstack_run_loop...\n' > "$WORK/bad-bt-renamed/rootfs/usr/sbin/helper-renamed"
+(cd "$WORK/bad-bt-renamed" && find rootfs gabagool adb PROVENANCE.json MANIFEST.txt -type f | LC_ALL=C sort | xargs sha256sum > SHA256SUMS)
+assert_fail "prohibited-btstack-symbol" run_inst --serial M6TEST --mode install --bundle "$WORK/bad-bt-renamed"
+
+# 5b. Stock Android 7.0 fallback (no sha256sum on device -> uses sha1sum cleanly)
+reset_devfs
+FAKE_NO_SHA256=1 run_inst --serial M6TEST --mode install --bundle "$WORK/v1.5.1-m6-candidate.tar.gz" --apply >/dev/null
+[ -f "$WORK/devfs/data/local/br/opt/gabagool/rockbox.m6" ] || { echo "FAIL: sha1sum fallback clean install failed"; exit 1; }
+
 # 6. Dry-run mutates zero files
 reset_devfs
 run_inst --serial M6TEST --mode install --bundle "$WORK/v1.5.1-m6-candidate.tar.gz" >/dev/null
@@ -299,10 +315,17 @@ FAKE_SELFTEST_FAIL=1 assert_fail "selftest-fail" run_inst --serial M6TEST --mode
 grep -qx "NEW_PLAYER_BYTES_v1.5.1-m6-candidate" "$WORK/devfs/data/local/br/opt/gabagool/rockbox.m6" || { echo "FAIL: selftest fail did not roll back"; exit 1; }
 printf 'state=COMMITTED\n' > "$WORK/devfs/data/local/gabagool/.install-tx"
 
-# 13. Fault injection: first-boot M6_PRESENT timeout triggers automatic rollback
+# 13. Fault injection: first-boot M6_PRESENT timeout triggers automatic rollback (and never leaves COMMITTED!)
 sleep 1
 FAKE_BOOT_TIMEOUT=1 assert_fail "boot-timeout" run_inst --serial M6TEST --mode update --bundle "$WORK/v1.5.2-m6-candidate.tar.gz" --apply
 grep -qx "NEW_PLAYER_BYTES_v1.5.1-m6-candidate" "$WORK/devfs/data/local/br/opt/gabagool/rockbox.m6" || { echo "FAIL: boot timeout did not roll back"; exit 1; }
+grep -qx "state=ROLLED_BACK" "$WORK/devfs/data/local/gabagool/.install-tx" || { echo "FAIL: boot timeout left wrong tx state"; exit 1; }
+
+# 13b. Concurrent installer lock blocks second installer until cleared by recover
+printf 'state=COMMITTED\n' > "$WORK/devfs/data/local/gabagool/.install-tx"
+mkdir -p "$WORK/devfs/data/local/gabagool/.install.lock"
+assert_fail "lock-held" run_inst --serial M6TEST --mode update --bundle "$WORK/v1.5.2-m6-candidate.tar.gz" --apply
+rmdir "$WORK/devfs/data/local/gabagool/.install.lock"
 
 # 14. Interrupted install handling: refuses new install until --mode recover --apply
 LATEST_TX=$(ls -1 "$WORK/devfs/data/local/gabagool/backups" | grep '^tx-' | sort | tail -n 1)
@@ -313,7 +336,13 @@ run_inst --serial M6TEST --mode recover --apply >/dev/null
 grep -qx "NEW_PLAYER_BYTES_v1.5.1-m6-candidate" "$WORK/devfs/data/local/br/opt/gabagool/rockbox.m6" || { echo "FAIL: recover did not restore backup"; exit 1; }
 [ -f "$WORK/devfs/data/local/gabagool/disabled" ] || { echo "FAIL: recover did not set disabled fallback"; exit 1; }
 
-# 15. Uninstall removes hooks & /data/local/gabagool (and --purge-rootfs removes /data/local/br), preserving SD music
+# 15a. P0 Safety Gate: --purge-rootfs MUST REFUSE deletion if ANY mount remains under /data/local/br!
+printf '/dev/fuse %s/data/local/br/data/mnt/sd_0 vfat rw 0 0\n' "$WORK/devfs" > "$WORK/active-mounts"
+FAKE_MOUNTS_FILE="$WORK/active-mounts" assert_fail "purge-active-mount-refused" run_inst --serial M6TEST --mode uninstall --purge-rootfs --apply
+[ -d "$WORK/devfs/data/local/br" ] || { echo "FAIL: purge-rootfs deleted br despite active mount!"; exit 1; }
+grep -qx "USER_SONG" "$WORK/devfs/mnt/media_rw/external_sd/Music/keep.mp3" || { echo "FAIL: SD music touched!"; exit 1; }
+
+# 15b. Uninstall removes hooks & /data/local/gabagool (and --purge-rootfs removes /data/local/br when unmounted), preserving SD music
 run_inst --serial M6TEST --mode uninstall --purge-rootfs --apply >/dev/null
 [ ! -e "$WORK/devfs/data/adb/service.d/90-gabagool.sh" ] || { echo "FAIL: uninstall left hook"; exit 1; }
 [ ! -e "$WORK/devfs/data/local/gabagool" ] || { echo "FAIL: uninstall left gabagool dir"; exit 1; }
