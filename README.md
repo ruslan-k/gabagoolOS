@@ -85,7 +85,7 @@ To deploy updated host scripts (`hosted-autostart.sh`, `m6-wifi-broker.sh`, `m6-
 
 GabagoolOS for FiiO M6 runs in userspace on `/data/local/` and does **not** touch the kernel, bootloader, DTB, recovery, or stock `/system` firmware.
 
-- **Temporary return to stock Android:** Create `/data/local/gabagool/disable-autostart` and reboot; the FiiO M6 boots directly into stock FiiO Music.
+- **Temporary return to stock Android:** Create `/data/local/gabagool/disabled` and reboot; the FiiO M6 boots directly into stock FiiO Music.
 - **Automatic boot recovery:** If `hosted-autostart.sh` fails to confirm `M6_PRESENT frames>=1` within the startup timeout, it automatically disables autostart and restarts Android `surfaceflinger`.
 - **Full recovery & uninstall procedures:** See [`docs/m6/INSTALL.md`](docs/m6/INSTALL.md) and [`docs/m6/RECOVERY.md`](docs/m6/RECOVERY.md).
 

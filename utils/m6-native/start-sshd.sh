@@ -33,8 +33,12 @@ if ! mountpoint -q "$BR/dev"; then
     mkdir -p "$BR/dev/pts"
     mount -t devpts devpts "$BR/dev/pts"
 fi
-mkdir -p "$BR/data/local/gabagool"
+mkdir -p "$BR/data/local/gabagool" "$BR/data/local/tmp"
 mountpoint -q "$BR/data/local/gabagool" || mount --bind /data/local/gabagool "$BR/data/local/gabagool"
+
+# Avoid 5-second reverse-DNS stalls on dropbear banner exchange when no LAN
+# PTR record exists for the SSH client.
+[ -f "$BR/etc/resolv.conf" ] || printf 'options timeout:1 attempts:1\n' > "$BR/etc/resolv.conf"
 
 # kill a previous server by its exact pidfile, never by name matching: this
 # script's own shell matches "*dropbear*" and killing it aborts the start.
@@ -60,8 +64,15 @@ IP=$(ifconfig wlan0 2>/dev/null | sed -n 's/.*inet addr:\([0-9.]*\).*/\1/p')
 
 # -R writes the missing hostkey into $DK, which is inside the chroot.
 # setsid detaches from any calling adb shell so SIGHUP cannot kill dropbear.
-setsid chroot "$BR" /usr/sbin/dropbear -F -E -R -p "$IP:2222" \
-    </dev/null >/data/local/gabagool/logs/dropbear.log 2>&1 &
+# Wrap dropbear with m6-seccomp-wrap when installed so musl 1.2 clock_gettime64
+# / statx probes return ENOSYS instead of stalling >5 s in compat_ni_syscall.
+if [ -x "$BR/usr/sbin/m6-seccomp-wrap" ]; then
+    setsid chroot "$BR" /usr/sbin/m6-seccomp-wrap /usr/sbin/dropbear -F -E -R -p "$IP:2222" \
+        </dev/null >/data/local/gabagool/logs/dropbear.log 2>&1 &
+else
+    setsid chroot "$BR" /usr/sbin/dropbear -F -E -R -p "$IP:2222" \
+        </dev/null >/data/local/gabagool/logs/dropbear.log 2>&1 &
+fi
 echo $! > /data/local/gabagool/dropbear.pid
 sleep 4
 

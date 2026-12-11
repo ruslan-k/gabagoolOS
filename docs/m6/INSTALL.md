@@ -102,7 +102,7 @@ For optional local Bluetooth A2DP backend compilation (BlueKitchen BTstack, excl
 ### Disable GabagoolOS (keep files on `/data`)
 
 ```sh
-adb shell 'su -c "touch /data/local/gabagool/disable-autostart && reboot"'
+adb shell 'su -c "touch /data/local/gabagool/disabled && reboot"'
 ```
 
 The FiiO M6 boots straight into stock FiiO Android/Music.
