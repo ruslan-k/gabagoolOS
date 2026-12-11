@@ -180,6 +180,12 @@ run on hardware and what has not is kept in
 - Bluetooth and Wi-Fi run on one radio on this unit; they have not been
   measured for coexistence and no claim is made about running both hard at
   once.
+- **Battery: no per-feature figures.** The gauge reports a value that repeats
+  to ±3 units over seconds but moves 55-61 units between identical states
+  minutes apart, and a pinned CPU core moves it by 6. A single long drain
+  measurement exists; a feature-by-feature ranking does not, and none is claimed
+  from CPU time. `docs/m6/POWER_PROFILE.md` has the numbers and the condition
+  under which that changes.
 
 If you want to work on the M6 port, `docs/m6/BUILD.md` builds it,
 `docs/m6/RECOVERY.md` returns the unit to stock, and `docs/m6/BACKLOG.md` is
