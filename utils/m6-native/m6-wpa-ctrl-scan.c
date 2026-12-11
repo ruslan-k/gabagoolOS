@@ -78,7 +78,7 @@ int main(int argc, char **argv) {
     if (getuid() == 0 && access("/run/ws/wlan0", F_OK) != 0 &&
         access("/run/wpa_supplicant/wlan0", F_OK) != 0 &&
         access("/data/misc/wifi/sockets/wlan0", F_OK) == 0) {
-        setgid(1010);
+        if (setgid(1010) < 0) { wipe_buf(cmd, sizeof cmd); return 3; }
         if (setuid(1010) < 0) { wipe_buf(cmd, sizeof cmd); return 3; }
     }
     alarm(3);

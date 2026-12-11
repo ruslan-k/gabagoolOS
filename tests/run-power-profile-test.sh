@@ -118,4 +118,15 @@ energy=$(field "$last" 31)
 awk -v e="$energy" 'BEGIN{exit !(e+0 > 0)}' \
     || { echo "power-profile-test: FAIL positive-current discharge energy: $last" >&2; exit 1; }
 
-echo "power-profile-test: ok ($rows rows; fixed units, small/zero/negative/missing currents, both discharge signs, energy)"
+# 8. sec-fuelgauge/current_now is fixed mA on Exynos s2mpw01 even when
+#    battery/current_avg is stuck at 0
+OUT=$work/p8.csv
+echo 0 > "$R/sys/class/power_supply/battery/current_avg"
+echo -141 > "$R/sys/class/power_supply/sec-fuelgauge/current_now"
+run "$OUT" "$work/log8" 1
+row=$(sed -n 2p "$OUT")
+[ "$(field "$row" 7)" = -141 ] && [ "$(field "$row" 8)" = -591 ] && [ "$(field "$row" 26)" = -141000 ] \
+    || { echo "power-profile-test: FAIL sec-fuelgauge mA: $row" >&2; exit 1; }
+rm -f "$R/sys/class/power_supply/sec-fuelgauge/current_now"
+
+echo "power-profile-test: ok ($rows rows; fixed units, small/zero/negative/missing currents, both discharge signs, sec-fuelgauge mA, energy)"

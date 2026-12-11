@@ -109,12 +109,20 @@ while :; do
     fi
     [ -n "$volt_mv" ] && ! isnum "$volt_mv" && volt_mv=
 
-    v "$B/current_avg"; curr_ua=$V
-    if ! isnum "$curr_ua"; then
-        v "$B/current_now"; curr_ua=$V
+    # sec-fuelgauge/current_now is fixed mA on Exynos s2mpw01 (matching
+    # sec-fuelgauge/voltage_avg in mV); battery/current_avg is fixed uA.
+    v "$F/current_now"; fg_ma=$V
+    if isnum "$fg_ma"; then
+        curr_ma=$fg_ma
+        curr_ua=$((fg_ma * 1000))
+    else
+        v "$B/current_avg"; curr_ua=$V
+        if ! isnum "$curr_ua"; then
+            v "$B/current_now"; curr_ua=$V
+        fi
+        curr_ma=
+        if isnum "$curr_ua"; then curr_ma=$((curr_ua / 1000)); fi
     fi
-    curr_ma=
-    if isnum "$curr_ua"; then curr_ma=$((curr_ua / 1000)); fi
 
     pwr_mw= pwr_uw=
     if isnum "$volt_mv" && isnum "$curr_ua"; then
