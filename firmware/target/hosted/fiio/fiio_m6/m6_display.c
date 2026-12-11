@@ -145,25 +145,29 @@ static int present(struct m6_display *d) {
         ++d->retired;
     }
     d->active=index;
-    if(d->frames==1 || d->frames%100==0)
+    /* Frame interval histogram, 1 ms buckets up to 64.  Sampled on *every*
+     * present: measuring only on the printed frames measured 100-frame gaps,
+     * which pinned the whole histogram into the last bucket.  The first
+     * interval is dropped because there is no previous present to subtract. */
     {
-        /* Frame interval histogram, 1 ms buckets up to 64.  Counted on the
-         * present path itself, so the numbers are what the panel got, not what
-         * a host-side sampler guessed. */
-        static unsigned long long last_us;
         struct timespec ts;
-        if(d->frames > 1 && clock_gettime(CLOCK_MONOTONIC, &ts) == 0)
+        if(clock_gettime(CLOCK_MONOTONIC, &ts) == 0)
         {
             unsigned long long now = (unsigned long long)ts.tv_sec * 1000000ull +
                                      (unsigned long long)ts.tv_nsec / 1000ull;
-            unsigned long long dt = now - last_us;
-            unsigned b = (unsigned)(dt / 1000u);
-            if(b > 63u) b = 63u;
-            ++d->hist[b];
-            if(dt > d->worst_us) d->worst_us = dt;
+            if(d->last_us != 0)
+            {
+                unsigned long long dt = now - d->last_us;
+                unsigned b = (unsigned)(dt / 1000u);
+                if(b > 63u) b = 63u;
+                ++d->hist[b];
+                if(dt > d->worst_us) d->worst_us = dt;
+            }
+            d->last_us = now;
         }
-        d->last_us = ts.tv_sec * 1000000ull + (unsigned long long)ts.tv_nsec / 1000ull;
-        last_us = d->last_us;
+    }
+    if(d->frames==1 || d->frames%100==0)
+    {
         fprintf(stderr,"M6_PRESENT frames=%u h<16=%lu h16=%lu h17=%lu h33=%lu h50=%lu worst_us=%llu\n",
                 d->frames,
                 d->hist[1]+d->hist[2]+d->hist[3]+d->hist[5]+d->hist[6]+d->hist[7]+d->hist[8]+
