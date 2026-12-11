@@ -3,9 +3,11 @@
 # Keeps the Android framework up (surfaceflinger owns the DECON) but stops the
 # two things that fight the player for the panel: Home and the screen timeout.
 # Any failure writes the disabled flag, so the next boot is plain Android.
+export PATH=/system/bin:/system/xbin:/sbin:/bin:/usr/bin
 BASE=/data/local/gabagool
 STATE="$BASE/state"
 LOG="$BASE/logs/autostart.log"
+PLOG="$BASE/logs/player.log"
 PLAYER=/data/local/br/opt/gabagool/rockbox.m6
 LAUNCH=/data/local/br/m6-gaba-launch
 umask 077
@@ -19,8 +21,12 @@ while [ "$(getprop sys.boot_completed)" != 1 ]; do
     sleep 2; i=$((i + 1))
     [ "$i" -lt 60 ] || { echo "boot incomplete" >> "$LOG"; exit 0; }
 done
-# GRAB: revisit once a real display-ready probe exists; 30 s is a guess.
-sleep 30
+# Wait briefly for the microSD mount instead of sitting 30 s on Android Home.
+i=0
+while ! grep -q ' /mnt/media_rw/external_sd ' /proc/mounts 2>/dev/null && [ "$i" -lt 20 ]; do
+    sleep 1; i=$((i + 1))
+done
+sleep 2
 
 BOOT=$(cat /proc/sys/kernel/random/boot_id 2>/dev/null)
 [ -n "$BOOT" ] || { echo "no boot id" >> "$LOG"; exit 0; }
@@ -79,12 +85,16 @@ settings put system screen_off_timeout 2147483647 >> "$LOG" 2>&1
 # so it is detached; it exits by itself if another one already holds the dir.
 setsid /system/bin/sh "$BASE/m6-wifi-broker.sh" >> "$BASE/logs/broker.log" 2>&1 < /dev/null &
 
-echo "starting player" >> "$LOG"
-setsid "$LAUNCH" --keep-card >> "$LOG" 2>&1 < /dev/null &
+echo "starting player via start-player.sh supervisor" >> "$LOG"
+# Clear stale player.log so the M6_PRESENT readiness gate below only matches
+# a fresh frame from this boot, then launch start-player.sh in its own session
+# so it survives autostart exit and handles rc=80 (poweroff) / rc=81 (reboot).
+rm -f "$PLOG"
+setsid /system/bin/sh "$BASE/start-player.sh" </dev/null >/dev/null 2>&1 &
 # setsid forks and exits, so $! is not the launcher; take the launcher's own pid
 # once it is there. Keeping autostart's pid would look dead the moment it exits.
 i=0
-while [ "$i" -lt 20 ]; do
+while [ "$i" -lt 25 ]; do
     L=$(ps | grep '[m]6-gaba-launch' | sed 's/  */ /g' | cut -d' ' -f2 | head -1)
     [ -n "$L" ] && { echo "$L" > "$LOCKFILE"; break; }
     sleep 1; i=$((i + 1))
@@ -92,7 +102,7 @@ done
 i=0
 while [ "$i" -lt 60 ]; do
     P=$(pidof libc.so 2>/dev/null)
-    if [ -n "$P" ] && grep -q "M6_PRESENT frames=1$" "$LOG" 2>/dev/null; then
+    if [ -n "$P" ] && grep -q "M6_PRESENT frames=1$" "$PLOG" 2>/dev/null; then
         echo "$BOOT" > "$STATE/ready"
         rm -f "$STATE/starting"
         echo "ready pid=$P" >> "$LOG"

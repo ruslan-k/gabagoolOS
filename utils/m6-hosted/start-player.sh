@@ -1,6 +1,8 @@
 #!/system/bin/sh
-# Start the hosted player once per boot. Blocks until the player exits (foreground is what
-# keeps the container alive); leaves state/ready for the supervisor to inspect on exit.
+# Start and supervise the hosted player. Runs in its own session (via setsid
+# from autostart.sh or m6-hosted-install.sh), waits for m6-gaba-launch to exit,
+# and honors player power-off (rc=80) and reboot (rc=81) requests on the host.
+export PATH=/system/bin:/system/xbin:/sbin:/bin:/usr/bin
 BASE=/data/local/gabagool
 STATE="$BASE/state"
 PLAYER_BIN=/data/local/br/opt/gabagool/rockbox.m6
@@ -12,6 +14,16 @@ mkdir -p "$STATE" "$BASE/logs"
 echo "start $(date)" >> "$LOG"
 [ -x "$LAUNCH" ] || { echo "launcher missing" >> "$LOG"; exit 1; }
 [ -f "$PLAYER_BIN" ] || { echo "player missing" >> "$LOG"; exit 1; }
+
+# Exclusive display ownership: stop Android surfaceflinger if still running.
+if [ "$(getprop init.svc.surfaceflinger 2>/dev/null)" = "running" ]; then
+    stop surfaceflinger >> "$LOG" 2>&1 || true
+    sf_i=0
+    while [ "$(getprop init.svc.surfaceflinger 2>/dev/null)" = "running" ] && [ "$sf_i" -lt 15 ]; do
+        sleep 1; sf_i=$((sf_i + 1))
+    done
+    echo "surfaceflinger=$(getprop init.svc.surfaceflinger 2>/dev/null)" >> "$LOG"
+fi
 
 # The player must own the display: stop the Android Home so two surfaces do not fight.
 if [ -f "$BASE/stop-home" ]; then
@@ -50,4 +62,36 @@ done
 wait "$PID"
 RC=$?
 echo "player exited rc=$RC $(date)" >> "$LOG"
+
+hosted_handle_exit() {
+    rc="$1"
+    case "$rc" in
+        80)
+            echo "poweroff requested (rc=80): syncing and powering off" >> "$LOG"
+            sync
+            setprop sys.powerctl shutdown 2>/dev/null || true
+            sleep 2
+            /system/bin/reboot -p 2>/dev/null || reboot -p 2>/dev/null || true
+            ;;
+        81)
+            echo "reboot requested (rc=81): syncing and rebooting" >> "$LOG"
+            sync
+            setprop sys.powerctl reboot 2>/dev/null || true
+            sleep 2
+            /system/bin/reboot 2>/dev/null || reboot 2>/dev/null || true
+            ;;
+        *)
+            # Unexpected exit: restore Android compositor so the user is never
+            # left on a dead black screen (skip while installer holds lock).
+            if [ ! -d "$BASE/.install.lock" ] && [ -z "$(pidof m6-gaba-launch 2>/dev/null || true)" ]; then
+                if [ "$(getprop init.svc.surfaceflinger 2>/dev/null)" = "stopped" ]; then
+                    echo "unexpected exit rc=$rc: restoring surfaceflinger" >> "$LOG"
+                    start surfaceflinger >> "$LOG" 2>&1 || true
+                fi
+            fi
+            ;;
+    esac
+}
+
+hosted_handle_exit "$RC"
 exit "$RC"

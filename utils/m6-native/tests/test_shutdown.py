@@ -264,6 +264,49 @@ class ShutdownTest(unittest.TestCase):
             self.assertIn(f'_exit({code})', body.group(1))
             self.assertNotIn('system(', body.group(1))
 
+    def test_hosted_supervisor_handles_poweroff_reboot_and_unexpected_exit(self):
+        hosted_start = (ROOT / 'utils/m6-hosted/start-player.sh').read_text()
+        hosted_auto = (ROOT / 'utils/m6-native/hosted-autostart.sh').read_text()
+        self.assertIn('setsid /system/bin/sh "$BASE/start-player.sh"', hosted_auto)
+        fn = re.findall(r'(?ms)^hosted_handle_exit\(\) \{\n.*?^\}\n', hosted_start)
+        self.assertEqual(len(fn), 1)
+        body = fn[0].replace('/system/bin/reboot', 'reboot')
+        for code, expect_cmd, lock_held in (
+            (80, 'setprop sys.powerctl shutdown', False),
+            (81, 'setprop sys.powerctl reboot', False),
+            (1, 'start surfaceflinger', False),
+            (1, None, True),
+        ):
+            with self.subTest(code=code, lock_held=lock_held):
+                with tempfile.TemporaryDirectory(dir=os.environ.get('TMPDIR')) as directory:
+                    tmp = Path(directory)
+                    base = tmp / 'base'
+                    base.mkdir()
+                    if lock_held:
+                        (base / '.install.lock').mkdir()
+                    mock = tmp / 'bin'
+                    mock.mkdir()
+                    cmdlog = tmp / 'cmds'
+                    stub = ('#!/bin/sh\necho "${0##*/} $*" >> "$M6_TEST_LOG"\n'
+                            'case "${0##*/}" in\n'
+                            '  getprop) echo stopped ;;\n'
+                            '  pidof) exit 1 ;;\n'
+                            'esac\n')
+                    (mock / 'stub').write_text(stub)
+                    (mock / 'stub').chmod(0o755)
+                    for tool in ('sync', 'setprop', 'sleep', 'reboot', 'pidof', 'getprop', 'start'):
+                        (mock / tool).symlink_to('stub')
+                    script = f'BASE="{base}"\nLOG="{tmp}/log"\n{body}\nhosted_handle_exit {code}\n'
+                    env = dict(os.environ, PATH=f'{mock}:{os.environ["PATH"]}', M6_TEST_LOG=str(cmdlog))
+                    proc = subprocess.run(['/bin/sh', '-eu', '-c', script], env=env,
+                                          text=True, capture_output=True, timeout=5)
+                    self.assertEqual(proc.returncode, 0, proc.stderr)
+                    cmds = cmdlog.read_text().splitlines() if cmdlog.exists() else []
+                    if expect_cmd:
+                        self.assertIn(expect_cmd, cmds)
+                    else:
+                        self.assertNotIn('start surfaceflinger', cmds)
+
 
 if __name__ == '__main__':
     unittest.main()
