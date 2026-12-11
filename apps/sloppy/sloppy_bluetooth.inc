@@ -110,9 +110,27 @@ static bool sl_bt_power(bool on)
     m6_bt_stop();
     return true;
 }
+/* The stack pairs with whatever BT_PEER_FILE names, so the pick has to reach
+ * that file before the request: a button that always said "01" was the same
+ * device every time, whatever the list showed. Rockbox's open() rewrites
+ * paths, hence openat. */
+#include <fcntl.h>                       /* AT_FDCWD: sloppy.c includes this later */
+static void sl_bt_m6_peer(const char *mac)
+{
+    if (!mac || strlen(mac) != 17 || mac[2] != ':' || mac[5] != ':')
+        return;                          /* not a MAC: leave the old peer alone */
+    int fd = openat(AT_FDCWD, "/usr/data/m6-bt-peer",
+                    O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+    if (fd < 0)
+        return;
+    if (write(fd, mac, 17) != 17)
+        (void)0;                         /* a short write only costs a re-pick */
+    close(fd);
+}
 static int sl_bt_connect(const struct hiby_bt_device *d)
 {
-    (void)d;
+    if (d)
+        sl_bt_m6_peer(d->mac);
     sl_bt_m6_req("01");
     return 0;
 }
