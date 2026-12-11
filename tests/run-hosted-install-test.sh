@@ -111,7 +111,7 @@ case "$cmd" in
         src="$1"; dst="$2"
         mkdir -p "$ROOT$(dirname "$dst")"
         cp "$src" "$ROOT$dst"
-        if [ "${FAKE_CORRUPT_PUSH:-0}" = "1" ] && [ "$dst" = "/data/local/tmp/m6-hosted-stage.tar.gz" ]; then
+        if [ "${FAKE_CORRUPT_PUSH:-0}" = "1" ] && [ "$dst" = "/data/local/tmp/m6-hosted-stage.tar" ]; then
             printf 'CORRUPT' >> "$ROOT$dst"
         fi
         ;;
@@ -179,7 +179,7 @@ case "$cmd" in
 
         if [ "${FAKE_NO_SHA256:-0}" = "1" ]; then
             case "$inner" in
-                *"command -v sha256sum"*) exit 1 ;;
+                *"sha256sum /dev/null"*) exit 1 ;;
             esac
         fi
 
@@ -284,7 +284,7 @@ run_inst --serial M6TEST --mode install --bundle "$WORK/v1.5.1-m6-candidate.tar.
 [ -f "$WORK/devfs/data/adb/service.d/90-gabagool.sh" ] || { echo "FAIL: clean install missing 90-gabagool.sh"; exit 1; }
 [ -f "$WORK/devfs/data/adb/post-fs-data.d/50-m6-wpa-reply.sh" ] || { echo "FAIL: clean install missing 50-m6-wpa-reply.sh"; exit 1; }
 grep -qx "state=COMMITTED" "$WORK/devfs/data/local/gabagool/.install-tx" || { echo "FAIL: tx not committed"; exit 1; }
-[ ! -e "$WORK/devfs/data/local/tmp/m6-hosted-stage.tar.gz" ] || { echo "FAIL: staging tar left behind"; exit 1; }
+[ ! -e "$WORK/devfs/data/local/tmp/m6-hosted-stage.tar" ] || { echo "FAIL: staging tar left behind"; exit 1; }
 
 # 7b. Clean install boot-timeout rollback cleans created symlinks too
 reset_devfs

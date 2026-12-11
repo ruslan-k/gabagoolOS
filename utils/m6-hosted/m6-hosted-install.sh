@@ -35,7 +35,7 @@ HEADROOM_KIB=16384
 
 BASE_DIR="/data/local/gabagool"
 BR_DIR="/data/local/br"
-STAGE_TAR="/data/local/tmp/m6-hosted-stage.tar.gz"
+STAGE_TAR="/data/local/tmp/m6-hosted-stage.tar"
 REMOTE_OP="/data/local/tmp/m6-hosted-op.sh"
 TX_FILE="$BASE_DIR/.install-tx"
 LOCK_DIR="$BASE_DIR/.install.lock"
@@ -186,15 +186,15 @@ df_avail_kib() {
 }
 
 check_device_hash_tool() {
-    # Test explicitly via shell return code (preserved by fixed adb_su)
-    if adb_su "command -v sha256sum >/dev/null 2>&1 || [ -x $BR_DIR/usr/bin/sha256sum ]" >/dev/null 2>&1; then
+    # Test actual execution (not -x), because a chroot musl busybox fails ENOENT outside chroot.
+    if adb_su "sha256sum /dev/null >/dev/null 2>&1" >/dev/null 2>&1; then
         DEV_HASH_ALG="sha256"
         DEV_HASH_CMD="sha256sum"
-    elif adb_su "command -v sha1sum >/dev/null 2>&1" >/dev/null 2>&1; then
+    elif adb_su "sha1sum /dev/null >/dev/null 2>&1" >/dev/null 2>&1; then
         DEV_HASH_ALG="sha1"
         DEV_HASH_CMD="sha1sum"
     else
-        die "device has neither sha256sum nor sha1sum"
+        die "device has neither working sha256sum nor sha1sum"
     fi
     info "device hash tool: $DEV_HASH_ALG"
 }
@@ -202,7 +202,7 @@ check_device_hash_tool() {
 device_hash_of() {
     path="$1"
     if [ "$DEV_HASH_ALG" = "sha256" ]; then
-        adb_su "if command -v sha256sum >/dev/null 2>&1; then sha256sum $path; else $BR_DIR/usr/bin/sha256sum $path; fi" | awk '{print $1}'
+        adb_su "sha256sum $path" | awk '{print $1}'
     else
         adb_su "sha1sum $path" | awk '{print $1}'
     fi
@@ -269,8 +269,9 @@ prepare_and_verify_bundle() {
         die "--with-ssh requested, but bundle does not include busybox/dropbear (ssh_included=$BUNDLE_SSH)"
     fi
 
-    PAYLOAD_TAR="$WORK_TMP/payload.tar.gz"
-    tar -C "$BUNDLE_DIR" -czf "$PAYLOAD_TAR" rootfs gabagool adb MANIFEST.txt PROVENANCE.json SHA256SUMS
+    # Use uncompressed .tar for device staging: stock Android 7.0 toybox tar lacks gunzip.
+    PAYLOAD_TAR="$WORK_TMP/payload.tar"
+    tar -C "$BUNDLE_DIR" -cf "$PAYLOAD_TAR" rootfs gabagool adb MANIFEST.txt PROVENANCE.json SHA256SUMS
     PAYLOAD_KIB=$(( ($(wc -c < "$PAYLOAD_TAR") + 1023) / 1024 ))
     UNPACKED_KIB=$(du -sk "$BUNDLE_DIR/rootfs" "$BUNDLE_DIR/gabagool" "$BUNDLE_DIR/adb" | awk '{s+=$1} END {print s}')
 
@@ -328,8 +329,7 @@ for p in \$(pidof m6-gaba-launch rockbox.m6 m6-bt-a2dp 2>/dev/null || true); do 
 
 hash_file() {
     if [ "$DEV_HASH_ALG" = "sha256" ]; then
-        if command -v sha256sum >/dev/null 2>&1; then sha256sum "\$1" | cut -d' ' -f1
-        else "$BR_DIR/usr/bin/sha256sum" "\$1" | cut -d' ' -f1; fi
+        sha256sum "\$1" | cut -d' ' -f1
     else
         sha1sum "\$1" | cut -d' ' -f1
     fi
@@ -466,8 +466,7 @@ fi
 
 hash_file() {
     if [ "$DEV_HASH_ALG" = "sha256" ]; then
-        if command -v sha256sum >/dev/null 2>&1; then sha256sum "\$1" | cut -d' ' -f1
-        else "$BR_DIR/usr/bin/sha256sum" "\$1" | cut -d' ' -f1; fi
+        sha256sum "\$1" | cut -d' ' -f1
     else
         sha1sum "\$1" | cut -d' ' -f1
     fi
@@ -513,7 +512,7 @@ install_symlink() {
     ln -sf "\$target" "\$dst"
 }
 
-tar -xzf "$STAGE_TAR" -C "$STAGE_DIR"
+tar -xf "$STAGE_TAR" -C "$STAGE_DIR"
 sed -i 's/^state=.*/state=APPLYING/' "$TX_FILE"
 sync
 
@@ -626,6 +625,7 @@ EOF
         start_out=$(adb_su_script <<EOF
 export PATH=/system/bin:/system/xbin:/sbin:/bin:/usr/bin
 rm -f "$BASE_DIR/disabled" "$BASE_DIR/logs/player.log"
+setsid /system/bin/sh "$BASE_DIR/m6-wifi-broker.sh" >> "$BASE_DIR/logs/broker.log" 2>&1 </dev/null &
 setsid /system/bin/sh "$BASE_DIR/start-player.sh" </dev/null >/dev/null 2>&1 &
 i=0
 while [ \$i -lt 30 ]; do

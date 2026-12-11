@@ -89,8 +89,8 @@ validation:
   bluetooth: previously_verified
   wifi: previously_verified
   clean_install: blocked
-  update: host_fake_adb_passed_hw_pending
-  rollback: host_fake_adb_passed_hw_pending
+  update: device_verified_prepared_m6
+  rollback: device_verified_prepared_m6
   uninstall: host_fake_adb_passed_hw_blocked
   recovery: host_fake_adb_passed_hw_pending
 
