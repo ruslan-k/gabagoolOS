@@ -4,6 +4,49 @@ M6 versions use a stable `v<upstream>-m6` name; only a fully verified build is
 published. The alpha sections below are historical evidence of withdrawn
 pre-releases, not download links.
 
+## v1.6-m6
+
+Stable. See `MANIFEST.txt` in the package for the exact source commit and
+player sha256; `SHA256SUMS` verifies the artifact.
+
+Changed:
+- Bluetooth is a feature with a supervisor behind it: the switch starts and
+  stops the A2DP source, the player's PCM reaches the stack, and picking a
+  device in the list connects to *that* device rather than the last one written
+  by hand. Switching off leaves no process and no audio tap behind.
+- Wi-Fi answers from the UI: one broker owns the socket, the supplicant client
+  it launches actually exists, and `status`/`scan` return in about a second.
+  The unit's SELinux policy blocks the supplicant from replying to a root
+  client; one `allow wpa magisk unix_dgram_socket { sendto }` rule covers it and
+  is re-applied at boot with SELinux left `Enforcing`.
+- Frame pacing on the running screen, measured rather than guessed: `present()`
+  waited on the previous buffer's fence after submitting (avg 9.6 ms, 95% of
+  frames over 2 ms) and only returned `EBUSY` for the buffer it was about to
+  write. Waits now happen at the point of reuse: p50 16→15 ms, p95 50→17 ms,
+  slow frames 24-32%→8-10%.
+- The install preflight sizes by the unpacked tree, not the compressed archive.
+  The archive is 23.5 MiB unpacking to 235.7 MiB, so the old formula understated
+  the need 8x and would have passed an install that filled `/cache` to zero.
+- SSH to the unit's own root over Wi-Fi, key-only, surviving reboot. Two boot
+  failures are fixed: the chroot's proc/sys are mounted before the server
+  starts, and the server is detached from the Magisk script, which reaps its
+  process group on exit.
+- The player reports how a child died (`M6_DEATH` with `si_code` and sender),
+  which is how the "dies at frame 700" report was traced to a `PDEATHSIG`
+  kill rather than a crash.
+- `M6_PERF_STATS=1` restores the frame-pacing instrumented build; a normal
+  launch pays no clock reads for it.
+
+Known limitations:
+- No per-feature battery figures. The gauge repeats to ±3 units over seconds
+  but moves 55-61 between identical states minutes apart, and a pinned core
+  moves it by 6, so no ranking is published and CPU time is not offered as
+  battery evidence. `docs/m6/POWER_PROFILE.md` has the numbers and the reopen
+  condition.
+- Not installable from a stock unit: `/cache` has 29408 KiB free against the
+  479 MiB an install needs, because the partition already holds the live root.
+- Bluetooth and Wi-Fi share one radio; coexistence is unmeasured.
+
 ## v1.2.9-m6-alpha.5 - 2026-12-08
 
 Pre-release. See `MANIFEST.txt` in the package for the exact source commit and
