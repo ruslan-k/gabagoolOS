@@ -50,6 +50,19 @@ enum m6_bt_state
     M6_BT_FAILED        /* child exited or the radio refused */
 };
 
+#ifdef SIMULATOR
+/* The simulator does not compile target/hosted/fiio/fiio_m6/m6_bt.c. */
+static inline bool m6_bt_start(void) { return false; }
+static inline void m6_bt_stop(void) {}
+static inline bool m6_bt_connect(const char *mac) { (void)mac; return false; }
+static inline bool m6_bt_disconnect(void) { return false; }
+static inline bool m6_bt_reconnect(void) { return false; }
+static inline bool m6_bt_forget(const char *mac) { (void)mac; return false; }
+static inline bool m6_bt_peer(char out[18]) { if (out) out[0] = '\0'; return false; }
+static inline enum m6_bt_state m6_bt_get(void) { return M6_BT_OFF; }
+static inline const char *m6_bt_text(void) { return "Off"; }
+static inline bool m6_bt_poll(void) { return false; }
+#else
 /* Bring the stack up. Returns false when it cannot even be started; the
  * detailed reason is in the state file. */
 bool m6_bt_start(void);
@@ -85,5 +98,6 @@ const char *m6_bt_text(void);
  * polling must continue; false once OFF and reaped so the UI timer can pause
  * with zero idle wakeups. */
 bool m6_bt_poll(void);
+#endif
 
 #endif /* M6_BT_H */
