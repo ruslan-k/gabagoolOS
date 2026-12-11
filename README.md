@@ -161,6 +161,9 @@ run on hardware and what has not is kept in
   handed to it, and switching off kills it completely -- no stray processes,
   no audio tap while off. Picking a device in the list connects to *that*
   device. Connecting still depends on the speaker being in pairing mode.
+  The stack itself is a separate program under a licence that does not allow
+  redistribution, so it is built locally rather than shipped; see
+  [docs/m6/BLUETOOTH_LICENCE.md](docs/m6/BLUETOOTH_LICENCE.md).
 - Wi-Fi: scan, saved networks and real connection state come from the
   supplicant, answered in about a second. The unit's SELinux policy blocks
   the supplicant from answering a root client
@@ -173,19 +176,23 @@ run on hardware and what has not is kept in
   the system partition is never written, and the boot path is a normal
   Magisk service script.
 - **Not installable from a stock unit yet.** `utils/m6-native/m6-install-preflight.sh`
-  is the gate and it is honest about why on this hardware: `/cache` is 291 MiB
-  and the prepared root already takes 260 MiB, so it reports 28 MiB free
-  against the 57 MiB a reinstall needs. A stock-M6 installer needs a smaller
-  root or a partition that is not already full; see `docs/m6/INSTALL.md`.
+  is the gate, and it now passes on a prepared unit: `/data/local` has 649 MiB
+  free against the 267 MiB an install needs. Two defects had to be fixed to get
+  there -- it measured `/cache` (a read-only source) instead of the `/data`
+  target, and it demanded the unpacked tree twice when the activation is an
+  atomic swap needing one. A stock-M6 installer is still missing: `deploy.sh`
+  keeps its transaction state on `/run`, which is tmpfs and gone after a
+  reboot, and takes its lock before setting STOP. See `docs/m6/INSTALL.md`.
 - Bluetooth and Wi-Fi run on one radio on this unit; they have not been
   measured for coexistence and no claim is made about running both hard at
   once.
 - **Battery: no per-feature figures.** The gauge reports a value that repeats
   to ±3 units over seconds but moves 55-61 units between identical states
-  minutes apart, and a pinned CPU core moves it by 6. A single long drain
-  measurement exists; a feature-by-feature ranking does not, and none is claimed
-  from CPU time. `docs/m6/POWER_PROFILE.md` has the numbers and the condition
-  under which that changes.
+  minutes apart, and a pinned CPU core moves it by 6. `charge_now` is stuck at
+  1 and `fg_asoc` reads -1, so there is no coulomb count to integrate either.
+  A single long drain measurement exists; a feature-by-feature ranking does not,
+  and none is claimed from CPU time. `docs/m6/POWER_PROFILE.md` has the numbers
+  and the condition under which that changes.
 
 If you want to work on the M6 port, `docs/m6/BUILD.md` builds it,
 `docs/m6/RECOVERY.md` returns the unit to stock, and `docs/m6/BACKLOG.md` is
