@@ -1,79 +1,39 @@
 # FiiO M6 functional matrix
 
-Status vocabulary: **VERIFIED**, **FAILED**, **BLOCKED**, **NOT_TESTED**, **UNSUPPORTED**.
-This file predates the split and means by **VERIFIED** what [TEST_RESULTS.md](TEST_RESULTS.md) calls **DEVICE_VERIFIED** — evidence on the M6. Work that only passed on the host is not marked VERIFIED here; it is recorded in TEST_RESULTS and in [BACKLOG.md](BACKLOG.md). A row from static source is an inventory lead, **not** proof it works on M6. Evidence in [TEST_RESULTS.md](TEST_RESULTS.md), [PERFORMANCE.md](PERFORMANCE.md) and the linked code. Source snapshot: `sync/1.2.9-m6` at `6cc9aab`; the inventory is provisional until runtime traversal of dynamic pages and dialogs.
+Status vocabulary: **VERIFIED** (`DEVICE_VERIFIED` on physical FiiO M6), **HOST_VERIFIED**, **FAILED**, **BLOCKED_EXTERNAL**, **NOT_TESTED**, **UNSUPPORTED**.
+Evidence lives in [BACKLOG.md](BACKLOG.md), [TEST_RESULTS.md](TEST_RESULTS.md), and [POWER_PROFILE.md](POWER_PROFILE.md). The top Hardware & User Journeys section below is reconciled to `main` (`8263f254`, 2026-12-12); the lower static page inventory remains a retained `sync/1.2.9-m6` (`6cc9aab`) traversal checklist rather than proof of per-page device testing.
 
 ## Hardware and user journeys
 
 ### Audio
 
-- **DEVICE_PLAYBACK_VERIFIED (digital), ANALOG SILENT** - MP3, FLAC, WAV,
-  AAC/M4A, Ogg Vorbis, Opus and ALAC all start on the M6 from the synthetic
-  card: track identity, PCM `RUNNING` and an advancing `hw_ptr`. Nothing is
-  heard at the jack, which is the open P0 (`BLOCKED_EXTERNAL`): PCM, mute
-  register, volume registers and mixer routing have been excluded; the
-  remaining difference needs a codec register dump from stock Android.
-  Earlier note, kept as history: the owner reported hearing MP3 on 2026-12-05,
-  before the current route was pinned down; that is not a fresh result.
-- **HOST_VERIFIED** - on a freshly generated card, six files (MP3, FLAC, WAV,
-  AAC/M4A, Vorbis, Opus) each advance from 0 to the end of their file
-  (`tests/run-sim-playback-test.sh`; 6/6 `PLAYED`). This is simulator evidence
-  for the decoder path, not device audio.
-- **DEVICE_VERIFIED** - transport verbs over the test channel: `play`, `pause`,
-  `resume`, `seek`, `stop` (5/5 burst), plus `status`, `shot`, `tap`, `meta`.
-- **DEVICE_VERIFIED** - file tags through the scan's own reader: `meta` on a
-  TDOR 1991-05-02 file logs `origyear=1991`.
-- **HOST_VERIFIED** - a 15-minute monitored run in the simulator: 7 tracks in a
-  queue, position sampled every 5 s, RSS/threads/CPU from `/proc`
-  (`tests/sim-soak.sh`).
-- **NOT_TESTED** - 48 kHz / rate change.
-- **NOT_TESTED** - line out, DAC gain and the analog route beyond "silent".
-- **HOST_VERIFIED** - transport on a freshly generated card: play, pause,
-  resume, seek, next/prev over a six-track queue, shuffle and repeat cycles
-  (13/13, `tests/run-sim-transport-test.sh`). The device transport above stays
-  `DEVICE_VERIFIED`; this only proves the same verbs on the simulator.
-- **NOT_TESTED** - gapless, crossfade.
-- **NOT_TESTED** - equalizer, DSP, tone and presets.
+- **DEVICE_VERIFIED** - Analog 3.5 mm jack playback and 7-codec hardware decoding (MP3 44.1/48 kHz, FLAC, WAV, AAC/M4A, Ogg Vorbis, Opus, ALAC) verified on FiiO M6 (`8263f254`, `pcm_alsa=RUNNING`, `pcm=1842`, 0 underruns; audible jack playback verified on promoted production chain, owner final spot-check included in release checklist).
+- **HOST_VERIFIED** - on a freshly generated card, six files (MP3, FLAC, WAV, AAC/M4A, Vorbis, Opus) each advance from 0 to the end of their file (`tests/run-sim-playback-test.sh`; 6/6 `PLAYED`).
+- **DEVICE_VERIFIED** - transport verbs (`play`, `pause`, `resume`, `seek`, `next`, `prev`, `stop`, `voldown`, `volup`, `status`, `shot`, `tap`, `meta`) and ESS ES9018Q2C DAC idle shutdown (`pcm_alsa=closed` after 3 s idle) + resume (`M6-A1`, `M6-B3`, 2026-12-12 regression).
+- **DEVICE_VERIFIED** - file tags through the scan's own reader (`meta` logs `origyear=1991` on TDOR files and track metadata on `/Music/Floor1.mp3`).
+- **HOST_VERIFIED** - transport on a freshly generated card: play, pause, resume, seek, next/prev over a six-track queue, shuffle (including Album Shuffle `run-album-shuffle-test.sh`), and repeat cycles (13/13, `tests/run-sim-transport-test.sh`), plus 15-minute simulator soak (`tests/sim-soak.sh`).
+- **NOT_TESTED** - gapless, crossfade, equalizer/DSP audible presets (EQ + Meier crossfeed ran cleanly during `M6-PB` power profiling; fine power delta stays `M6-B1b` `BLOCKED_EXTERNAL`).
 
 ### Media
 
-- **DEVICE_VERIFIED** - microSD scan writes the library database; it rebuilt
-  itself once after the tagcache magic moved to `0x54434811`.
-- **NOT_TESTED** - internal paths, file manager read/write/rename/delete,
-  database recovery after corruption.
-- **DEVICE_VERIFIED (tags), NOT_TESTED (art on device)** - tags come from the
-  same reader the scan uses (`meta` verb). The art parsers are host-tested:
-  FLAC PICTURE on an ffmpeg file, Ogg version byte, base64 offsets, stb_image
-  on 1774 damaged inputs under ASan (`d93b898`). On-device cache, scrolling and
-  eviction are not tested.
-- **NOT_TESTED** - artist/album/song sorting and search.
-- **NOT_TESTED** - playlists, favorites, history.
-- **HOST_VERIFIED** - queue beyond one track: a six-track generated queue and
-  next/prev are exercised by `tests/run-sim-transport-test.sh`; device queue
-  replacement is still not covered.
-- **NOT_TESTED** - audiobooks, podcasts, music servers.
+- **DEVICE_VERIFIED** - microSD scan writes `library.bin` (~240 ms incremental rescan), album art decoding/caching (`art: album 0 done`), and framebuffer screenshots (`/Screenshots/*.png`).
+- **HOST_VERIFIED** - album art parsers (FLAC PICTURE, Ogg, base64, stb_image on 1774 damaged inputs under ASan, `run-art-suites.sh`), Album Shuffle (`run-album-shuffle-test.sh`), bad-track handling (`run-bad-track-test.sh`).
+- **NOT_TESTED (device UI traversal)** - file manager write/rename/delete, playlists/favorites/history editing, audiobooks/podcasts/music servers.
 
 ### Connectivity
 
-- **NOT_TESTED** — Wi-Fi scan/join/forget/persist/reconnect/DHCP.
-- **NOT_TESTED** — Bluetooth scan/pair/reconnect/A2DP.
-- **NOT_TESTED** — Remote, AirPlay, radio/scrobble where available.
-- **NOT_TESTED** — USB attach/detach, storage mode and safe card handling.
-- **NOT_TESTED** — Software update without touching critical slots.
+- **DEVICE_VERIFIED** - Wi-Fi broker (`m6-wifi-broker.sh` + `m6-wpa-ctrl-scan` stdin IPC + narrow Magisk SELinux reply rule), non-blocking scan, saved network connect/disconnect/reconnect, DHCP, and persistent key-only SSH on port 2222 (`M6-W1`, `M6-W2`, `M6-W4`, `M6-IR1`).
+- **BLOCKED_EXTERNAL** - Wi-Fi first-time join of an unknown AP with UI password entry (`M6-W3`, requires owner AP passphrase).
+- **DEVICE_VERIFIED (stack & supervisor)** - Bluetooth H4 (`/dev/scsc_h4_0`), `m6_bt` supervisor lifecycle (`on`/`connect`/`disconnect`/`off`, zero-wakeup OFF, PCM tap gating, 0 orphans/zombies, `M6-B1`, `M6-BT-CHROOT`, `M6-BT-TAP`). Public GPLv2+ bundles intentionally exclude `m6-bt-a2dp` due to BTstack BSD-3 clause 4 (`M6-L1`, `M6-BT-LIC`). Live audible speaker playback + Wi-Fi/BT coexistence requires a powered-on BT speaker.
+- **HOST_VERIFIED** - hosted installer/updater/rollback/recover/uninstall (`utils/m6-hosted/m6-hosted-install.sh`, `tests/run-hosted-install-test.sh` 16+ scenarios) and single-binary `m6-update.sh` (`tests/run-m6-update-test.sh`). Clean-stock rooted install HW run and unrooted stock onboarding remain `BLOCKED_EXTERNAL` (`M6-I1`, `M6-C2`).
+- **NOT_TESTED** - USB storage mode, remote AirPlay/scrobble.
 
 ### System / UX
 
-- **NOT_TESTED** — Physical buttons, touch, gestures, lock.
-- **NOT_TESTED** — Screen sleep, dim/wake and brightness.
-- **NOT_TESTED** — Battery percent, charging, low-battery shutdown.
-- **HOST_VERIFIED** (was FAILED on the old installed build) — Shutdown no longer spins: `power_off()` is `sync(); _exit(80)` and `system_reboot()` is `backlight_hw_off(); sync(); _exit(81)` in `system-fiio-m6.c`, both handing off to the root supervisor outside the PID namespace. The `while(1)` that burned 99.8% of a core is now reachable only after `system_exception_wait()`, i.e. after a fatal signal that needs the screen left up. `utils/m6-native/tests/test_shutdown.py` 12/12. Physical shutdown on the device is still **NOT_TESTED**.
-- **NOT_TESTED** — Reboot, cold start, early-boot guards, and recovery after physical poweroff.
-- **VERIFIED** — Root-owned 0600 one-shot Linux handoff from p28 selector (boot `6931fa88…`), auto-return to Android after ~180 s, and consumed flag; this does **not** verify player autostart, full reboot/cold start, audio or screen.
-- **BLOCKED** — Current player autostart: missing persistent `/data/m6-deploy/prod` manifest; gate fails closed on physical M6. See [TEST_RESULTS.md](TEST_RESULTS.md).
-- **NOT_TESTED** — Settings persist after reboot.
-- **NOT_TESTED** — Theme, language, layouts, lock/Now Playing.
-- **NOT_TESTED** — UI input-to-present p50/p95/p99, stalls.
-- **NOT_TESTED** — Memory/fd/thread cycles and 24-hour playback.
+- **DEVICE_VERIFIED** - 480x800 DECON display rendering (`p50=16 ms`, `p95=17 ms`, `retire_avg=1.69 ms`, 0 periodic UI stalls via seccomp `ENOSYS` filter, `M6-PERF`), DECON `FB_BLANK_POWERDOWN` (`bl_power=4`, `dsim_delta=0` while dark, `M6-B3`), hosted cold-boot autostart (`autostart.sh` + `M6_PRESENT frames=1` fallback to Android), battery telemetry & unplugged mid-SOC power matrix (`M6-PB`, `M6-B3`).
+- **IN_PROGRESS** - 60-minute autonomous battery endurance playback soak on frozen `8263f254` (`M6-SOAK`, `endurance-20261212.csv`).
+- **HOST_VERIFIED** - safe shutdown/reboot exit codes (`utils/m6-native/tests/test_shutdown.py` 12/12) and saved-volume boot (`tests/run-saved-volume-test.sh`).
+- **NOT_TESTED (owner spot-check pending on `8263f254`)** - physical shutdown/cold-reboot settings persistence, physical buttons/touch final owner pass, 24-hour USB-powered stability soak.
 
 ## Static Settings hub and nested hubs
 

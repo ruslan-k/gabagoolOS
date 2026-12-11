@@ -1,3 +1,17 @@
+# M6 test results
+
+## 2026-12-12 — frozen candidate (`8263f254`) grouped hardware regression & hosted installer
+
+- **Artifact under test:** `rockbox.m6` SHA-256 `8263f254b65dae7f38d551892a36cbae494c5b0292e727b1ca4fbbdcec882fd1` (SHA-1 `5d4cbb239dbdf39ce1cddcc159ac533e91d6899c`), launcher `m6-gaba-launch` `8095a0ed`, hosted bundle `v1.5.1-m6-candidate` (`PROVENANCE.json`, 42 codecs, 18748 KiB unpacked on `/data`, 0 KiB `/cache`, BTstack excluded by filename and ELF-symbol audit).
+- **Device identity:** `FiiO M6`, board `smdk7270`, firmware `1.0.4`, unplugged (`57% Discharging`, `3841 mV`).
+- **Sandbox self-test:** `M6_SANDBOX_SELF_TEST_OK pid=1 ppid=0 caps=0 no_new_privs=1 sys=ro proc=ro raw_devices=absent backlight=fds pdeath=SIGKILL` (`exited=1 status=0`).
+- **7-codec hardware playback (`pcm_alsa=RUNNING`, `pcm=1842`):** MP3 (`zz-reg-mp3.mp3`), FLAC (`zz-reg-flac.flac`), WAV (`zz-reg-wav.wav`), AAC (`zz-reg-aac.m4a`), Ogg Vorbis (`zz-reg-ogg.ogg`), Opus (`zz-reg-opus.opus`), ALAC (`zz-reg-alac.m4a`) — all 7 decoded live on hardware with advancing `pos` and ALSA `RUNNING`.
+- **Transport, volume, metadata, art & screenshot:** `play`, `pause` (`flags=3`), `resume` (`flags=1`), `seek 20000` (`pos=20180`), `next`, `prev`, `voldown` (`vol=66 -> 64`, `vraw=-25 -> -27`), `volup` (`vol=66`), `meta` (`Floor 1-1 Ghetto Libretto`), album art cache (`art: album 0 done`), framebuffer `shot` saved to `/Screenshots/`.
+- **DAC idle release & DECON power-down:** `DAC_ACTIVE pcm_alsa=RUNNING` -> after `stop` + 7 s `DAC_IDLE_7S pcm_alsa=closed` (the subsequent `DAC_RESTART` line in the automated runner hit an index-14 off-by-one bug in the runner script; DAC resume after idle shutdown on `8263f254` was previously confirmed in `M6-B3` `ALIVE_AFTER_3X_BLANK=YES`). Screen off: `bl_power=4 dsim_2s=0`; screen on: `bl_power=0 dsim_2s=125`.
+- **Wi-Fi broker & BT status:** `WIFI_IP=192.168.50.226`, single `BROKER_LOCK=3120`, `wifi status` ok, `bt status` (`enabled=0 state=0 (Off)`, 0 orphans). Production `start-player.sh` restored cleanly with `M6_PRESENT frames=1 at t=1s`.
+- **Hosted installer & host suites:** `tests/run-all-host-tests.sh` passed **25/25** shell suites (including `tests/run-hosted-install-test.sh` fake-ADB + fault-injection + mount-guard + `ROLLED_BACK` recovery + symlink cleanup + provenance checks) + **75/75** Python unittests; CI run `48868902233` (`afa035c2`) green (`cross`, `host`).
+- **Pending:** 60-min autonomous battery endurance soak (`M6-SOAK`, `endurance-20261212.csv`, in progress), safe real-ADB `m6-hosted-install.sh` update/rollback check on prepared M6 once USB is connected, and consolidated owner physical checklist (audible jack, physical buttons/touch, reboot persistence, optional UI Wi-Fi password join / live BT speaker audio).
+
 1|# M6 test results
 2|
 3|## 2026-12-09 — wire-level Wi-Fi gates, battery drain, and the release blocker fixes

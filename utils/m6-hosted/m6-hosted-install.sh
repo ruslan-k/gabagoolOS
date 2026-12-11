@@ -261,6 +261,10 @@ prepare_and_verify_bundle() {
     fi
     [ "$(sha256_host "$BUNDLE_DIR/rootfs/opt/gabagool/rockbox.m6")" = "$PLAYER_SHA" ] || die "player_sha256 mismatch with MANIFEST.txt"
     [ "$(sha256_host "$BUNDLE_DIR/rootfs/m6-gaba-launch")" = "$LAUNCHER_SHA" ] || die "launcher_sha256 mismatch with MANIFEST.txt"
+    prov_commit=$(sed -n 's/.*"source_commit"[[:space:]]*:[[:space:]]*"\([0-9a-f]\{40\}\)".*/\1/p' "$BUNDLE_DIR/PROVENANCE.json" | head -n 1)
+    prov_player=$(sed -n 's/.*"rootfs\/opt\/gabagool\/rockbox\.m6"[[:space:]]*:[[:space:]]*"\([0-9a-f]\{64\}\)".*/\1/p' "$BUNDLE_DIR/PROVENANCE.json" | head -n 1)
+    [ "$prov_commit" = "$BUNDLE_COMMIT" ] || die "PROVENANCE.json source_commit '$prov_commit' != MANIFEST.txt '$BUNDLE_COMMIT'"
+    [ "$prov_player" = "$PLAYER_SHA" ] || die "PROVENANCE.json player sha256 '$prov_player' != MANIFEST.txt '$PLAYER_SHA'"
     if [ "$WITH_SSH" = "1" ] && [ "$BUNDLE_SSH" != "true" ]; then
         die "--with-ssh requested, but bundle does not include busybox/dropbear (ssh_included=$BUNDLE_SSH)"
     fi
@@ -277,9 +281,12 @@ check_no_interrupted_tx() {
     tx=$(adb_su "cat $TX_FILE 2>/dev/null || true")
     if [ -n "$tx" ]; then
         st=$(printf '%s\n' "$tx" | sed -n 's/^state=//p' | head -n 1)
-        if [ "$st" != "COMMITTED" ]; then
-            die "interrupted transaction detected ($TX_FILE state='${st:-unknown}'); run --mode recover --apply or --mode rollback --apply first"
-        fi
+        case "$st" in
+            COMMITTED|ROLLED_BACK) ;;
+            *)
+                die "interrupted transaction detected ($TX_FILE state='${st:-unknown}'); run --mode recover --apply or --mode rollback --apply first"
+                ;;
+        esac
     fi
 }
 
@@ -359,10 +366,13 @@ if [ -f "$bdir/created_files.rel" ]; then
 fi
 
 had=\$(cat "$bdir/had_existing" 2>/dev/null || echo yes)
+had_dis=\$(cat "$bdir/had_disabled" 2>/dev/null || echo no)
 if [ "\$had" = "no" ]; then
     rm -f /data/adb/service.d/90-gabagool.sh /data/adb/service.d/40-m6-sshd.sh /data/adb/post-fs-data.d/50-m6-wpa-reply.sh
     mkdir -p "$BASE_DIR"
     touch "$BASE_DIR/disabled"
+elif [ "\$had_dis" = "no" ]; then
+    rm -f "$BASE_DIR/disabled"
 fi
 
 rm -rf "$BASE_DIR"/.stage-* "$STAGE_TAR"
@@ -430,7 +440,8 @@ export PATH=/system/bin:/system/xbin:/sbin:/bin:/usr/bin
 mkdir -p "$BASE_DIR/backups" "$BASE_DIR/logs" "$BASE_DIR/state" \
     "$BASE_DIR/wifi-ipc/req" "$BASE_DIR/wifi-ipc/res" "$BACKUP_DIR" "$STAGE_DIR"
 
-# Safe boot fallback if power drops mid-install
+# Record prior disabled state before touching safe boot fallback during mutation
+[ -f "$BASE_DIR/disabled" ] && echo "yes" > "$BACKUP_DIR/had_disabled" || echo "no" > "$BACKUP_DIR/had_disabled"
 touch "$BASE_DIR/disabled"
 
 cat > "$TX_FILE" <<TXEOF
@@ -492,6 +503,16 @@ install_bin() {
     mv -f "\${dst}.new" "\$dst"
 }
 
+install_symlink() {
+    target="\$1"; dst="\$2"
+    rel="\${dst#\${M6_ROOT_PREFIX:-}}"
+    rel="\${rel#/}"
+    if [ ! -e "\$dst" ] && [ ! -L "\$dst" ]; then
+        echo "\$rel" >> "$BACKUP_DIR/created_files.rel"
+    fi
+    ln -sf "\$target" "\$dst"
+}
+
 tar -xzf "$STAGE_TAR" -C "$STAGE_DIR"
 sed -i 's/^state=.*/state=APPLYING/' "$TX_FILE"
 sync
@@ -514,15 +535,15 @@ for c in "$STAGE_DIR"/rootfs/opt/gabagool/codecs/*.codec; do
 done
 
 install_bin "$STAGE_DIR/rootfs/lib/libc.so" "$BR_DIR/lib/libc.so" 0755
-ln -sf libc.so "$BR_DIR/lib/ld-musl-armhf.so.1"
+install_symlink libc.so "$BR_DIR/lib/ld-musl-armhf.so.1"
 for extra in libgcc_s.so.1 libatomic.so.1.2.0; do
     if [ -f "$STAGE_DIR/rootfs/lib/\$extra" ]; then
         install_bin "$STAGE_DIR/rootfs/lib/\$extra" "$BR_DIR/lib/\$extra" 0755
     fi
 done
-[ -f "$BR_DIR/lib/libatomic.so.1.2.0" ] && ln -sf libatomic.so.1.2.0 "$BR_DIR/lib/libatomic.so.1"
-ln -sf lib "$BR_DIR/lib32"
-ln -sf data/mnt/sd_0/.gabagoolos-m6 "$BR_DIR/.gabagoolos-m6"
+[ -f "$BR_DIR/lib/libatomic.so.1.2.0" ] && install_symlink libatomic.so.1.2.0 "$BR_DIR/lib/libatomic.so.1"
+install_symlink lib "$BR_DIR/lib32"
+install_symlink data/mnt/sd_0/.gabagoolos-m6 "$BR_DIR/.gabagoolos-m6"
 
 for ef in passwd group hosts shells resolv.conf; do
     if [ ! -f "$BR_DIR/etc/\$ef" ] && [ -f "$STAGE_DIR/rootfs/etc/\$ef" ]; then
@@ -533,9 +554,9 @@ done
 if [ "$WITH_SSH" = "1" ] && [ -f "$STAGE_DIR/rootfs/usr/sbin/dropbear" ]; then
     install_bin "$STAGE_DIR/rootfs/bin/busybox" "$BR_DIR/bin/busybox" 0755
     install_bin "$STAGE_DIR/rootfs/usr/sbin/dropbear" "$BR_DIR/usr/sbin/dropbear" 0755
-    ln -sf busybox "$BR_DIR/bin/sh"
-    ln -sf busybox "$BR_DIR/bin/ash"
-    ln -sf ../bin/busybox "$BR_DIR/usr/bin/sha256sum"
+    install_symlink busybox "$BR_DIR/bin/sh"
+    install_symlink busybox "$BR_DIR/bin/ash"
+    install_symlink ../bin/busybox "$BR_DIR/usr/bin/sha256sum"
 fi
 
 for sc in autostart.sh start-player.sh m6-wifi-broker.sh power-profile.sh soak-monitor.sh start-sshd.sh; do

@@ -89,14 +89,14 @@ validation:
   bluetooth: previously_verified
   wifi: previously_verified
   clean_install: blocked
-  update: blocked
-  rollback: blocked
-  uninstall: blocked
-  recovery: blocked
+  update: host_fake_adb_passed_hw_pending
+  rollback: host_fake_adb_passed_hw_pending
+  uninstall: host_fake_adb_passed_hw_blocked
+  recovery: host_fake_adb_passed_hw_pending
 
 blocker:
-  reason: no_installer_for_stock_m6
-  detail: docs/m6/INSTALL.md; target /cache also has 29408 KiB free against 479 MiB needed
+  reason: clean_stock_hw_and_unrooted_onboarding_blocked
+  detail: docs/m6/INSTALL.md; hosted bundle installs on /data (~18 MiB unpacked, 0 KiB /cache), clean rooted-stock HW run needs a second clean M6, and unrooted stock onboarding has no automated root path on FW 1.0.4
 EOF
 (cd "$stage" && sha256sum rockbox.m6 > SHA256SUMS)
 tar -C "$OUT" -czf "$OUT/$VERSION.tar.gz" "$VERSION"

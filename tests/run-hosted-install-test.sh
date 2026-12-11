@@ -137,6 +137,7 @@ case "$cmd" in
                         echo "FIRST_BOOT_PRESENT_TIMEOUT"; exit 0
                     fi
                     mkdir -p "$ROOT/data/local/gabagool/logs"
+                    rm -f "$ROOT/data/local/gabagool/disabled"
                     echo "M6_PRESENT frames=1" > "$ROOT/data/local/gabagool/logs/player.log"
                     echo "FIRST_BOOT_PRESENT_OK"; exit 0
                 fi
@@ -257,6 +258,11 @@ printf 'ELF...bluekitchen_btstack_run_loop...\n' > "$WORK/bad-bt-renamed/rootfs/
 (cd "$WORK/bad-bt-renamed" && find rootfs gabagool adb PROVENANCE.json MANIFEST.txt -type f | LC_ALL=C sort | xargs sha256sum > SHA256SUMS)
 assert_fail "prohibited-btstack-symbol" run_inst --serial M6TEST --mode install --bundle "$WORK/bad-bt-renamed"
 
+cp -a "$WORK/bundle/v1.5.1-m6-candidate" "$WORK/bad-prov-mismatch"
+sed -i 's/1111111111111111111111111111111111111111/2222222222222222222222222222222222222222/' "$WORK/bad-prov-mismatch/PROVENANCE.json"
+(cd "$WORK/bad-prov-mismatch" && find rootfs gabagool adb PROVENANCE.json MANIFEST.txt -type f | LC_ALL=C sort | xargs sha256sum > SHA256SUMS)
+assert_fail "provenance-manifest-mismatch" run_inst --serial M6TEST --mode install --bundle "$WORK/bad-prov-mismatch"
+
 # 5b. Stock Android 7.0 fallback (no sha256sum on device -> uses sha1sum cleanly)
 reset_devfs
 FAKE_NO_SHA256=1 run_inst --serial M6TEST --mode install --bundle "$WORK/v1.5.1-m6-candidate.tar.gz" --apply >/dev/null
@@ -280,6 +286,19 @@ run_inst --serial M6TEST --mode install --bundle "$WORK/v1.5.1-m6-candidate.tar.
 grep -qx "state=COMMITTED" "$WORK/devfs/data/local/gabagool/.install-tx" || { echo "FAIL: tx not committed"; exit 1; }
 [ ! -e "$WORK/devfs/data/local/tmp/m6-hosted-stage.tar.gz" ] || { echo "FAIL: staging tar left behind"; exit 1; }
 
+# 7b. Clean install boot-timeout rollback cleans created symlinks too
+reset_devfs
+FAKE_BOOT_TIMEOUT=1 assert_fail "clean-boot-timeout" run_inst --serial M6TEST --mode install --bundle "$WORK/v1.5.1-m6-candidate.tar.gz" --apply
+[ ! -L "$WORK/devfs/data/local/br/.gabagoolos-m6" ] || { echo "FAIL: clean rollback left .gabagoolos-m6 symlink"; exit 1; }
+[ ! -L "$WORK/devfs/data/local/br/lib/ld-musl-armhf.so.1" ] || { echo "FAIL: clean rollback left ld-musl symlink"; exit 1; }
+[ -f "$WORK/devfs/data/local/gabagool/disabled" ] || { echo "FAIL: clean rollback did not keep disabled flag"; exit 1; }
+
+# 7c. Subsequent clean install succeeds cleanly directly after ROLLED_BACK (no manual .install-tx edit)
+sleep 1
+run_inst --serial M6TEST --mode install --bundle "$WORK/v1.5.1-m6-candidate.tar.gz" --apply >/dev/null
+[ -f "$WORK/devfs/data/local/br/opt/gabagool/rockbox.m6" ] || { echo "FAIL: install after ROLLED_BACK failed"; exit 1; }
+[ ! -e "$WORK/devfs/data/local/gabagool/disabled" ] || { echo "FAIL: install left disabled flag"; exit 1; }
+
 # 8. Update existing prepared M6 preserves local dropbear hostkey & optional local m6-bt-a2dp
 mkdir -p "$WORK/devfs/data/local/br/etc/dropbear" "$WORK/devfs/data/local/br/usr/data"
 printf 'HOSTKEY_KEEP\n' > "$WORK/devfs/data/local/br/etc/dropbear/dropbear_ed25519_host_key"
@@ -293,36 +312,36 @@ grep -qx "HOSTKEY_KEEP" "$WORK/devfs/data/local/br/etc/dropbear/dropbear_ed25519
 grep -qx "LOCAL_BT_KEEP" "$WORK/devfs/data/local/br/usr/data/m6-bt-a2dp" || { echo "FAIL: update clobbered local bt binary"; exit 1; }
 ! ls "$WORK/devfs/data/adb/service.d/"*.bak* >/dev/null 2>&1 || { echo "FAIL: backup left inside /data/adb/service.d"; exit 1; }
 
-# 9. Explicit rollback restores v1.5.1 bytes
+# 9. Explicit rollback restores v1.5.1 bytes and leaves state=ROLLED_BACK cleanly accepting next update
 run_inst --serial M6TEST --mode rollback --apply >/dev/null
 grep -qx "NEW_PLAYER_BYTES_v1.5.1-m6-candidate" "$WORK/devfs/data/local/br/opt/gabagool/rockbox.m6" || { echo "FAIL: rollback did not restore v1.5.1"; exit 1; }
-printf 'state=COMMITTED\n' > "$WORK/devfs/data/local/gabagool/.install-tx"
+grep -qx "state=ROLLED_BACK" "$WORK/devfs/data/local/gabagool/.install-tx" || { echo "FAIL: rollback did not record ROLLED_BACK"; exit 1; }
+[ ! -e "$WORK/devfs/data/local/gabagool/disabled" ] || { echo "FAIL: update rollback left disabled flag when previously enabled"; exit 1; }
 
-# 10. Fault injection: corrupted push aborts BEFORE mutating player
+# 10. Fault injection: corrupted push aborts BEFORE mutating player (works directly after ROLLED_BACK)
 sleep 1
 FAKE_CORRUPT_PUSH=1 assert_fail "corrupt-push" run_inst --serial M6TEST --mode update --bundle "$WORK/v1.5.2-m6-candidate.tar.gz" --apply
 grep -qx "NEW_PLAYER_BYTES_v1.5.1-m6-candidate" "$WORK/devfs/data/local/br/opt/gabagool/rockbox.m6" || { echo "FAIL: corrupt push touched player"; exit 1; }
 
-# 11. Fault injection: read-back hash mismatch triggers automatic rollback
+# 11. Fault injection: read-back hash mismatch triggers automatic rollback & restores enabled state
 sleep 1
 FAKE_READBACK_MISMATCH=1 assert_fail "readback-mismatch" run_inst --serial M6TEST --mode update --bundle "$WORK/v1.5.2-m6-candidate.tar.gz" --apply
 grep -qx "NEW_PLAYER_BYTES_v1.5.1-m6-candidate" "$WORK/devfs/data/local/br/opt/gabagool/rockbox.m6" || { echo "FAIL: read-back mismatch did not roll back"; exit 1; }
-printf 'state=COMMITTED\n' > "$WORK/devfs/data/local/gabagool/.install-tx"
+[ ! -e "$WORK/devfs/data/local/gabagool/disabled" ] || { echo "FAIL: readback rollback left disabled flag"; exit 1; }
 
 # 12. Fault injection: sandbox self-test failure triggers automatic rollback
 sleep 1
 FAKE_SELFTEST_FAIL=1 assert_fail "selftest-fail" run_inst --serial M6TEST --mode update --bundle "$WORK/v1.5.2-m6-candidate.tar.gz" --apply
 grep -qx "NEW_PLAYER_BYTES_v1.5.1-m6-candidate" "$WORK/devfs/data/local/br/opt/gabagool/rockbox.m6" || { echo "FAIL: selftest fail did not roll back"; exit 1; }
-printf 'state=COMMITTED\n' > "$WORK/devfs/data/local/gabagool/.install-tx"
 
 # 13. Fault injection: first-boot M6_PRESENT timeout triggers automatic rollback (and never leaves COMMITTED!)
 sleep 1
 FAKE_BOOT_TIMEOUT=1 assert_fail "boot-timeout" run_inst --serial M6TEST --mode update --bundle "$WORK/v1.5.2-m6-candidate.tar.gz" --apply
 grep -qx "NEW_PLAYER_BYTES_v1.5.1-m6-candidate" "$WORK/devfs/data/local/br/opt/gabagool/rockbox.m6" || { echo "FAIL: boot timeout did not roll back"; exit 1; }
 grep -qx "state=ROLLED_BACK" "$WORK/devfs/data/local/gabagool/.install-tx" || { echo "FAIL: boot timeout left wrong tx state"; exit 1; }
+[ ! -e "$WORK/devfs/data/local/gabagool/disabled" ] || { echo "FAIL: boot timeout rollback left disabled flag"; exit 1; }
 
 # 13b. Concurrent installer lock blocks second installer until cleared by recover
-printf 'state=COMMITTED\n' > "$WORK/devfs/data/local/gabagool/.install-tx"
 mkdir -p "$WORK/devfs/data/local/gabagool/.install.lock"
 assert_fail "lock-held" run_inst --serial M6TEST --mode update --bundle "$WORK/v1.5.2-m6-candidate.tar.gz" --apply
 rmdir "$WORK/devfs/data/local/gabagool/.install.lock"
