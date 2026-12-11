@@ -117,8 +117,8 @@ We test every screen so you don't run into anything weird.
 > R1.** They do not install on a FiiO M6, and this fork has no stock-device
 > installer yet: the M6 build is deployed by the maintainer's own
 > `utils/m6-native/deploy` tooling against a prepared unit. Do not follow the
-> steps below on an M6. A supported M6 install path is open work, tracked in
-> `docs/m6/BACKLOG.md`.
+> steps below on an M6. See [the Fiio M6, specifically](#the-fiio-m6-specifically)
+> for what actually runs there.
 
 Three steps, about ten minutes. Back up your card first, just in case.
 
@@ -142,6 +142,37 @@ guide.
 No hard feelings. Copy HiBy's own firmware to your card as `r1.upt`, hold
 Volume Down while you turn the R1 on, and run the update from the HiBy menu.
 Delete the `.rockbox` folder if you want the space back. Your music stays put.
+
+## the fiio m6, specifically
+
+The upstream steps above are written for the HiBy R1 and do not apply to the
+M6. The M6 port is a separate target: it boots alongside the stock firmware,
+from the unit's own `/cache`, and never touches your music or the Android
+system on the card.
+
+**Status: working on a prepared unit, no stock-installer yet.** What has been
+run on hardware and what has not is kept in
+[docs/m6/BACKLOG.md](docs/m6/BACKLOG.md); the honest summary:
+
+- Plays local audio through the M6's own audio path, with its touchscreen,
+  physical buttons, card handling and power management.
+- Bluetooth: the stack starts and stops from the UI, the player's PCM is
+  handed to it, and switching off kills it completely -- no stray processes,
+  no audio tap while off. Connecting to a speaker still depends on that
+  speaker being in pairing mode.
+- Wi-Fi: scan, saved networks and real connection state come from the
+  supplicant. The unit's SELinux policy blocks the supplicant from answering
+  a root client (`avc ... scontext=u:r:wpa:s0 tcontext=u:r:magisk:s0`), so a
+  Magisk rule is required until that is solved properly.
+- **Not installable from a stock unit yet.** `utils/m6-native/m6-install-preflight.sh`
+  is the gate and it is honest about why on this hardware: `/cache` is 291 MiB
+  and the prepared root already takes 260 MiB, so it reports 28 MiB free
+  against the 57 MiB a reinstall needs. A stock-M6 installer needs a smaller
+  root or a partition that is not already full; see `docs/m6/INSTALL.md`.
+
+If you want to work on the M6 port, `docs/m6/BUILD.md` builds it,
+`docs/m6/RECOVERY.md` returns the unit to stock, and `docs/m6/BACKLOG.md` is
+the single list of what is open.
 
 ## you got questions?
 
