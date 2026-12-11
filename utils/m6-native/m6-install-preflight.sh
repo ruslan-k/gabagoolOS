@@ -66,30 +66,22 @@ level=$(sh_ 'dumpsys battery' | sed -n 's/^  level: //p')
 [ -n "$level" ] || level=$(su_ 'cat /sys/class/power_supply/battery/capacity')
 [ -n "$level" ] && [ "$level" -ge 50 ] 2>/dev/null && ok "battery ${level}%" || bad "battery level '$level' is below 50% or unknown"
 
-# The gate is "does the write fit", and the write goes to /data/local/br on
-# /data, not to /cache.  /cache is a read-only source here: it holds the
-# rootfs archive and the unpacked tree that /data/local/br was populated from.
-# An earlier version measured /cache and demanded the unpacked tree twice
-# over, which no unit that already runs this port can satisfy, and which
-# mis-stated the need by 8x as well.
-#
-# RENAME_EXCHANGE works on this kernel (verified on two disposable dirs), so
-# activation is an atomic swap and needs one tree at a time, not two.
-# Reserve 32 MiB so the swap still has somewhere to put the journal.
-target_parent=/data/local
-reserve_kib=32768
-
-free=$(su_ "df -k $target_parent" | sed -n 2p | tr -s ' ' | cut -d' ' -f4)
+# Staging needs room for the *unpacked* tree on /cache, and headroom covers the
+# swap of the live root.  The archive is compressed ~10x on this rootfs, so
+# sizing by the archive understated the need 8x: a unit with 244 MiB free would
+# have passed and then filled /cache to zero.  Measure the unpacked tree when it
+# is there, and fall back to the archive only to decide the archive fits at all.
+free=$(su_ 'df -k /cache' | sed -n 2p | tr -s ' ' | cut -d' ' -f4)
 need=$(su_ 'stat -c %s /cache/compasos/rootfs.cpio.gz 2>/dev/null')
 case ${need:-} in ''|*[!0-9]*) need=41943040 ;; esac
 unpacked=$(su_ 'du -sk /cache/compasos/root 2>/dev/null | cut -f1')
 case ${unpacked:-} in ''|*[!0-9]*) unpacked=0 ;; esac
 [ "$unpacked" -gt 0 ] || unpacked=$(( need / 1024 + 1023 ))
-need_kib=$(( unpacked + reserve_kib ))
+need_kib=$(( unpacked * 2 + 8192 ))
 if [ -n "$free" ] && [ "$free" -ge "$need_kib" ] 2>/dev/null; then
-    ok "$target_parent has $((free / 1024)) MiB free, install needs $((need_kib / 1024)) MiB"
+    ok "cache has $((free / 1024)) MiB free, install needs $((need_kib / 1024)) MiB"
 else
-    bad "$target_parent free space '${free:-?}' KiB is below the $((need_kib / 1024)) MiB this install needs"
+    bad "cache free space '${free:-?}' KiB is below the $((need_kib / 1024)) MiB this install needs"
 fi
 
 if [ "$fail" = 0 ]; then

@@ -10,14 +10,31 @@ mkdir -p "$DK" && chmod 700 "$DK"
 # The chroot needs proc and sys or dropbear has no /proc and the player no
 # battery: after a restart both were gone and every reader inside the chroot
 # failed with ENOENT while the host still looked healthy.
+#
+# Never bind /data onto $BR/data (BR is inside /data, so binding an ancestor
+# under shared mount propagation creates an exponential recursive mount bomb
+# at $BR/data/local/br/data/local/br/...).  Bind only the sibling log/state
+# directory /data/local/gabagool.  Never bind /dev onto $BR/dev either:
+# m6-gaba-launch mounts its own non-nodev tmpfs at /dev inside its private
+# mount namespace.
 mountpoint -q "$BR/proc" || mount -t proc proc "$BR/proc"
 mountpoint -q "$BR/sys"  || mount -t sysfs sysfs "$BR/sys"
-# /dev must be the real one, bind-mounted.  A /dev built with mknod inside
-# the root carries the right major/minor but a different inode, and the
-# vendor HCI driver refuses it with EACCES even as root with mode 0666,
-# which reads as a permissions problem and is not one.
-mountpoint -q "$BR/dev"  || mount --bind /dev "$BR/dev"
-mountpoint -q "$BR/data" || mount --bind /data "$BR/data"
+# /data is mounted nodev, so static nodes under $BR/dev return EACCES and
+# dropbear stalls on /dev/urandom during key exchange.  Mount a tiny private
+# tmpfs with only the devices dropbear needs (never bind host /dev).
+if ! mountpoint -q "$BR/dev"; then
+    mount -t tmpfs -o nosuid,size=1m,mode=755 tmpfs "$BR/dev"
+    mknod -m 666 "$BR/dev/null"    c 1 3
+    mknod -m 666 "$BR/dev/zero"    c 1 5
+    mknod -m 666 "$BR/dev/random"  c 1 8
+    mknod -m 666 "$BR/dev/urandom" c 1 9
+    mknod -m 666 "$BR/dev/tty"     c 5 0
+    mknod -m 666 "$BR/dev/ptmx"    c 5 2
+    mkdir -p "$BR/dev/pts"
+    mount -t devpts devpts "$BR/dev/pts"
+fi
+mkdir -p "$BR/data/local/gabagool"
+mountpoint -q "$BR/data/local/gabagool" || mount --bind /data/local/gabagool "$BR/data/local/gabagool"
 
 # kill a previous server by its exact pidfile, never by name matching: this
 # script's own shell matches "*dropbear*" and killing it aborts the start.
@@ -42,8 +59,9 @@ IP=$(ifconfig wlan0 2>/dev/null | sed -n 's/.*inet addr:\([0-9.]*\).*/\1/p')
 [ -n "$IP" ] || IP=0.0.0.0
 
 # -R writes the missing hostkey into $DK, which is inside the chroot.
-chroot "$BR" /usr/sbin/dropbear -F -E -R -p "$IP:2222" \
-    >/data/local/gabagool/logs/dropbear.log 2>&1 &
+# setsid detaches from any calling adb shell so SIGHUP cannot kill dropbear.
+setsid chroot "$BR" /usr/sbin/dropbear -F -E -R -p "$IP:2222" \
+    </dev/null >/data/local/gabagool/logs/dropbear.log 2>&1 &
 echo $! > /data/local/gabagool/dropbear.pid
 sleep 4
 
