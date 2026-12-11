@@ -132,6 +132,9 @@ while :; do
     v "$R/sys/devices/system/cpu/cpu0/cpufreq/scaling_cur_freq"; c0=$V
     if isnum "$c0"; then c0=$((c0 / 1000)); fi
     v "$R/sys/devices/system/cpu/cpu4/cpufreq/scaling_cur_freq"; c4=$V
+    # One cluster on this SoC: cpu4 is absent, and the column stays empty
+    # rather than repeating cpu0 as if it were a second domain.
+    [ -e "$R/sys/devices/system/cpu/cpu4" ] || c4='' 
     if isnum "$c4"; then c4=$((c4 / 1000)); fi
     v "$R/proc/loadavg"; load=$V
 
@@ -191,7 +194,14 @@ while :; do
         [ "$a" -lt 0 ] && a=$((-a))
         [ "$a" -gt 0 ] && e_uj=$((e_uj + a * dt))
     fi
-    emwh=$((e_uj / 3600000)).$(printf '%03d' $(( (e_uj % 3600000) / 3600 )))
+    # toybox printf %d is broken here (100 -> 12884901988), so the fraction is
+    # zero-padded with shell string work instead of printf.
+    frac=$(( (e_uj % 3600000) / 3600 ))
+    case $frac in
+        8|9) frac=0$frac ;;
+        [0-9]) frac=00$frac ;;
+    esac
+    emwh=$((e_uj / 3600000)).$frac
 
     echo "$now,$RUN,$LABEL,$TAG,$ART,$volt_mv,$curr_ma,$pwr_mw,$cap,$btemp,$ctemp,$c0,$c4,$load,$scr,$bright,$wifi,$bt,${pid:-},${rss:-},${fds:-},${thr:-},$pstate,$hwptr,$volt_uv,$curr_ua,$dt,$ac,$bstat,$valid,$emwh,${prof_ms:-}" >> "$OUT"
     rows=$((rows + 1))
@@ -204,7 +214,8 @@ elapsed=$((now - t0)); [ "$elapsed" -gt 0 ] || elapsed=1
 cpu1=$(cpu_cs || echo '')
 if [ -n "$cpu1" ] && [ -n "$cpu0" ]; then
     centi=$(( (cpu1 - cpu0) * 100 / elapsed ))       # CPU centiseconds / seconds
-    echo "power-profile: self $((centi / 100)).$(printf '%02d' $((centi % 100)))% CPU over ${elapsed}s (shell+children via times)"
+    frac=$((centi % 100)); case $frac in [0-9]) frac=0$frac ;; esac
+        echo "power-profile: self $((centi / 100)).$frac% CPU over ${elapsed}s (shell+children via times)"
 else
     st=$(cat /proc/$$/stat 2>/dev/null)
     set -- ${st#*) }
@@ -213,7 +224,8 @@ else
         [ "$hz" -gt 0 ] 2>/dev/null || hz=100
         ticks=$(( ${12} + ${13} ))
         centi=$(( ticks * 10000 / hz / elapsed ))
-        echo "power-profile: self $((centi / 100)).$(printf '%02d' $((centi % 100)))% CPU over ${elapsed}s (shell only; times unavailable)"
+        frac=$((centi % 100)); case $frac in [0-9]) frac=0$frac ;; esac
+        echo "power-profile: self $((centi / 100)).$frac% CPU over ${elapsed}s (shell only; times unavailable)"
     else
         echo "power-profile: self unavailable over ${elapsed}s"
     fi
