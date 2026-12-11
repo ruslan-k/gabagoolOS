@@ -74,9 +74,15 @@ level=$(sh_ 'dumpsys battery' | sed -n 's/^  level: //p')
 free=$(su_ 'df -k /cache' | sed -n 2p | tr -s ' ' | cut -d' ' -f4)
 need=$(su_ 'stat -c %s /cache/compasos/rootfs.cpio.gz 2>/dev/null')
 case ${need:-} in ''|*[!0-9]*) need=41943040 ;; esac
-# Staging doubles the archive (unpacked tree), and headroom covers the swap of
-# the live root: need_kib = ceil(archive KiB) * 2 + 8 MiB.
-need_kib=$(( (need / 1024 + 1023) * 2 + 8192 ))
+# Staging needs room for the *unpacked* tree, and headroom covers the swap of
+# the live root.  The archive is compressed ~10x on this rootfs, so sizing by
+# the archive understated the need 8x: a unit with 244 MiB free would have
+# passed and then filled /cache to zero.  Measure the unpacked tree when it is
+# there, and fall back to the archive only to decide the archive fits at all.
+unpacked=$(su_ 'du -sk /cache/compasos/root 2>/dev/null | cut -f1')
+case ${unpacked:-} in ''|*[!0-9]*) unpacked=0 ;; esac
+[ "$unpacked" -gt 0 ] || unpacked=$(( need / 1024 + 1023 ))
+need_kib=$(( unpacked * 2 + 8192 ))
 if [ -n "$free" ] && [ "$free" -ge "$need_kib" ] 2>/dev/null; then
     ok "cache has $((free / 1024)) MiB free, install needs $((need_kib / 1024)) MiB"
 else
