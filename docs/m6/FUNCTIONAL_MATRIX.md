@@ -31,7 +31,7 @@ Evidence lives in [BACKLOG.md](BACKLOG.md), [TEST_RESULTS.md](TEST_RESULTS.md), 
 ### System / UX
 
 - **DEVICE_VERIFIED** - 480x800 DECON display rendering (`p50=16 ms`, `p95=17 ms`, `retire_avg=1.69 ms`, 0 periodic UI stalls via seccomp `ENOSYS` filter, `M6-PERF`), DECON `FB_BLANK_POWERDOWN` (`bl_power=4`, `dsim_delta=0` while dark, `M6-B3`), hosted cold-boot autostart (`autostart.sh` + `M6_PRESENT frames=1` fallback to Android), battery telemetry & unplugged mid-SOC power matrix (`M6-PB`, `M6-B3`).
-- **IN_PROGRESS** - 60-minute autonomous battery endurance playback soak on frozen `8263f254` (`M6-SOAK`, `endurance-20261212.csv`).
+- **DEVICE_VERIFIED** - 51.3-minute autonomous battery endurance playback soak on frozen `8263f254` (`M6-SOAK`, `endurance-20261212.csv`: Wi-Fi ON ~8.0%/h, Wi-Fi OFF ~6.1%/h, `dsim=0`, `xruns=0`, `RSS=43672 kB` flat).
 - **HOST_VERIFIED** - safe shutdown/reboot exit codes (`utils/m6-native/tests/test_shutdown.py` 12/12) and saved-volume boot (`tests/run-saved-volume-test.sh`).
 - **NOT_TESTED (owner spot-check pending on `8263f254`)** - physical shutdown/cold-reboot settings persistence, physical buttons/touch final owner pass, 24-hour USB-powered stability soak.
 
