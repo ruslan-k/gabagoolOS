@@ -6329,6 +6329,9 @@ static void shortcuts_page(void);
 static void time_power_page(void);
 static void lyrics_color_page(void);
 static void sl_wifi_page(void);
+#if defined(FIIO_M6_LINUX)
+static void sl_wifi_cmd(const char *arg);
+#endif
 static void language_page(void);
 static void text_size_page(void);
 static void keyboards_page(void);
@@ -9440,6 +9443,8 @@ static void m6_cmd_run(char *w)
                (int)st.enabled, (int)st.connected, (int)st.routed,
                (int)m6_bt_get(), m6_bt_text(), st.mac, st.codec);
     }
+    else if (!strncmp(w, "wifi ", 5))
+        sl_wifi_cmd(w + 5);
 #endif
     else if (!strcmp(w, "dump"))
     {

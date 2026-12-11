@@ -43,24 +43,51 @@ static int wpa_talk(const char *cmd, char *out, size_t cap)
 }
 
 
+static void wipe_buf(void *p, size_t n)
+{
+    volatile unsigned char *v = (volatile unsigned char *)p;
+    while (n--) *v++ = 0;
+}
+
 int main(int argc, char **argv) {
-    /* Any command the supplicant knows may be sent, for diagnosis; the first token
-     * is upper-cased, as wpa_supplicant only accepts upper-case verbs. */
+    /* Accepts either argv[1] or "-" (read single command from stdin so
+     * credentials such as PSK never appear in /proc/PID/cmdline).
+     * Only the first verb token is upper-cased so SSIDs and PSKs keep case. */
     if (argc < 2) return 2;
-    if (strchr(argv[1], '\n')) return 2;
-    /* wpa_supplicant accepts upper-case verbs only; the broker and the player
-     * both spell ops in lower case (that is how wpa_cli callers write them). */
-    {
-        char *sp = argv[1];
-        while (*sp) { if (*sp >= 'a' && *sp <= 'z') *sp = (char)(*sp - 'a' + 'A'); sp++; }
+    char cmd[1024];
+    if (!strcmp(argv[1], "-")) {
+        if (!fgets(cmd, sizeof cmd, stdin)) return 2;
+        size_t len = strlen(cmd);
+        while (len > 0 && (cmd[len - 1] == '\n' || cmd[len - 1] == '\r')) cmd[--len] = '\0';
+        if (len == 0) return 2;
+    } else {
+        if (strlen(argv[1]) >= sizeof cmd) return 2;
+        strcpy(cmd, argv[1]);
     }
-    /* Android's supplicant socket is wifi:wifi 0770: connect only as that uid. */
-    if (getuid() == 0) { setgid(1010); if (setuid(1010) < 0) return 3; }
+    if (strchr(cmd, '\n') || strchr(cmd, '\r')) { wipe_buf(cmd, sizeof cmd); return 2; }
+
+    /* Upper-case ONLY the leading verb token up to the first space. */
+    char *sp = cmd;
+    while (*sp && *sp != ' ') {
+        if (*sp >= 'a' && *sp <= 'z') *sp = (char)(*sp - 'a' + 'A');
+        sp++;
+    }
+    size_t verb_len = (size_t)(sp - cmd);
+
+    /* Android's supplicant socket is wifi:wifi 0770; native /run/ws is root-owned. */
+    if (getuid() == 0 && access("/run/ws/wlan0", F_OK) != 0 &&
+        access("/run/wpa_supplicant/wlan0", F_OK) != 0 &&
+        access("/data/misc/wifi/sockets/wlan0", F_OK) == 0) {
+        setgid(1010);
+        if (setuid(1010) < 0) { wipe_buf(cmd, sizeof cmd); return 3; }
+    }
     alarm(3);
     char out[8192];
-    int rc = wpa_talk(argv[1], out, sizeof out);
+    int rc = wpa_talk(cmd, out, sizeof out);
     alarm(0);
-    printf("CMD=%s RC=%d LEN=%zu\n", argv[1], rc, rc ? 0 : strlen(out));
+    /* Log only the verb, never arguments (SSID/PSK). */
+    printf("CMD=%.*s RC=%d LEN=%zu\n", (int)verb_len, cmd, rc, rc ? 0 : strlen(out));
     if (!rc) printf("%s\n", out);
+    wipe_buf(cmd, sizeof cmd);
     return rc ? 1 : 0;
 }

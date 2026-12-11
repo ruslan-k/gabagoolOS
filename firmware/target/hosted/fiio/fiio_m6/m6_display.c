@@ -216,8 +216,10 @@ static int present(struct m6_display *d) {
     }
     if(d->frames==1 || d->frames%100==0)
     {
-        if (!perf_stats()) return 0;
-        fprintf(stderr,"M6_PRESENT frames=%u h<16=%lu h16=%lu h17=%lu h33=%lu h50=%lu worst_us=%llu retire_avg=%llu retire_worst=%llu retire_long=%u/%u\n",
+        if (!perf_stats())
+            fprintf(stderr,"M6_PRESENT frames=%u\n", d->frames);
+        else
+            fprintf(stderr,"M6_PRESENT frames=%u h<16=%lu h16=%lu h17=%lu h33=%lu h50=%lu worst_us=%llu retire_avg=%llu retire_worst=%llu retire_long=%u/%u\n",
                 d->frames,
                 d->hist[1]+d->hist[2]+d->hist[3]+d->hist[5]+d->hist[6]+d->hist[7]+d->hist[8]+
                 d->hist[9]+d->hist[10]+d->hist[11]+d->hist[12]+d->hist[13]+d->hist[14]+d->hist[15],

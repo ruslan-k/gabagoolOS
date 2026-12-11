@@ -2,7 +2,11 @@
  * the clock from the internet, AirPlay and DLNA. The radio work happens in
  * sloppy_net.c on a worker thread, one job at a time, as for Bluetooth. */
 
+#ifdef FIIO_M6_LINUX
+#define WF_NAME "GabagoolOS M6"             /* how phones and computers see the player */
+#else
 #define WF_NAME "GabagoolOS R1"             /* how phones and computers see the player */
+#endif
 static void rm_forget_cb(lv_event_t *e);  /* sloppy_remote.inc */
 
 enum { WF_JOB_NONE, WF_JOB_STATUS, WF_JOB_POWER, WF_JOB_SCAN, WF_JOB_CONNECT, WF_JOB_FORGET,
@@ -451,6 +455,12 @@ static bool sleep_streams_on(void);
 /* true: the tick has nothing else to do */
 static bool wf_rest_tick(void)
 {
+#ifdef FIIO_M6_LINUX
+    /* On M6 the Wi-Fi radio is managed by the host OS/supplicant and serves
+     * SSH/diagnostics; do not tear down the association automatically when the
+     * screen goes dark. Explicit user Wi-Fi Off still calls sl_net_wifi_power(0). */
+    return false;
+#endif
     static bool was_dark;
     uint32_t now = sl_ms();
     if (!global_settings.sloppy_wifi) { wf_resting = was_dark = false; return false; }
@@ -1104,3 +1114,21 @@ static const char *wf_row_text(void)
     snprintf(b, sizeof b, "%s", wf_st.ssid);
     return b;
 }
+
+#if defined(FIIO_M6_LINUX)
+static void sl_wifi_cmd(const char *arg)
+{
+    if (!strcmp(arg, "status")) {
+        bool ok = wf_begin(WF_JOB_STATUS);
+        sl_log("cmd: wifi status -> %d on=%d conn=%d ssid=%s ip=%s",
+               (int)ok, (int)wf_st.on, (int)wf_st.connected, wf_st.ssid, wf_st.ip);
+    } else if (!strcmp(arg, "scan")) {
+        bool ok = wf_begin(WF_JOB_SCAN);
+        sl_log("cmd: wifi scan -> %d", (int)ok);
+    } else if (!strcmp(arg, "off") || !strcmp(arg, "on")) {
+        wf_arg_on = !strcmp(arg, "on");
+        bool ok = wf_begin(WF_JOB_POWER);
+        sl_log("cmd: wifi %s -> %d", wf_arg_on ? "on" : "off", (int)ok);
+    }
+}
+#endif

@@ -306,9 +306,9 @@ bool sl_net_wifi_up(void);
 bool sl_net_wireless_unsupported(void)
 {
 #ifdef FIIO_M6_LINUX
-    /* an M6 whose supplicant answers is a Wi-Fi the page can drive; Bluetooth
-     * on the M6 has no HCI node, so only that side stays unsupported */
-    return !sl_net_wifi_up();
+    /* Never block the UI thread on broker IPC here; wlan0 presence is O(1) and
+     * actual supplicant state is fetched asynchronously on wf_worker. */
+    return access("/sys/class/net/wlan0", F_OK) != 0;
 #else
     return sl_net_wireless_aic() && sl_net_aic_state() != 1;
 #endif
@@ -316,7 +316,8 @@ bool sl_net_wireless_unsupported(void)
 void sl_net_wireless_probe(char *out, size_t n)
 {
 #ifdef FIIO_M6_LINUX
-    snprintf(out, n, "M6 SCSC wireless: Linux service only; player radio controls disabled");
+    snprintf(out, n, "M6 SCSC wireless: broker IPC (%s)",
+             access("/sys/class/net/wlan0", F_OK) == 0 ? "wlan0 present" : "wlan0 absent");
     return;
 #endif
     int id = sl_net_soc_id();
@@ -453,7 +454,7 @@ static int wpa(char *out, size_t cap, const char *a1, const char *a2, const char
 {
     static unsigned seq;
     static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
-    char dir[64], path[96], reply[4096];
+    char tmpdir[64], dir[64], path[96], reply[4096];
     unsigned id;
     FILE *f;
     int i, rc = -1;
@@ -463,49 +464,65 @@ static int wpa(char *out, size_t cap, const char *a1, const char *a2, const char
     pthread_mutex_lock(&lock);
     id = ((unsigned)getpid() << 16) ^ (++seq * 2654435761u >> 8);
     if (!id) id = ++seq;
+    snprintf(tmpdir, sizeof tmpdir, WIFI_REQ "/.tmp.%u", id);
     snprintf(dir, sizeof dir, WIFI_REQ "/%u.%s", id, a1);
-    if (mkdir(dir, 0700) == 0)
+    if (mkdir(tmpdir, 0700) == 0)
     {
+        bool wrote_ok = true;
         for (i = 0; i < 3; i++)
         {
             if (!args[i]) continue;
-            snprintf(path, sizeof path, "%s/a%d", dir, i + 2);
-            if ((f = fopen(path, "w")))
-            {
-                fputs(args[i], f);
-                fclose(f);
-            }
+            snprintf(path, sizeof path, "%s/a%d", tmpdir, i + 2);
+            int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+            if (fd < 0) { wrote_ok = false; break; }
+            size_t len = strlen(args[i]);
+            ssize_t wr = write(fd, args[i], len);
+            close(fd);
+            if (wr != (ssize_t)len) { wrote_ok = false; break; }
         }
-        /* Broker polls every second; 3 s bounds a status read on the UI thread. */
-        for (i = 0; i < 24 && rc != 0; i++)
+        if (wrote_ok && rename(tmpdir, dir) == 0)
         {
-            size_t n = 0;
-            if ((f = fopen(WIFI_RES, "r")))
+            /* Broker polls every 200 ms; 4 s bounds slow scans/joins without hanging. */
+            for (i = 0; i < 40 && rc != 0; i++)
             {
-                n = fread(reply, 1, sizeof reply - 1, f);
-                fclose(f);
-            }
-            reply[n] = '\0';
-            if (n && !strncmp(reply, "id=", 3) && (unsigned)atoi(reply + 3) == id)
-            {
-                const char *body = strchr(reply, '\n');
-                if (body)
+                size_t n = 0;
+                if ((f = fopen(WIFI_RES, "r")))
                 {
-                    snprintf(out, cap, "%s", body + 1);
-                    rc = 0;
+                    n = fread(reply, 1, sizeof reply - 1, f);
+                    fclose(f);
                 }
+                reply[n] = '\0';
+                if (n && !strncmp(reply, "id=", 3) && (unsigned)strtoul(reply + 3, NULL, 10) == id)
+                {
+                    const char *body = strchr(reply, '\n');
+                    if (body)
+                    {
+                        snprintf(out, cap, "%s", body + 1);
+                        rc = 0;
+                    }
+                }
+                if (!rc) break;
+                usleep(100000);
             }
-            if (!rc) break;
-            usleep(125000);
+            /* Best-effort cleanup if the broker never claimed the request. */
+            for (i = 0; i < 3; i++)
+            {
+                if (!args[i]) continue;
+                snprintf(path, sizeof path, "%s/a%d", dir, i + 2);
+                unlink(path);
+            }
+            rmdir(dir);
         }
-        /* Best-effort cleanup if the broker never claimed the request. */
-        for (i = 0; i < 3; i++)
+        else
         {
-            if (!args[i]) continue;
-            snprintf(path, sizeof path, "%s/a%d", dir, i + 2);
-            unlink(path);
+            for (i = 0; i < 3; i++)
+            {
+                if (!args[i]) continue;
+                snprintf(path, sizeof path, "%s/a%d", tmpdir, i + 2);
+                unlink(path);
+            }
+            rmdir(tmpdir);
         }
-        rmdir(dir);
     }
     pthread_mutex_unlock(&lock);
     return rc;
@@ -583,20 +600,18 @@ static void wpa_unescape(char *dst, size_t n, const char *src, size_t len)
     dst[o] = '\0';
 }
 
-/* the saved network with this name: its id, or -1 */
-static int wpa_saved_id(const char *ssid)
+/* look up ssid in an already-fetched list_networks output: its id, or -1 */
+static int wpa_saved_id_in(const char *list, const char *ssid)
 {
-    static char out[4096];
-    if (wpa(out, sizeof out, "list_networks", NULL, NULL, NULL)) return -1;
-    char *line = strchr(out, '\n');           /* skip the header */
+    const char *line = strchr(list, '\n');           /* skip the header */
     while (line && *++line)
     {
-        char *end = strchr(line, '\n');
+        const char *end = strchr(line, '\n');
         size_t len = end ? (size_t)(end - line) : strlen(line);
-        char *tab = memchr(line, '\t', len);
+        const char *tab = memchr(line, '\t', len);
         if (tab)
         {
-            char *tab2 = memchr(tab + 1, '\t', len - (size_t)(tab + 1 - line));
+            const char *tab2 = memchr(tab + 1, '\t', len - (size_t)(tab + 1 - line));
             char name[33];
             wpa_unescape(name, sizeof name, tab + 1, tab2 ? (size_t)(tab2 - tab - 1) : len - (size_t)(tab + 1 - line));
             if (!strcmp(name, ssid)) return atoi(line);
@@ -604,6 +619,14 @@ static int wpa_saved_id(const char *ssid)
         line = end;
     }
     return -1;
+}
+
+/* the saved network with this name: its id, or -1 */
+static int wpa_saved_id(const char *ssid)
+{
+    char out[4096];
+    if (wpa(out, sizeof out, "list_networks", NULL, NULL, NULL)) return -1;
+    return wpa_saved_id_in(out, ssid);
 }
 
 /* An AIC8800 unit on the 2.0 system: HiBy's own power gate. wifi_on.sh
@@ -650,10 +673,22 @@ static bool aic_wifi_power(bool on)
 bool sl_net_wifi_power(bool on)
 {
 #ifdef FIIO_M6_LINUX
-    /* the radio is always on under Linux, and the page reaches its list only
-     * through a scan job, which needs this job to succeed first */
-    (void)on;
     wifi_last_error = NULL;
+    if (!on) {
+        if (!wpa_ok("disconnect", NULL, NULL, NULL)) {
+            wifi_last_error = "Wi-Fi disconnect failed";
+            return false;
+        }
+        return true;
+    }
+    /* Re-enable saved networks and ask supplicant to reconnect if any exist;
+     * succeed whenever the supplicant answers so scan works even with 0 saved APs. */
+    (void)wpa_ok("enable_network", "all", NULL, NULL);
+    (void)wpa_ok("reconnect", NULL, NULL, NULL);
+    if (!wpa_ready()) {
+        wifi_last_error = "wpa_supplicant did not answer";
+        return false;
+    }
     return true;
 #endif
     wifi_last_error = NULL;
@@ -861,7 +896,12 @@ int sl_net_wifi_scan(struct sl_wifi_ap *aps, int max)
         }
         line = end;
     }
-    for (int i = 0; i < n; i++) aps[i].saved = wpa_saved_id(aps[i].ssid) >= 0;
+    {
+        char saved_list[4096];
+        bool have_saved = wpa(saved_list, sizeof saved_list, "list_networks", NULL, NULL, NULL) == 0;
+        for (int i = 0; i < n; i++)
+            aps[i].saved = have_saved && wpa_saved_id_in(saved_list, aps[i].ssid) >= 0;
+    }
     qsort(aps, (size_t)n, sizeof *aps, ap_cmp);
     return n;
 }
@@ -928,8 +968,12 @@ bool sl_net_wifi_connect_ex(const char *ssid, const char *psk, bool hidden)
         {
             if (!dhcp_asked)
             {
+#ifdef FIIO_M6_LINUX
+                (void)wpa_ok("dhcp", NULL, NULL, NULL);
+#else
                 net_sh(NULL, 0, 3000, "killall -USR2 udhcpc && killall -USR1 udhcpc ||"
                        " { udhcpc -i wlan0 >/dev/null 2>&1 & }");
+#endif
                 dhcp_asked = true;
                 wifi_last_error = "Joined, but the network gave no address";
                 continue;
@@ -965,10 +1009,12 @@ bool sl_net_wifi_connect_ex(const char *ssid, const char *psk, bool hidden)
     wpa_ok("enable_network", "all", NULL, NULL);
     wpa_ok("set", "update_config", "1", NULL);
     wpa_ok("save_config", NULL, NULL, NULL);
+    memset(quoted, 0, sizeof quoted);
     return true;
 failed:
     if (added) wpa_ok("remove_network", id, NULL, NULL);
     wpa_ok("enable_network", "all", NULL, NULL);
+    memset(quoted, 0, sizeof quoted);
     return false;
 }
 

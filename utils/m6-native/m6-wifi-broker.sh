@@ -60,23 +60,56 @@ arg() { # $1=file $2=maxlen -> prints content without trailing newlines, empty o
 WPA=""
 wpa_cmd() {
     case "$WPA" in
-        wpa_cli) wpa_cli -p "$CTRL" -i wlan0 "$@" ;;
-        *)       m6-wpa-ctrl-scan "$*" | sed '1d' ;;
+        wpa_cli)
+            # Send via stdin so credentials (set_network psk) never appear in /proc/PID/cmdline
+            printf '%s\n' "$*" | timeout 5 wpa_cli -p "$CTRL" -i wlan0 2>/dev/null | sed -n '/^Selected interface/d; /^> /s/^> //p; /^[^<>]/p'
+            ;;
+        *)
+            printf '%s\n' "$*" | timeout 5 m6-wpa-ctrl-scan - 2>/dev/null | sed '1d'
+            ;;
     esac
 }
 supp_ok() {
     [ -n "$WPA" ] && return 0
     if command -v wpa_cli >/dev/null 2>&1; then
         case "$(printf 'PING\n' | timeout 2 wpa_cli -p "$CTRL" -i wlan0 2>/dev/null)" in
-            PONG*) WPA=wpa_cli; return 0 ;;
+            *PONG*) WPA=wpa_cli; return 0 ;;
         esac
     fi
     if command -v m6-wpa-ctrl-scan >/dev/null 2>&1; then
-        case "$(timeout 2 m6-wpa-ctrl-scan PING 2>/dev/null)" in
+        case "$(printf 'PING\n' | timeout 2 m6-wpa-ctrl-scan - 2>/dev/null)" in
             *PONG*) WPA=m6-wpa-ctrl-scan; return 0 ;;
         esac
     fi
     return 1
+}
+
+dhcp_kick() {
+    # Android ConnectivityService runs DHCP automatically on wlan0; only native
+    # Linux boots run udhcpc directly.
+    if [ -S /data/misc/wifi/sockets/wlan0 ] && ! [ -S /run/ws/wlan0 ]; then
+        printf 'OK\n'
+        return 0
+    fi
+    if command -v udhcpc >/dev/null 2>&1; then
+        ( killall -USR2 udhcpc 2>/dev/null && killall -USR1 udhcpc 2>/dev/null ) || \
+            ( timeout 10 udhcpc -i wlan0 -n -q >/dev/null 2>&1 & )
+    fi
+    printf 'OK\n'
+}
+
+reply_write() {
+    # $1=id, body on stdin
+    {
+        printf 'id=%s\n' "$1"
+        cat
+    } > "$B/res/.reply.tmp.$$"
+    mv -f "$B/res/.reply.tmp.$$" "$B/res/reply"
+}
+
+sleep_short() {
+    if command -v usleep >/dev/null 2>&1; then usleep 200000
+    else sleep 0.2 2>/dev/null || sleep 1; fi
 }
 
 # wpa_cli status in the shape the player already parses, read from the
@@ -117,67 +150,74 @@ fw_networks() {
 }
 
 while :; do
-    # A player killed mid-request leaves its dir behind; without this sweep they
-    # accumulate and every later request pays for them.  toybox find has no
-    # -mmin, so age is read from stat; the client's own window is 3 s.
+    # Sweep abandoned request dirs and incomplete .tmp.* staging dirs older than 60 s.
     now=$(date +%s)
-    for d in "$B"/req/*; do
+    for d in "$B"/req/* "$B"/req/.tmp.*; do
         [ -d "$d" ] || continue
         t=$(stat -c %Y "$d" 2>/dev/null) || continue
         [ $((now - t)) -gt 60 ] && rm -rf "$d"
     done
+    handled=0
     for p in "$B"/req/*; do
         [ -d "$p" ] || continue
         name=${p##*/}
+        case "$name" in .*) continue ;; esac
         id=${name%%.*}
         op=${name#*.}
         case "$id" in ''|*[!0-9]*) continue ;; esac
         claim="$B/.claim.$id.$$"
         mv "$p" "$claim" 2>/dev/null || continue
+        handled=1
         a2=$(arg "$claim/a2" 160)
         a3=$(arg "$claim/a3" 160)
         a4=$(arg "$claim/a4" 512)
+        # Immediately remove credential staging files from disk before running wpa_cmd
+        [ -f "$claim/a4" ] && : > "$claim/a4" 2>/dev/null
         rm -rf "$claim"
+        valid=1
         case "$op" in
-            status|scan|scan_results|list_networks|disconnect|reconnect|save_config|add_network)
+            status|scan|scan_results|list_networks|disconnect|reconnect|save_config|add_network|dhcp)
                 set -- "$op" ;;
             select_network|remove_network)
-                case "$a2" in ''|*[!0-9]*) continue ;; esac
-                set -- "$op" "$a2" ;;
+                case "$a2" in ''|*[!0-9]*) valid=0 ;; *) set -- "$op" "$a2" ;; esac ;;
             enable_network)
-                case "$a2" in all) ;; ''|*[!0-9]*) continue ;; esac
-                set -- "$op" "$a2" ;;
+                case "$a2" in all) set -- "$op" "$a2" ;; ''|*[!0-9]*) valid=0 ;; *) set -- "$op" "$a2" ;; esac ;;
             set)
-                [ "$a2" = update_config ] && [ "$a3" = 1 ] || continue
-                set -- set "$a2" "$a3" ;;
+                if [ "$a2" = update_config ] && [ "$a3" = 1 ]; then set -- set "$a2" "$a3"
+                else valid=0; fi ;;
             set_network)
-                case "$a2" in ''|*[!0-9]*) continue ;; esac
-                case "$a3" in ssid|psk|key_mgmt|scan_ssid) ;; *) continue ;; esac
-                [ -n "$a4" ] || continue
-                set -- set_network "$a2" "$a3" "$a4" ;;
-            *) continue ;;
+                case "$a2" in ''|*[!0-9]*) valid=0 ;; esac
+                case "$a3" in ssid|psk|key_mgmt|scan_ssid) ;; *) valid=0 ;; esac
+                [ -n "$a4" ] || valid=0
+                [ "$valid" = 1 ] && set -- set_network "$a2" "$a3" "$a4" ;;
+            *) valid=0 ;;
         esac
-        {
-            printf 'id=%s\n' "$id"
-            # Read-only queries go to the framework when the supplicant's socket
-            # is not reachable from here: on an Android-hosted boot the
-            # supplicant is the framework's own, and wpa_cli cannot attach to
-            # it (ENOENT on a socket that exists).  Writes still need wpa_cli.
-            case "$op" in
-                status|scan_results)
-                    if supp_ok; then wpa_cmd "$@"
-                    else fw_state; fi ;;
-                list_networks)
-                    if supp_ok; then wpa_cmd "$@"
-                    else
+        if [ "$valid" != 1 ]; then
+            printf 'FAIL\n' | reply_write "$id"
+            continue
+        fi
+        case "$op" in
+            dhcp)
+                dhcp_kick | reply_write "$id" ;;
+            status)
+                if supp_ok; then wpa_cmd "$@" | reply_write "$id"
+                else fw_state | reply_write "$id"; fi ;;
+            scan_results)
+                if supp_ok; then wpa_cmd "$@" | reply_write "$id"
+                else printf 'FAIL\n' | reply_write "$id"; fi ;;
+            list_networks)
+                if supp_ok; then wpa_cmd "$@" | reply_write "$id"
+                else
+                    {
                         printf 'network id / ssid / bssid / flags\n'
                         fw_networks
-                    fi ;;
-                *)
-                    if supp_ok; then wpa_cmd "$@"; else printf 'FAIL\n'; fi ;;
-            esac
-        } > "$B/res/.reply.tmp.$$"
-        mv -f "$B/res/.reply.tmp.$$" "$B/res/reply"
+                    } | reply_write "$id"
+                fi ;;
+            *)
+                if supp_ok; then wpa_cmd "$@" | reply_write "$id"
+                else printf 'FAIL\n' | reply_write "$id"; fi ;;
+        esac
+        a2=""; a3=""; a4=""
     done
-    sleep 1
+    [ "$handled" = 1 ] || sleep_short
 done
