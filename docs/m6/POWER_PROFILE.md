@@ -1,6 +1,46 @@
 # Power profiling on the FiiO M6
 
-Status: **baseline measured on 2026-12-09, USB unplugged.**
+Status: **comparative feature ranking NOT VALIDATED as of 2026-12-11. See below.**
+
+Two measurements matter here and only one of them is trustworthy: a single
+absolute drain figure (the table further down) and a comparison *between*
+features. The first was taken once over >1 h. The second is what a power matrix
+needs, and on this unit it cannot be established with the telemetry available.
+
+## Verdict: feature ranking is INCONCLUSIVE
+
+Measured 2026-12-11, USB unplugged, `Discharging`, SOC pinned at 100%, 4.16 V
+plateau, player running:
+
+| Test | Windows | Result |
+|------|---------|--------|
+| A/A control (screen off twice) | 40 s each | 145, 142 → noise floor ±3 |
+| ABBA (A=off, B=on) | 40 s each, 20 s settle | A1=142, B1=163, B2=102, A2=87 |
+
+Both *local* pairs show the expected direction (ON higher than the OFF measured
+next to it: +21 and +15), but the two windows of the *same* state differ by 55-61
+units. That baseline step is more than three times the apparent screen effect, so
+the +18 figure cannot be attributed to the panel without validating the
+measurement path first.
+
+`current_now` also moved only 6 units when an entire core was pinned with a
+busy loop, which is a second sign the reported value is not tracking real draw.
+
+**Conclusion: no feature-level power ranking is published, and none should be
+inferred from CPU time.** Further comparisons on this telemetry are suspended
+until it can be checked against an external ammeter or shunt at the battery.
+
+What remains usable: the single long drain measurement below (a gross figure
+taken over an hour, not a difference between two states), and CPU/wakeup/run-time
+numbers reported as *performance* metrics, never as battery savings.
+
+## Reopen condition
+
+An inline ammeter or current shunt at the battery connector, giving at least
+three load levels to fit `I_ref = a·|I_raw| + b`. If `a ≈ 1` and `b ≈ 0`, the
+telemetry is confirmed in mA and paired comparisons become meaningful. Without
+that, or without the gauge becoming reliable at mid-range SOC, do not re-run
+ABBA blocks at 100%: it costs an hour and cannot resolve the effect.
 
 Charging cannot be stopped from software on this unit: with USB in, the pack sits
 at `Full`/`Trickle` with `chg_on=0` and ±7 mA, so a drain measurement needs the
