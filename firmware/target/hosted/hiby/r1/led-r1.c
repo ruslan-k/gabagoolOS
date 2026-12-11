@@ -24,6 +24,7 @@
 #include <unistd.h>
 #include <string.h>
 #include <stdio.h>
+#include <pthread.h>
 #include "config.h"
 #include "backlight-target.h"
 #include "sysfs.h"
@@ -92,37 +93,78 @@ void led_hw_brightness(int brightness)
     }
 }
 
+/* GabagoolOS: the light while a cable is in. Nothing ever called
+ * led_hw_charging() or led_hw_charged(), so an R1 on a charger showed no
+ * light at all. The player says when a cable is in (led_hw_power, every
+ * couple of seconds); the power chip says whether the battery is taking
+ * charge. Red breathing while it charges, blue when it is full or held at
+ * the charge limit, and with no cable the LED indicator setting as before. */
+static const char * const sysfs_charge_status =
+"/sys/class/power_supply/axp_battery/status";
+
+static int _want = LED_OFF;              /* the LED indicator's own state */
+static int _power = LED_OFF;             /* a cable's: LED_RED, LED_BLUE or none */
+
+/* The USB thread, the backlight's callers and the interface all come here.
+ * Two at once left the light off with a cable in: one was half way through
+ * writing "off" when the other wrote "blue", and the late half won. One at
+ * a time, and each writes what both want as it is then. Nothing in here
+ * waits on the Rockbox kernel, so holding the lock cannot stall a thread. */
+static pthread_mutex_t _led_lock = PTHREAD_MUTEX_INITIALIZER;
+
+static void _apply_checked(bool look)
+{
+    int led, blue = 1;
+    pthread_mutex_lock(&_led_lock);
+    led = _power != LED_OFF ? _power : _want;
+    /* asked for blue and remembered as blue, but dark: written again */
+    if (look && led == LED_BLUE && _last_led == LED_BLUE &&
+        sysfs_get_int(sysfs_blue_led, &blue) && blue == 0)
+        _last_led = LED_INVALID;
+    _set_led(led);
+    pthread_mutex_unlock(&_led_lock);
+}
+
+static void _apply(void)
+{
+    _apply_checked(false);
+}
+
+void led_hw_power(bool cable)
+{
+    char status[16] = "";
+    int power = LED_OFF;
+    if (cable)
+    {
+        sysfs_get_string(sysfs_charge_status, status, sizeof(status));
+        power = strncmp(status, "Charging", 8) ? LED_BLUE : LED_RED;
+    }
+    _power = power;                      /* never "off" in between: see the lock */
+    _apply_checked(true);
+}
+
 void led_hw_on(void)
 {
-    if (global_settings.use_led_indicators) {
-        _set_led(LED_BLUE);
-    }
-    else
-    {
-        _set_led(LED_OFF);
-    }
+    _want = global_settings.use_led_indicators ? LED_BLUE : LED_OFF;
+    _apply();
 }
 
 void led_hw_off(void)
 {
-    // Don't turn off led if charging
-    if (_last_led != LED_RED) {
-        _set_led(LED_OFF);
-    }
+    _want = LED_OFF;
+    _apply();
 }
 
 void led_hw_charging(void)
 {
-    if (global_settings.use_led_indicators) {
-        _set_led(LED_RED);
-    }
+    _power = LED_RED;
+    _apply();
 }
 
 void led_hw_charged(void)
 {
-    if (global_settings.use_led_indicators) {
-        _set_led(LED_BLUE);
-    }
+    _power = LED_BLUE;
+    _apply();
 }
 
 void led_hw_set_mode(bool mode)

@@ -162,13 +162,20 @@ extern int (*sl_net_http_fake)(const char *url, char *out, size_t cap, const cha
 /* A GET read as it comes: sink gets the body a slice at a time (false
  * from it ends the request, as do *stop and timeout_ms of silence). The
  * HTTP status, -1 with no answer. Blocking: a worker thread's. */
+int sl_net_http_stream_checked(const char *url, const char *ua, int timeout_ms, bool (*sink)(void *ctx, const char *data, size_t n),
+                               void *ctx, volatile bool *stop);   /* for addresses that carry a secret */
+bool sl_net_tls_checked(void);            /* HTTPS here can tell who a server is */
 int sl_net_http_stream(const char *url, const char *ua, int timeout_ms, bool (*sink)(void *ctx, const char *data, size_t n),
                        void *ctx, volatile bool *stop);
 /* A download that runs by itself (wget -c: a part on the card is carried
  * on). Start and poll never block; poll says 0 while it comes, then the
  * HTTP status (200/206 whole, -1 failed). Stop kills it, the part kept. */
-struct sl_net_dl { int pid, fd, status; size_t n; char report[1024], url[512], path[400]; };
+struct sl_net_dl { int pid, fd, status; size_t n; char report[1024], url[512], path[400]; void *job; };
 bool sl_net_dl_start(struct sl_net_dl *d, const char *url, const char *ua, const char *path);
+/* The same for an address that carries a password or token (Subsonic, Jellyfin,
+ * Audiobookshelf): HTTPS goes through OpenSSL on a thread of its own, the server
+ * proving who it is first; wget only for plain http or a player with no OpenSSL. */
+bool sl_net_dl_start_checked(struct sl_net_dl *d, const char *url, const char *ua, const char *path);
 int  sl_net_dl_poll(struct sl_net_dl *d);
 void sl_net_dl_stop(struct sl_net_dl *d);
 #if defined(SIMULATOR) || defined(SLOPPY_NET_TEST)
@@ -195,6 +202,9 @@ struct sl_net_req {
     void *ctx;
     long long date;
     bool https_failed;
+    bool cert_bad;                        /* the server could not prove who it is: nothing was sent */
+    int status;                           /* the answer's status, set before its body reaches sink */
+    bool any_cert;                        /* set: no secret goes out and what comes back is checked otherwise (a signed update) */
     const char *trace;                    /* set: each step of the way is logged under this name */
 };
 int sl_net_http_req(struct sl_net_req *r);

@@ -47,7 +47,7 @@
 
 enum { NOTE_INFO, NOTE_WARN };
 enum { NS_SYSTEM, NS_MUSIC, NS_LIBRARY, NS_PET, NS_RADIO, NS_WIFI, NS_BT, NS_GAMES, NS_SETTINGS, NS_COUNT };
-enum { NA_NONE, NA_NOW_PLAYING, NA_MUSIC, NA_PLAYLISTS, NA_PET, NA_RADIO, NA_WIFI, NA_BT, NA_UPDATE };
+enum { NA_NONE, NA_NOW_PLAYING, NA_MUSIC, NA_PLAYLISTS, NA_PET, NA_RADIO, NA_WIFI, NA_BT, NA_UPDATE, NA_TROUBLE };
 #define NOTE_PRIVATE 1
 
 struct note
@@ -245,7 +245,7 @@ static void notes_load(void)
         if (strcmp(key, "-")) strlcpy(e->key, key, sizeof e->key);
         e->kind = kind == NOTE_WARN ? NOTE_WARN : NOTE_INFO;
         e->src = src < NS_COUNT ? (uint8_t)src : NS_SYSTEM;
-        e->action = action <= NA_UPDATE ? (uint8_t)action : NA_NONE;
+        e->action = action <= NA_UPDATE ? (uint8_t)action : NA_NONE;   /* NA_TROUBLE's note is private: this start's only */
         e->read = v2 ? read != 0 : true;   /* from before there was a read state: seen */
         e->count = (uint16_t)(count ? count : 1);
         e->at = (uint32_t)at;
@@ -696,7 +696,7 @@ static void pop_style(const struct pop_msg *m)
     lv_obj_set_style_bg_color(pop.obj, lv_color_hex(zn ? 0x000000 : 0x1b1d26), 0);
     lv_obj_set_style_bg_grad_color(pop.obj, lv_color_hex(zn ? 0x000000 : 0x262935), 0);
     lv_obj_set_style_bg_grad_dir(pop.obj, LV_GRAD_DIR_VER, 0);
-    lv_obj_set_style_border_side(pop.obj, zn ? LV_BORDER_SIDE_LEFT : LV_BORDER_SIDE_FULL, 0);
+    lv_obj_set_style_border_side(pop.obj, zn ? (sl_ui_rtl() ? LV_BORDER_SIDE_RIGHT : LV_BORDER_SIDE_LEFT) : LV_BORDER_SIDE_FULL, 0);   /* the reading edge */
     lv_obj_set_style_border_width(pop.obj, zn ? 4 : 1, 0);
     lv_obj_set_style_border_color(pop.obj, zn ? lv_color_hex(ZN_PINK) : lv_color_hex(c), 0);
     lv_obj_set_style_border_opa(pop.obj, zn ? LV_OPA_COVER : 110, 0);
@@ -729,6 +729,14 @@ static void pop_fill(void)
     hidden_if_changed(pop.body, !m->body[0]);
     lv_label_set_text(pop.badge, n);
     hidden_if_changed(pop.badge, !n[0]);
+    /* Hebrew and Arabic: the badge at the reading edge, the words after it and its sparks on it */
+    bool rtl = sl_ui_rtl();
+    lv_obj_set_style_base_dir(pop.obj, rtl ? LV_BASE_DIR_RTL : LV_BASE_DIR_LTR, 0);
+    lv_obj_set_style_pad_left(pop.obj, rtl ? 20 : 10, 0);
+    lv_obj_set_style_pad_right(pop.obj, rtl ? 10 : 20, 0);
+    lv_obj_set_style_text_align(pop.title, rtl ? LV_TEXT_ALIGN_RIGHT : LV_TEXT_ALIGN_AUTO, 0);
+    lv_obj_set_style_text_align(pop.body, rtl ? LV_TEXT_ALIGN_RIGHT : LV_TEXT_ALIGN_AUTO, 0);
+    for (int i = 0; i < 3; i++) lv_obj_set_pos(pop.spark[i], rtl ? -15 : 15, 15);
     pop_style(m);
 }
 /* the badge hops and its sparks fly: up, up and left, down and left */
@@ -743,7 +751,7 @@ static void pop_sparkle(int delay)
         lv_anim_delete(s, NULL);
         lv_obj_set_style_translate_x(s, 0, 0);
         lv_obj_set_style_translate_y(s, 0, 0);
-        pop_anim(s, pop_set_x, 0, to[i][0], 520, delay + 60, lv_anim_path_ease_out, NULL);
+        pop_anim(s, pop_set_x, 0, sl_ui_rtl() ? -to[i][0] : to[i][0], 520, delay + 60, lv_anim_path_ease_out, NULL);
         pop_anim(s, pop_set_y, 0, to[i][1], 520, delay + 60, lv_anim_path_ease_out, NULL);
         pop_anim(s, pop_set_opa, LV_OPA_COVER, LV_OPA_TRANSP, 520, delay + 60, lv_anim_path_ease_in, NULL);
     }

@@ -136,7 +136,11 @@ static void up_version_card(lv_obj_t *body, const char *state, uint32_t color)
     char v[48];
     snprintf(v, sizeof v, "GabagoolOS %s", SL_VERSION);
     up_label(col, v, &ss_semibold_23, C_TEXT, false);
+#if defined(FIIO_M6_LINUX) && !defined(SIMULATOR)
+    up_label(col, "FiiO M6 \xc2\xb7 " SL_UPDATE_NAME, &ss_regular_16, C_SUB, false);
+#else
     up_label(col, "HiBy R1 \xc2\xb7 " SL_UPDATE_NAME, &ss_regular_16, C_SUB, false);
+#endif
     if (state) up_label(g, state, &ss_regular_18, color, true);
 }
 static void up_pill(lv_obj_t *parent, const char *label, bool primary, lv_event_cb_t cb)

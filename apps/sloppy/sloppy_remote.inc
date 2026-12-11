@@ -36,7 +36,7 @@ static const char *const rm_words[] = {
     "Take screenshot", "Not connected", "Keep it on your home screen", "Tap Share, then Add to Home Screen.",
     "Open the browser menu, then Add to Home screen.", "Done", "Software update", "Send an update file",
     "Pair this phone", "Type the code the player shows.", "Pair", "That code is not right.",
-    "Too many tries. Wait a minute, then try again.", "That code ran out. Type the new one.",
+    "Too many tries. Wait a minute, then try again.", "Another phone is pairing. Try again in two minutes.", "That code ran out. Type the new one.",
     "Download bug report",
 };
 
@@ -164,7 +164,7 @@ static void rm_now(char *b, size_t n)
              "\"cover\":%u,\"qrev\":%u,\"cfg\":%u,\"accent\":\"#%06lx\",\"shot\":%u}",
              is_playing() ? "true" : "false", at < 0 ? 0 : at, cl < 0 ? 0 : cl, volume_pct(),
              t >= 0 && ts_rating(t) == 1 ? "true" : "false", global_settings.playlist_shuffle ? "true" : "false",
-             global_settings.repeat_mode == REPEAT_ONE ? 2 : global_settings.repeat_mode == REPEAT_ALL ? 1 : 0,
+             np_repeat_base() == REPEAT_ONE ? 2 : np_repeat_base() == REPEAT_ALL ? 1 : 0,
              rm_cov_key, rm_qrev(), rm_cfg(), (unsigned long)(C_ACCENT & 0xffffff), sl_shot_seq());
 }
 /* its words and the accent for both of its looks: as on our own cards,
@@ -231,7 +231,7 @@ static void rm_cmd(const char *c)
     else if (!strcmp(c, "prev")) np_skip(-1);
     else if (!strcmp(c, "up")) volume_key(1);
     else if (!strcmp(c, "down")) volume_key(-1);
-    else if (!strcmp(c, "shuffle")) { if (something_playing()) np_toggle_shuffle(); }
+    else if (!strcmp(c, "shuffle")) { if (something_playing()) np_cycle_shuffle(); }
     else if (!strcmp(c, "repeat")) np_cycle_repeat();
     else if (!strcmp(c, "shot")) sl_screenshot();   /* the screen as it is; the page shows it once it is saved */
     else if (!strcmp(c, "love"))
@@ -268,6 +268,7 @@ static void rm_jump(const char *query)
     sl_net_query_param(query, "k", k, sizeof k);
     sl_net_query_param(query, "r", r, sizeof r);
     int steps = (unsigned)strtoul(r, NULL, 10) == rm_qrev() && atoi(k) > 0 && atoi(k) <= q_ahead() ? q_jump_steps(atoi(k)) : -1;
+    if (steps > 0 && global_settings.repeat_mode == REPEAT_AB) np_ab_end(false);   /* as Up Next's tap */
     if (steps > 0) { audio_skip(steps, 0); rm_qbump++; }
     if (uq_open) uq_rebuild_soon();
 }
@@ -353,7 +354,11 @@ static unsigned rm_pair_shown;
 static int rm_pair_n = -1;
 static void rm_pair_close(void)
 {
-    if (rm_pair_obj && npages && pages[npages - 1] == rm_pair_obj) { page_pop(); rm_pair_obj = NULL; }   /* gone as it slides away */
+    if (rm_pair_obj && npages && pages[npages - 1] == rm_pair_obj)
+    {
+        rm_pair_obj = NULL;                /* first: closed by the player, not refused by the owner (rm_pair_deleted) */
+        page_pop();                        /* gone as it slides away */
+    }
 }
 static void rm_pair_deleted(lv_event_t *e)
 {

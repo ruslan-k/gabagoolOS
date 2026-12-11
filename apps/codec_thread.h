@@ -52,6 +52,11 @@ size_t codec_finish_stream(void);
 void codec_unload(void);
 int codec_loaded(void);
 
+#ifdef AB_REPEAT_ENABLE
+/* on the codec thread only */
+void codec_ab_turn(unsigned long time);
+#endif
+
 /* */
 
 #endif /* _CODEC_THREAD_H */

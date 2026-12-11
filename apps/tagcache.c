@@ -116,7 +116,7 @@
 #define IDX_BUF_DEPTH 64
 
 /* Tag Cache Header version 'TCHxx'. Increment when changing internal structures. */
-#define TAGCACHE_MAGIC  0x54434810
+#define TAGCACHE_MAGIC  0x54434811
 
 /* Dump store/restore header version 'TCSxx'. */
 #define TAGCACHE_STATEFILE_MAGIC 0x54435301
@@ -222,7 +222,7 @@ static const char * const tags_str[] = { "artist", "album", "genre", "title",
     "filename", "composer", "comment", "albumartist", "grouping", "year",
     "discnumber", "tracknumber", "canonicalartist", "bitrate", "length",
     "playcount", "rating", "playtime", "lastplayed", "commitid", "mtime",
-    "lastelapsed", "lastoffset"
+    "lastelapsed", "lastoffset", "origyear"
 #if !defined(LOGF_ENABLE) || !defined(LOGF_CLAUSES)
 };
 #define logf_clauses(...) do { } while(0)
@@ -2482,6 +2482,7 @@ static void NO_INLINE add_tagcache(char *path, unsigned long mtime)
 
     /* Numeric tags */
     entry.tag_offset[tag_year] = id3.year;
+    entry.tag_offset[tag_origyear] = id3.original_year;
     entry.tag_offset[tag_discnumber] = id3.discnum;
     entry.tag_offset[tag_tracknumber] = id3.tracknum;
     entry.tag_offset[tag_length] = id3.length;
@@ -5291,12 +5292,21 @@ static bool check_dir(const char *dirname, int add_files)
         if (is_dotdir_name(entry->d_name))
             continue;
 
+        struct dirinfo info = dir_get_info(dir, entry);
+
+        /* GabagoolOS: hidden folders (.Trashes, where a Mac puts what is
+           deleted from the card, .Spotlight-V100, .fseventsd ...) and a
+           Mac's "._" files beside each song are not music: deleted albums
+           kept coming back from the trash (Reddit, 3 Dec). */
+        if (entry->d_name[0] == '.' &&
+            ((info.attribute & ATTR_DIRECTORY) || entry->d_name[1] == '_'))
+            continue;
+
         /* Threads are cooperative: without this, a big folder, or one full
            of files that are not music (add_tagcache returns early and does
            not yield), keeps the UI from drawing until it is done. */
         do_timed_yield();
 
-        struct dirinfo info = dir_get_info(dir, entry);
         size_t len = strlen(curpath);
         path_append(&curpath[len-1], PA_SEP_HARD, entry->d_name,
                     sizeof (curpath) - len);
@@ -5524,9 +5534,6 @@ void tagcache_build(void)
     int res = split_string(str, ':', vect, MAX_STATIC_ROOTS);
     vect[res] = NULL;
 
-#ifdef HAVE_SLOPPY_UI
-    fprintf(stderr, "tagcache: scanning '%s' (%d roots)\n", str, res);
-#endif
     do_tagcache_build((const char**)vect);
 }
 #endif /* __PCTOOL__ */
@@ -5583,9 +5590,6 @@ static void tagcache_thread(void)
     struct queue_event ev;
     bool check_done = false;
     cpu_boost(true);
-#ifdef HAVE_SLOPPY_UI
-    fprintf(stderr, "tc: thread entered\n");
-#endif
     /* If the previous cache build/update was interrupted, commit
      * the changes first in foreground. */
     if (db_file_exists(TAGCACHE_FILE_TEMP))
@@ -5628,22 +5632,10 @@ static void tagcache_thread(void)
     tc_stat.initialized = true;
 
     /* Don't delay bootup with the header check but do it on background. */
-#ifdef HAVE_SLOPPY_UI
-    fprintf(stderr, "tc: ready=%d, entering loop\n", (int)tc_stat.ready);
-#endif
     if (!tc_stat.ready)
     {
-#ifdef HAVE_SLOPPY_UI
-        fprintf(stderr, "tc: not ready, sleeping 1s\n");
-#endif
         sleep(HZ);
-#ifdef HAVE_SLOPPY_UI
-        fprintf(stderr, "tc: commit_finalize start\n");
-#endif
         tagcache_commit_finalize();
-#ifdef HAVE_SLOPPY_UI
-        fprintf(stderr, "tc: commit_finalize done\n");
-#endif
     }
 
     while (1)
@@ -5659,16 +5651,9 @@ static void tagcache_thread(void)
                 break;
 
             case Q_REBUILD:
-#ifdef HAVE_SLOPPY_UI
-                fprintf(stderr, "tc: Q_REBUILD received\n");
-#endif
                 remove_files();
                 remove_db_file(TAGCACHE_FILE_TEMP);
                 tagcache_build();
-                /* A full build already walked the whole tree. */
-                if (tc_stat.ready && !tc_stat.commit_delayed)
-                    check_done = true;
-                /* The request finished, not merely started. */
                 tagcache_rebuilds_done++;
                 break;
 

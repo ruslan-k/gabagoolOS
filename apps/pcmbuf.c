@@ -522,7 +522,14 @@ void * pcmbuf_request_buffer(int *count)
         trigger_cpu_boost();
 
         /* If pre-buffered to the watermark, start playback */
+#ifdef HAVE_SLOPPY_UI
+        /* SloppyOS: a start or a skip sounds once half a second is in, not
+           a whole one; the interface keeps making room for the decoder
+           until the buffer is past a second (sloppy.c, the loop's wait) */
+        if (pcmbuf_unplayed_bytes() >= DATA_LEVEL(2))
+#else
         if (!pcmbuf_data_critical())
+#endif
             start_audio_playback();
     }
 
@@ -774,9 +781,18 @@ void pcmbuf_start_track_change(enum pcm_track_change_type type)
                 break;
             case CROSSFADE_ENABLE_SHUFFLE:
                 crossfade = global_settings.playlist_shuffle;
+#ifdef HAVE_SLOPPY_UI
+                /* SloppyOS's album shuffle plays each album gapless */
+                if (global_settings.sloppy_shuffle_albums)
+                    crossfade = false;
+#endif
                 break;
             case CROSSFADE_ENABLE_SHUFFLE_OR_MANSKIP:
                 crossfade = global_settings.playlist_shuffle || !auto_skip;
+#ifdef HAVE_SLOPPY_UI
+                if (global_settings.sloppy_shuffle_albums)
+                    crossfade = !auto_skip;
+#endif
                 break;
             case CROSSFADE_ENABLE_ALWAYS:
                 crossfade = true;
@@ -784,6 +800,12 @@ void pcmbuf_start_track_change(enum pcm_track_change_type type)
             }
         }
     }
+#ifdef HAVE_SLOPPY_UI
+    /* SloppyOS: Untouched plays each song as it is, so no fade joins them;
+       the setting stays, and nothing about the buffer changes. */
+    if (global_settings.sloppy_untouched)
+        crossfade = false;
+#endif
 
     DEBUGF("pcmbuf: track change type=%d crossfade=%d channel=%d\n", (int)type,
            (int)crossfade, (int)mixer_channel_status(PCM_MIXER_CHAN_PLAYBACK));

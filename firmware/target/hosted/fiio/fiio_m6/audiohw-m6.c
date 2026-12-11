@@ -5,9 +5,20 @@
 #include "pcm-alsa.h"
 #include "pcm_sw_volume.h"
 #include "pcm_m6_mixer.h"
+#include "sound.h"
 
-static int left = -250, right = -250;
+/* audiohw_set_volume() is called with centibels: sound_set_volume()
+ * multiplies the setting's whole dB by 10 before it gets here.  The M6
+ * codec metadata is -74..0 dB, so the bottom is -740 cb.  pcm_sw_volume
+ * treats PCM_MUTE_LEVEL as silence; without the comparison 0 % would play
+ * at -74 dB. */
+static int left = PCM_MUTE_LEVEL, right = PCM_MUTE_LEVEL;
 static bool muted = false;
+
+static int sw_vol(int cb)
+{
+    return cb <= sound_min(SOUND_VOLUME) * 10 ? PCM_MUTE_LEVEL : cb;
+}
 
 void audiohw_preinit(void)
 {
@@ -29,9 +40,10 @@ static const struct m6_mixer_item stock_route[] = {
 
 void audiohw_postinit(void)
 {
-    /* The ALSA mutex is ready only after preinit. audio_thread enters with
-     * pcm_mute asserted, so a muted start here would stay silent forever. */
-    pcm_set_master_volume(left, right);
+    /* No level cached yet: start silent.  sound_settings_apply() and the
+     * PCM start path set the real level and unmute. */
+    pcm_set_master_volume(muted ? PCM_MUTE_LEVEL : sw_vol(left),
+                          muted ? PCM_MUTE_LEVEL : sw_vol(right));
     m6_mixer_apply(stock_route, sizeof stock_route / sizeof stock_route[0]);
 }
 
@@ -40,10 +52,11 @@ void audiohw_set_frequency(int fsel) { (void)fsel; }
 
 void audiohw_set_volume(int l, int r)
 {
-    left = l < -740 ? -740 : l > 0 ? 0 : l;
-    right = r < -740 ? -740 : r > 0 ? 0 : r;
+    int mn = sound_min(SOUND_VOLUME) * 10, mx = sound_max(SOUND_VOLUME) * 10;
+    left = l < mn ? mn : l > mx ? mx : l;
+    right = r < mn ? mn : r > mx ? mx : r;
     if (!muted)
-        pcm_set_master_volume(left, right);
+        pcm_set_master_volume(sw_vol(left), sw_vol(right));
 }
 
 void audiohw_mute(int on)
@@ -52,5 +65,5 @@ void audiohw_mute(int on)
     if (muted)
         pcm_set_master_volume(PCM_MUTE_LEVEL, PCM_MUTE_LEVEL);
     else
-        pcm_set_master_volume(left, right);
+        pcm_set_master_volume(sw_vol(left), sw_vol(right));
 }

@@ -4,10 +4,12 @@
  * (sloppy_lib.c) reads that database as it does on the player. Every
  * audio file on the card must come out as a song, none twice. Then the
  * card changes (songs added, songs deleted, a song retagged) and an
- * update, not a rebuild, must find exactly that. run-scan-test.sh builds
- * and runs it; it prints the times and the memory the loader holds.
+ * update, not a rebuild, must find exactly that. A database of the old
+ * format (another magic) is not read, and the rebuild the player then
+ * makes reads the card again. run-scan-test.sh builds and runs it; it
+ * prints the times and the memory the loader holds.
  *
- *   scan-test <card dir> [--update]   (run from inside the card dir) */
+ *   scan-test <card dir> [--update|--same|--old-db]   (run from inside the card dir) */
 #include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -118,12 +120,56 @@ static int check_all(const char *when)
            when, n_disk, sl_lib.n_tracks, missing, stale, twice);
     return missing || stale || twice || n_disk != sl_lib.n_tracks;
 }
+/* the albums gen_library.py gave an original release year, each with
+ * 2011 as its year: the year each one shows */
+static int check_original(const char *when)
+{
+    static const struct { const char *path; int year; } want[] = {
+        { "/Music/Original/TDOR/01 TDOR 1.mp3", 1969 },             /* ID3v2.4 TDOR */
+        { "/Music/Original/TORY/01 TORY 1.mp3", 1970 },             /* ID3v2.3 TORY, on the second song only */
+        { "/Music/Original/TXXX/03 TXXX 3.mp3", 1971 },             /* TXXX originalyear */
+        { "/Music/Original/FLAC date/01 FLAC date 1.flac", 1972 },  /* ORIGINALDATE */
+        { "/Music/Original/FLAC year/02 FLAC year 2.flac", 1973 },  /* ORIGINALYEAR */
+        { "/Music/Original/None/01 None 1.mp3", 2011 },             /* none: the year */
+    };
+    int bad = 0;
+    for (unsigned i = 0; i < sizeof want / sizeof *want; i++)
+    {
+        int t = sl_lib_find_path(want[i].path);
+        int year = t >= 0 ? sl_lib.albums[sl_lib.tracks[t].album].year : -1;
+        if (year != want[i].year) { fprintf(stderr, "%s: %s: the album's year %d, not %d\n", when, want[i].path, year, want[i].year); bad = 1; }
+    }
+    if (!bad) printf("%s: original release years 1969 (TDOR), 1970 (TORY on one song), 1971 (TXXX), 1972 and 1973 (FLAC), 2011 without\n", when);
+    return bad;
+}
 
 int main(int argc, char **argv)
 {
     const char *paths[] = { "/", NULL };
-    if (argc < 2 || chdir(argv[1])) { fprintf(stderr, "scan-test <card dir> [--update|--same]\n"); return 2; }
+    if (argc < 2 || chdir(argv[1])) { fprintf(stderr, "scan-test <card dir> [--update|--same|--old-db]\n"); return 2; }
     bool same = argc > 2 && !strcmp(argv[2], "--same");
+    if (argc > 2 && !strcmp(argv[2], "--old-db"))
+    {
+        /* the first start after an update that changed the database's
+         * format: it is not used, so the library waits for a new one... */
+        tagcache_init();
+        bool refused = !tagcache_is_usable() && sl_lib_begin() == SL_LIB_NO_DB;
+        printf("a database of the old format: %s\n", refused ? "not used, the library waits for a new one" : "USED AS IT IS");
+        /* ...which the player makes as Q_REBUILD does: the files go, the card is read again */
+        char f[64];
+        remove(ROCKBOX_DIR "/database_idx.tcd");
+        remove(ROCKBOX_DIR "/database_tmp.tcd");
+        for (int i = 0; i < TAG_COUNT; i++) { snprintf(f, sizeof f, ROCKBOX_DIR "/database_%d.tcd", i); remove(f); }
+        double t1 = now_ms(), ms;
+        do_tagcache_build(paths);
+        printf("rebuild: tag database built in %.1f s\n", (now_ms() - t1) / 1000);
+        int fail = !refused || load(&ms) != SL_LIB_READY;
+        fail |= check_all("after the rebuild");
+        fail |= check_original("after the rebuild");
+        sl_lib_free();
+        printf("%s\n", fail ? "FAIL" : "PASS");
+        return fail;
+    }
     bool update = same || (argc > 2 && !strcmp(argv[2], "--update"));
     int bad = 0;
     double t0 = now_ms();
@@ -159,6 +205,7 @@ int main(int argc, char **argv)
         printf("load: %d songs, %d albums, %d album artists read from the database in %.1f s; the library holds %.1f MB here, %.1f MB on the R1 (%.1f MB of it names and paths)\n",
                sl_lib.n_tracks, sl_lib.n_albums, sl_lib.n_artists, cold / 1000, held / 1048576.0, r1 / 1048576.0, arena_len / 1048576.0);
         bad |= check_all("first scan");
+        bad |= check_original("first scan");
         /* the two albums in one file: three songs each, named by their sheets */
         for (int k = 0; k < 2; k++)
         {

@@ -73,6 +73,25 @@ static pthread_t dac_thread;
 static volatile bool dac_running;
 const int USB_DAC_SAMPLE_RATE = SAMPR_48;
 static int dac_fd = -1;
+/* The gadget offers the host every rate, whatever c_srate says, and the
+ * host picks one (macOS: 44.1 kHz) with a clock request the driver keeps;
+ * its status ioctl reports it. The pump reads that now and then, and the
+ * UI thread moves the mixer to it (GitHub #10: 44.1 kHz from a Mac played
+ * at 48 kHz broke up). */
+static volatile int dac_host_rate;      /* 0 = not known; pump writes */
+static int dac_rate;                    /* the mixer's rate; UI thread */
+
+/* The host's rate, when the output can play it; else 0 */
+static int dac_read_rate(void)
+{
+    int st[3] = { 0, 0, 0 };
+    if (dac_fd < 0 || ioctl(dac_fd, UAC_SA_GET_STATUS, st) < 0)
+        return 0;
+    for (int i = 0; i < HW_NUM_FREQ; i++)
+        if ((unsigned long)st[1] == hw_freq_sampr[i])
+            return st[1];
+    return 0;
+}
 
 /* Mixer callback (PCM feed context). Returns the next chunk from the ring,
  * zero-padded with silence on underrun so the stream never stalls. Double
@@ -114,11 +133,20 @@ static void dac_get_more(const void **start, size_t *size)
 static void *dac_pump_thread(void *arg)
 {
     int32_t rbuf[DAC_READ_BYTES / sizeof(int32_t)];
+    unsigned int polls = 0;
     (void)arg;
 
     while (dac_running)
     {
         unsigned int head = dac_head;
+
+        /* about every quarter second (each pass sleeps or reads ~1 ms+) */
+        if ((polls++ & 255) == 0)
+        {
+            int r = dac_read_rate();
+            if (r)
+                dac_host_rate = r;
+        }
 
         /* Leave room for a full read; else wait for the mixer to drain */
         if (head - dac_tail > DAC_RING_FRAMES - DAC_CHUNK_FRAMES)
@@ -168,20 +196,11 @@ bool usb_dac_start(void)
         return false;
     }
 
-    int rate = USB_DAC_SAMPLE_RATE;
-#ifdef LOGF_ENABLE
-    // Both on Windows and Linux it always returns 44100 instead of requested rate (which indicates some generic issue).
-    // But since we hardcoded the only supported rate with USB_DAC_SAMPLE_RATE in gadget config (see usb-hiby-gadget.c),
-    // it should be safe to ignore the mismatch and just log it for debugging purposes.
-    int st[3] = {0, 0, 0};
-    int status_ok = ioctl(dac_fd, UAC_SA_GET_STATUS, st);
-    int reported_rate = st[1];
-    if (reported_rate && reported_rate != rate)
-    {
-        logf("uac_sa rate mismatch: ioctl %d, reported %d, expected %d",
-             status_ok, reported_rate, rate);
-    }
-#endif
+    int rate = dac_read_rate();
+    if (!rate)
+        rate = USB_DAC_SAMPLE_RATE;
+    dac_host_rate = rate;
+    dac_rate = rate;
     mixer_set_frequency(rate);
 
     dac_head = dac_tail = 0;
@@ -219,4 +238,20 @@ void usb_dac_stop(void)
 bool usb_audio_get_active(void)
 {
     return dac_running;
+}
+
+/* Called from the UI thread's loop: when the host has picked another rate,
+ * play at that rate. Returns the new rate when it changed, else 0. */
+int usb_dac_follow_rate(void)
+{
+    int r = dac_host_rate;
+    if (!dac_running || !r || r == dac_rate)
+        return 0;
+    mixer_channel_stop(PCM_MIXER_CHAN_USBAUDIO);
+    mixer_set_frequency(r);
+    dac_rate = r;
+    dac_tail = dac_head;                /* what came at the old rate */
+    mixer_channel_set_amplitude(PCM_MIXER_CHAN_USBAUDIO, MIX_AMP_UNITY);
+    mixer_channel_play_data(PCM_MIXER_CHAN_USBAUDIO, dac_get_more, NULL, 0);
+    return r;
 }

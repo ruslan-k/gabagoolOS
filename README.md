@@ -2,7 +2,7 @@
 
 **GabagoolOS 1.5 ("Santa's In Town")** ported to the **FiiO M6** portable audio player (Exynos 7270, 480×800 DSI display, ESS ES9018Q2C DAC, SCSC Wi-Fi/Bluetooth).
 
-> **Target device notice:** This repository (`ruslan-k/gabagoolOS`, active branch `sync/1.5-m6`) is the **FiiO M6 port** of GabagoolOS. **Do not download or flash HiBy R1 `.upt` firmware images on a FiiO M6.** M6 builds and releases live exclusively at [ruslan-k/gabagoolOS/releases](https://github.com/ruslan-k/gabagoolOS/releases).
+> **Target device notice:** This repository (`ruslan-k/gabagoolOS`, branch `main`) is the **FiiO M6 port** of GabagoolOS. **Do not download or flash HiBy R1 `.upt` firmware images on a FiiO M6.** M6 builds and releases live exclusively at [ruslan-k/gabagoolOS/releases](https://github.com/ruslan-k/gabagoolOS/releases).
 
 ## Current Status
 
@@ -53,7 +53,7 @@ Captured directly on a FiiO M6 running GabagoolOS 1.5 (`480×800`, no mock-ups):
 ### 1. Downloads (FiiO M6 only)
 
 - Releases (stable only, once gated): [https://github.com/ruslan-k/gabagoolOS/releases](https://github.com/ruslan-k/gabagoolOS/releases)
-- Active development branch: `sync/1.5-m6`
+- Active branch: `main`
 
 Verify every archive before copying to the device:
 

@@ -13,24 +13,36 @@ n=1000
 test_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 repo=$(CDPATH= cd -- "$test_dir/../../.." && pwd)
 work=$(mktemp -d "${TMPDIR:-/tmp}/sloppy-decode.XXXXXX")
-trap 'rm -rf "$work"' EXIT HUP INT TERM
+[ -n "${KEEP_WORK:-}" ] || trap 'rm -rf "$work"' EXIT HUP INT TERM
 mkdir -p "$work/bin" "$work/build" "$work/stub" "$work/runs"
 # Xcode's ASan runtime: the Command Line Tools' hangs before main on macOS 27
 [ -d /Applications/Xcode.app ] && export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
 unset SDKROOT || true
-sdk=$(xcrun --show-sdk-path)
+# Linux: no SDK, no clang. gcc carries the same sanitizers.
+if command -v xcrun >/dev/null 2>&1; then sdk=$(xcrun --show-sdk-path); CC_=clang; else sdk=; CC_=${CC:-gcc}; fi
+CC_ABS=$(command -v "$CC_" || echo "$CC_")
 cat > "$work/bin/gcc" <<EOF
 #!/bin/bash
 [ "\$1" = --version ] && { echo "gcc (clang) 15.0"; exit 0; }
 a=(); for x in "\$@"; do [ "\$x" = -lasan ] || a+=("\$x"); done
-exec clang -isysroot "$sdk" -w "\${a[@]}"
+exec "$CC_ABS" ${sdk:+-isysroot "$sdk"} -w "\${a[@]}"
 EOF
-printf '#!/bin/sh\nexec "%s/bin/gcc" -E "$@"\n' "$work" > "$work/bin/cpp"
-printf '#!/bin/sh\neval in=\\${$(($#-1))}; eval out=\\${$#}\n[ "$in" = "$out" ] || cp "$in" "$out"\n' > "$work/bin/objcopy"
+cat > "$work/bin/cpp" <<EOS
+#!/bin/sh
+exec "$work/bin/gcc" -E "\$@"
+EOS
+# configure uses objcopy to copy the compiler's dumpmachine output; a plain
+# copy of the last two arguments is all that is needed here.
+cat > "$work/bin/objcopy" <<'EOS'
+#!/bin/sh
+eval last="\${$#}"
+eval prev="\${$(($#-1))}"
+[ "$last" = "$prev" ] || cp "$prev" "$last"
+EOS
 printf '#!/bin/sh\ncase "$1" in --cflags) echo "-I%s/stub";; --version) echo 2.0.99;; esac\n' "$work" > "$work/bin/sdl-config"
 ln -s sdl-config "$work/bin/sdl2-config"
 ln -s gcc "$work/bin/gcc-15"; ln -s cpp "$work/bin/cpp-15"
-for t in gcc-ar gcc-ar-15; do ln -s "$(xcrun -f ar)" "$work/bin/$t"; done
+for t in gcc-ar gcc-ar-15; do printf "%s\n" "#!/bin/sh" "exec ar \"\$@\"" > "$work/bin/$t"; done
 chmod +x "$work/bin/"*
 # warble writes to a file here: SDL's audio is never opened
 cat > "$work/stub/SDL.h" <<'EOF'
@@ -56,9 +68,20 @@ static inline void SDL_LockAudio(void) {}
 static inline void SDL_UnlockAudio(void) {}
 static inline void SDL_Delay(Uint32 ms) { (void)ms; }
 EOF
+# macOS-only: <libkern/OSByteOrder.h> has no Linux counterpart, and the system
+# glibc <endian.h> already defines htobe*/le*toh. A stub named endian.h would
+# shadow the real header (stub/ is searched first) and include itself.
+if [ -n "$sdk" ]; then
 cat > "$work/stub/endian.h" <<'EOF'
+#if defined(__APPLE__)
 #include <machine/endian.h>
 #include <libkern/OSByteOrder.h>
+#else
+/* Linux: glibc's endian.h has the htobe* macros; OSByteOrder.h does not exist.
+   Including <endian.h> here would recurse into this very file (it shadows the
+   system header), which is what "nested depth 200" was. */
+#include <endian.h>
+#endif
 #define htobe16(x) OSSwapHostToBigInt16(x)
 #define htole16(x) OSSwapHostToLittleInt16(x)
 #define be16toh(x) OSSwapBigToHostInt16(x)
@@ -72,19 +95,72 @@ cat > "$work/stub/endian.h" <<'EOF'
 #define be64toh(x) OSSwapBigToHostInt64(x)
 #define le64toh(x) OSSwapLittleToHostInt64(x)
 EOF
+fi
 printf '#define bswap_16(x) __builtin_bswap16(x)\n#define bswap_32(x) __builtin_bswap32(x)\n#define bswap_64(x) __builtin_bswap64(x)\n' > "$work/stub/byteswap.h"
 printf '#include <stdio.h>\n#include <stdlib.h>\nvoid __assert(const char *f, int l, const char *e) { fprintf(stderr, "ROCKBOX ASSERT: %%s:%%d: %%s\\n", f, l, e); abort(); }\n' > "$work/stub/assert.c"
-clang -c "$work/stub/assert.c" -o "$work/stub/assert.o" && ar rc "$work/stub/libassertshim.a" "$work/stub/assert.o"
+$CC_ -c "$work/stub/assert.c" -o "$work/stub/assert.o" && ar rc "$work/stub/libassertshim.a" "$work/stub/assert.o"
 export PATH="$work/bin:$PATH"
 B="$work/build"
 san="-fsanitize=address,undefined -fno-sanitize-recover=address"
-(cd "$B" && CC=gcc "$repo/tools/configure" --target=hibyr1 --type=w --with-address-sanitizer --with-ubsan >configure.log 2>&1)
-sed -i '' -e "s|^export GCCOPTS=.*|export GCCOPTS= -Wno-pointer-sign -fno-builtin -g -O1 -fno-omit-frame-pointer $san -fPIC -I\$(ROOTDIR)/lib/skin_parser|" \
+# configure insists on sdl2-config even though warble links the stub below;
+# without this it silently stops after "Using UBSan" and make has nothing to do.
+[ -x "$work/bin/sdl2-config" ] || { echo "stub sdl2-config missing"; exit 1; }
+(cd "$B" && CC=gcc "$repo/tools/configure" --target=hibyr1 --type=w --with-address-sanitizer --with-ubsan >configure.log 2>&1) || {
+    echo "configure failed:"; tail -5 "$B/configure.log"; exit 1; }
+[ -f "$B/Makefile" ] || { echo "configure produced no Makefile"; tail -8 "$B/configure.log"; exit 1; }
+# On this host /usr/lib/gcc/*/libasan.so is a 38-byte linker script naming
+# /usr/lib64/libasan.so.8.0.0, which does not exist (composefs /usr is read-only,
+# so rpm-ostree cannot provide it without a reboot). Point the scripts at the
+# real objects extracted from the RPM and add that dir to the search path.
+SANLIB=${SANLIB:-/tmp/asanlib}
+if [ -z "$sdk" ] && [ ! -e /usr/lib64/libasan.so.8.0.0 ] && [ -d "$SANLIB" ]; then
+    wraplib="$work/sanlib"; mkdir -p "$wraplib"
+    printf 'INPUT(%s/libasan.so.8.0.0)\n' "$SANLIB" > "$wraplib/libasan.so"
+    printf 'INPUT(%s/libubsan.so.1.0.0)\n' "$SANLIB" > "$wraplib/libubsan.so"
+    san="$san -L$wraplib -Wl,-rpath,$SANLIB"
+fi
+# -dynamiclib and -no_warn_duplicate_libraries are Apple's ld; GNU ld rejects both.
+if [ -n "$sdk" ]; then shr="-dynamiclib $san -Wl,-no_warn_duplicate_libraries"; else shr="-shared $san"; fi
+sed -i -e "s|^export GCCOPTS=.*|export GCCOPTS= -Wno-pointer-sign -Wno-implicit-function-declaration -fno-builtin -g -O1 -fno-omit-frame-pointer $san -fPIC -I\$(ROOTDIR)/lib/skin_parser|" \
     -e "s|^export LDOPTS=.*|export LDOPTS=-lpthread -lm -ldl $san -L$work/stub -lassertshim|" \
     -e 's|^export GLOBAL_LDOPTS=.*|export GLOBAL_LDOPTS=|' \
-    -e "s|^export SHARED_LDFLAGS=.*|export SHARED_LDFLAGS=-dynamiclib $san -Wl,-no_warn_duplicate_libraries|" "$B/Makefile"
+    -e "s|^export SHARED_LDFLAGS=.*|export SHARED_LDFLAGS=$shr|" "$B/Makefile"
 # the SID codec (gcc's nested functions) does not build with clang: not needed here
-(cd "$B" && make -k -j8 >make.log 2>&1) || true
+# hibyr1.h defines HAVE_SLOPPY_UI, so the DSP proc database names CONVOLVER, but
+# the file defining that entry (apps/sloppy/sloppy_ir_dsp.c) is not among warble's
+# objects. Build it with the same flags make used for its own sources and hand it
+# to warble.make, which links $(WARBLE_EXTRA_OBJ) when set.
+# Derive the compile flags from what make prints for one of its own sources. The
+# first `make -n` in a fresh tree prints only directory creation, so ask for the
+# object explicitly.
+mkdir -p "$B/lib/rbcodec/dsp"
+hdr=$(cd "$B" && make -n "$B/lib/rbcodec/dsp/dsp_core.o" 2>/dev/null | grep -m1 " -c .*dsp_core.c")
+if [ -z "$hdr" ]; then
+    echo "warning: no compile line for dsp_core.o; the sloppy IR DSP objects are skipped"
+fi
+if [ -n "$hdr" ]; then
+    mkdir -p "$B/lib/rbcodec/dsp"
+    flags=$(printf '%s' "${hdr%% -c *}" | sed 's/`[^`]*`//g')
+    # sloppy_ir_dsp.c calls into sloppy_ir.c and logs through sl_log(), which is
+    # defined in the app's main file. Neither is part of this test: compile the
+    # IR implementation and give sl_log a silent stub.
+    cat > "$B/sl_log_stub.c" <<'EOS'
+#include <stdarg.h>
+#include <stdio.h>
+void sl_log(const char *fmt, ...)
+{
+    va_list ap; (void)fmt; va_start(ap, fmt); va_end(ap);
+}
+/* the IR code asks the network layer for the card root; no networking here */
+const char *sl_net_card_root(void) { return "/"; }
+EOS
+    $flags -c "$repo/apps/sloppy/sloppy_ir_dsp.c" -o "$B/sloppy_ir_dsp.o"
+    $flags -c "$repo/apps/sloppy/sloppy_ir.c" -o "$B/sloppy_ir.o"
+    $flags -c "$repo/apps/sloppy/sloppy_conv.c" -o "$B/sloppy_conv.o"
+    $flags -c "$B/sl_log_stub.c" -o "$B/sl_log_stub.o"
+    extra="$B/sloppy_ir_dsp.o $B/sloppy_ir.o $B/sloppy_conv.o $B/sl_log_stub.o"
+fi
+(cd "$B" && make -j8 WARBLE_EXTRA_OBJ="$extra" "$B/warble.hibyr1" >make.log 2>&1) || true
 [ -x "$B/warble.hibyr1" ] || { echo "FAIL: warble did not build (see make.log)"; cp "$B/make.log" /tmp/sloppy-decode-make.log; exit 1; }
 cat > "$work/mut.c" <<'EOF'
 /* mut <file> <seed> <out>: one damaged copy, the same for the same seed */
@@ -122,7 +198,7 @@ int main(int argc, char **argv)
     return 0;
 }
 EOF
-clang -O1 -w -o "$work/mut" "$work/mut.c"
+"$CC_ABS" -O1 -w -o "$work/mut" "$work/mut.c"
 
 export ASAN_OPTIONS=detect_leaks=0:allocator_may_return_null=1 UBSAN_OPTIONS=print_stacktrace=1
 # play one file, from its start and then from its middle (a byte offset, as

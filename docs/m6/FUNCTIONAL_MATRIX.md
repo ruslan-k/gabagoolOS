@@ -15,6 +15,10 @@ This file predates the split and means by **VERIFIED** what [TEST_RESULTS.md](TE
   remaining difference needs a codec register dump from stock Android.
   Earlier note, kept as history: the owner reported hearing MP3 on 2026-12-05,
   before the current route was pinned down; that is not a fresh result.
+- **HOST_VERIFIED** - on a freshly generated card, six files (MP3, FLAC, WAV,
+  AAC/M4A, Vorbis, Opus) each advance from 0 to the end of their file
+  (`tests/run-sim-playback-test.sh`; 6/6 `PLAYED`). This is simulator evidence
+  for the decoder path, not device audio.
 - **DEVICE_VERIFIED** - transport verbs over the test channel: `play`, `pause`,
   `resume`, `seek`, `stop` (5/5 burst), plus `status`, `shot`, `tap`, `meta`.
 - **DEVICE_VERIFIED** - file tags through the scan's own reader: `meta` on a
@@ -24,7 +28,11 @@ This file predates the split and means by **VERIFIED** what [TEST_RESULTS.md](TE
   (`tests/sim-soak.sh`).
 - **NOT_TESTED** - 48 kHz / rate change.
 - **NOT_TESTED** - line out, DAC gain and the analog route beyond "silent".
-- **NOT_TESTED** - gapless, shuffle, repeat, resume.
+- **HOST_VERIFIED** - transport on a freshly generated card: play, pause,
+  resume, seek, next/prev over a six-track queue, shuffle and repeat cycles
+  (13/13, `tests/run-sim-transport-test.sh`). The device transport above stays
+  `DEVICE_VERIFIED`; this only proves the same verbs on the simulator.
+- **NOT_TESTED** - gapless, crossfade.
 - **NOT_TESTED** - equalizer, DSP, tone and presets.
 
 ### Media
@@ -39,7 +47,10 @@ This file predates the split and means by **VERIFIED** what [TEST_RESULTS.md](TE
   on 1774 damaged inputs under ASan (`d93b898`). On-device cache, scrolling and
   eviction are not tested.
 - **NOT_TESTED** - artist/album/song sorting and search.
-- **NOT_TESTED** - playlists, queue beyond one track, favorites, history.
+- **NOT_TESTED** - playlists, favorites, history.
+- **HOST_VERIFIED** - queue beyond one track: a six-track generated queue and
+  next/prev are exercised by `tests/run-sim-transport-test.sh`; device queue
+  replacement is still not covered.
 - **NOT_TESTED** - audiobooks, podcasts, music servers.
 
 ### Connectivity

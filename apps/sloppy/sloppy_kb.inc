@@ -1087,9 +1087,16 @@ static void t9_build(struct kb *kb)
     int mode_w = globe ? (u - KB_GAP) / 2 : u;
     kb_add_key(kb, KA_MODE, 0, mode_w, 3, "123", 0);
     if (globe) kb_add_key(kb, KA_GLOBE, 0, u - KB_GAP - mode_w, 3, NULL, IC_GLOBE);
-    kb_add_key(kb, KA_SPACE, ' ', 2 * u + KB_GAP, 3, kb_def_now(kb)->name, 0);
+    int enter_w = u;
+    if (kb->kind != KB_SEARCH)   /* the wide key as wide as its words need, from the space */
+    {
+        lv_point_t z;
+        lv_text_get_size(&z, sl_tr(kb->enter_label ? kb->enter_label : "Done"), sl_fonts[0][2], 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
+        if (z.x + 2 * SL_SP_S + 2 > enter_w) enter_w = z.x + 2 * SL_SP_S + 2;
+    }
+    kb_add_key(kb, KA_SPACE, ' ', 3 * u + KB_GAP - enter_w, 3, kb_def_now(kb)->name, 0);
     if (kb->kind == KB_SEARCH) kb_add_key(kb, KA_HIDE, 0, u, 3, LV_SYMBOL_DOWN, 0);
-    else kb_add_key(kb, KA_ENTER, 0, u, 3, kb->enter_label ? kb->enter_label : "Done", 0);
+    else kb_add_key(kb, KA_ENTER, 0, enter_w, 3, kb->enter_label ? kb->enter_label : "Done", 0);
     int x = KB_PAD_X;
     for (int i = first; i < kb->nk; i++)
     {
@@ -1163,6 +1170,12 @@ static void kb_build_keys(struct kb *kb)
     int y = KB_TOP + KB_BAR_H + 3 * (KB_KEY_H + KB_ROW_GAP);
     int first = kb->nk;
     int mode_w = u * 3 / 2, small = u + u / 4, enter_w = u * 2 + KB_GAP;
+    if (kb->kind != KB_SEARCH)   /* the wide key as wide as its words need ("התחברות", "Iniciar sesión"): the space gives it up */
+    {
+        lv_point_t z;
+        lv_text_get_size(&z, sl_tr(kb->enter_label ? kb->enter_label : "Done"), sl_fonts[0][2], 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
+        if (z.x + 2 * SL_SP_S + 2 > enter_w) enter_w = z.x + 2 * SL_SP_S + 2;
+    }
     kb_add_key(kb, KA_MODE, 0, mode_w, 3, kb->page ? d->abc : "123", 0);
     if (kb_two()) kb_add_key(kb, KA_GLOBE, 0, small, 3, NULL, IC_GLOBE);
     if (kb->on_draw) kb_add_key(kb, KA_DRAW, 0, small, 3, LV_SYMBOL_EDIT, 0);

@@ -1,7 +1,7 @@
 #include <stdbool.h>
 #define TAGCACHE_BUFSZ (MAX_PATH * 2 + 32)
 enum { tag_filename, tag_title, tag_albumartist, tag_artist, tag_album,
-       tag_tracknumber, tag_discnumber, tag_length, tag_year, tag_mtime, tag_genre };
+       tag_tracknumber, tag_discnumber, tag_length, tag_year, tag_mtime, tag_genre, tag_origyear };
 struct tagcache_search { int idx_id, entry_count; };
 struct tagcache_stat { const char *db_path; bool ready; };
 bool tagcache_is_usable(void);

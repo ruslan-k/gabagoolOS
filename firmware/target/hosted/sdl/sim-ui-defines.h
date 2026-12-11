@@ -558,6 +558,14 @@
 #define UI_LCD_POSX                 77
 #define UI_LCD_POSY                 74
 
+#elif defined(FIIO_M6) || defined(FIIO_M6_LINUX)
+/* The panel is 480x800; the window adds the usual border around it. */
+#define UI_TITLE                    "FiiO M6"
+#define UI_WIDTH                    530 /* width of GUI window */
+#define UI_HEIGHT                   900 /* height of GUI window */
+#define UI_LCD_POSX                 25
+#define UI_LCD_POSY                 50
+
 #elif defined(SIMULATOR)
 #error no UI defines
 #endif

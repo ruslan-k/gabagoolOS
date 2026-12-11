@@ -76,10 +76,22 @@
 #endif
 
 #define STB_FILE_MAX   (8 * 1024 * 1024)   /* bigger embedded art is not a cover */
-#define STB_HEADROOM_KB 6144               /* left free while a cover decodes */
+/* What a big decode leaves free: the UI's low-memory floor and the music
+ * still to come (sl_art_keep_kb, kept current by sloppy.c: 5 MB, 6 MB
+ * while Bluetooth streams) and 1 MB over them. A flat 6 MB was that floor
+ * itself over Bluetooth, so a photo could set off the release that drops
+ * LVGL's image cache. */
+long sl_art_keep_kb = 5120;
+#define STB_HEADROOM_KB (__atomic_load_n(&sl_art_keep_kb, __ATOMIC_RELAXED) + 1024)
 
+#if !(defined(HIBY_R1) && !defined(SIMULATOR))
+static long art_mem_test_kb;         /* the tests: MemAvailable as an R1 would say it, 0 none */
+#endif
 static long art_mem_available_kb(void)
 {
+#if !(defined(HIBY_R1) && !defined(SIMULATOR))
+    if (art_mem_test_kb) return art_mem_test_kb;
+#endif
     FILE *fp = fopen("/proc/meminfo", "r");
     if (!fp) return -1;
     char line[96];
@@ -107,6 +119,22 @@ static struct stb_job {
 static unsigned art_epoch;           /* a library change discards a job in flight */
 static int sj_state(void) { return __atomic_load_n(&sj.state, __ATOMIC_ACQUIRE); }
 static void sj_set(int v) { __atomic_store_n(&sj.state, v, __ATOMIC_RELEASE); }
+/* One big decode at a time: a cover here, an artist's photo, a picture in
+ * Files, a wallpaper or boot logo, or a fetched one (podcasts, servers,
+ * books). Each one's memory rule counts only itself, so two at once could
+ * both pass it and together leave the player nothing. Held from before
+ * the file is read (a fetched one: once it is in) until the full-size
+ * picture is freed; who has it, or BIG_FREE. */
+enum { BIG_FREE, BIG_COVER, BIG_PHOTO, BIG_PICTURE, BIG_WALL, BIG_FETCHED };
+static int art_big;
+static bool big_claim(int who)
+{
+    int free_now = BIG_FREE;
+    return __atomic_compare_exchange_n(&art_big, &free_now, who, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
+}
+static void big_free(void) { __atomic_store_n(&art_big, BIG_FREE, __ATOMIC_RELEASE); }
+/* its turn, on a thread of its own (never the UI's or the covers') */
+static void big_wait(int who) { while (!big_claim(who)) usleep(20000); }
 /* a breath for the UI on the cover maker's thread (none without one) */
 static unsigned int art_thread_id;
 static void art_pause(void) { if (art_thread_id) yield(); }
@@ -115,9 +143,9 @@ static void art_pause(void) { if (art_thread_id) yield(); }
  * thumbnails are a centre square of it), keeping aspect */
 static uint16_t *stb_fit565(const unsigned char *rgb, int w, int h, int fit, int *ow, int *oh)
 {
-    int short_side = w < h ? w : h;
-    int dw = short_side > fit ? (int)((long)w * fit / short_side) : w;
-    int dh = short_side > fit ? (int)((long)h * fit / short_side) : h;
+    int long_side = w > h ? w : h;
+    int dw = long_side > fit ? (int)((long)w * fit / long_side) : w;
+    int dh = long_side > fit ? (int)((long)h * fit / long_side) : h;
     if (dw < 1) dw = 1;
     if (dh < 1) dh = 1;
     uint16_t *out = malloc((size_t)dw * dh * 2);
@@ -160,6 +188,7 @@ static void *stb_worker(void *arg)
         sj.ok = sj.px != NULL;
     }
     stbi_image_free(rgb);
+    big_free();
     sj_set(2);
     return NULL;
 }
@@ -285,16 +314,20 @@ unsigned char *sl_art_rgb_load(const unsigned char *bytes, int len, int *w, int 
 {
     int comp = 0;
     if (!bytes || len <= 0 || !stbi_info_from_memory(bytes, len, w, h, &comp) || *w <= 0 || *h <= 0) return NULL;
+    big_wait(BIG_FETCHED);                                  /* held until sl_art_rgb_free */
     long need_kb = (long)((uint64_t)*w * *h * 9 / 1024);   /* the covers' rule: a progressive JPEG's coefficients too */
     long avail = art_mem_available_kb();
     if (avail < 0 ? (uint64_t)*w * *h > 4000000u : need_kb + STB_HEADROOM_KB > avail)
     {
+        big_free();
         sl_log("podcasts: a %dx%d picture needs %ld KiB, %ld KiB free: not opened", *w, *h, need_kb, avail);
         return NULL;
     }
-    return stbi_load_from_memory(bytes, len, w, h, &comp, 3);
+    unsigned char *rgb = stbi_load_from_memory(bytes, len, w, h, &comp, 3);
+    if (!rgb) big_free();
+    return rgb;
 }
-void sl_art_rgb_free(unsigned char *rgb) { stbi_image_free(rgb); }
+void sl_art_rgb_free(unsigned char *rgb) { if (rgb) { stbi_image_free(rgb); big_free(); } }
 
 /* ------------------------------------------- a picture, for the Files viewer */
 /* The viewer reads the file on the UI thread, a slice a frame; the decode
@@ -318,7 +351,13 @@ static void *pic_worker(void *arg)
     setpriority(PRIO_PROCESS, (id_t)syscall(SYS_gettid), 15);
 #endif
     int w = 0, h = 0, comp = 0;
-    unsigned char *rgb = stbi_load_from_memory(pj.in, pj.in_len, &w, &h, &comp, 3);
+    /* after a cover or a photo being decoded, then the rule again: what
+     * was free when it was asked for may have gone meanwhile */
+    big_wait(BIG_PICTURE);
+    long avail = art_mem_available_kb();
+    unsigned char *rgb = stbi_info_from_memory(pj.in, pj.in_len, &w, &h, &comp) &&
+                         (avail < 0 || (long)((uint64_t)w * h * 9 / 1024) + STB_HEADROOM_KB <= avail)
+                         ? stbi_load_from_memory(pj.in, pj.in_len, &w, &h, &comp, 3) : NULL;
     free(pj.in); pj.in = NULL;
     pj.ok = false;
     if (rgb && w > 0 && h > 0)
@@ -338,13 +377,14 @@ static void *pic_worker(void *arg)
         pj.ok = pj.px != NULL;
     }
     stbi_image_free(rgb);
+    big_free();
     __atomic_store_n(&pj.state, 2, __ATOMIC_RELEASE);
     return NULL;
 }
 int sl_pic_start(unsigned char *bytes, int len, int max_w, int max_h)
 {
     if (pj_state() == 1) { free(bytes); return SL_PIC_BUSY; }
-    if (pj_state() == 2) { free(pj.px); pj.px = NULL; pj.state = 0; }
+    if (pj_state() == 2) { pthread_join(pj.thread, NULL); free(pj.px); pj.px = NULL; pj.state = 0; }
     int w, h, comp;
     if (!bytes || len <= 0 || !stbi_info_from_memory(bytes, len, &w, &h, &comp) || w <= 0 || h <= 0)
     { free(bytes); return SL_PIC_UNREADABLE; }
@@ -408,12 +448,31 @@ static bool wall_real(char *out, size_t n, const char *rb)
     const char *root = sl_net_card_root();
     return root && snprintf(out, n, "%s%s", root, rb) < (int)n;
 }
-static bool wall_make(void)
+/* a picture on the card (its real path, at most max bytes) read whole and
+ * decoded to RGB888, only when the covers' rule says there is memory for
+ * it, with extra_kb more the caller will hold beside it; NULL when it
+ * can't be, said in the log under what, and *refused then: 0 never (no
+ * picture, too big a file or too many pixels), more the KiB it needs
+ * (memory), -1 a read that failed */
+static unsigned char *pic_load(const char *real, long max, long extra_kb, const char *what, int *w, int *h, long *refused)
 {
-    char real[MAX_PATH + 64];
     struct stat st;
-    if (!wall_real(real, sizeof real, wj.in) || stat(real, &st) || st.st_size <= 0 || st.st_size > 16 * 1024 * 1024)
-        return false;
+    *refused = 0;
+    if (stat(real, &st) || st.st_size <= 0) { *refused = -1; return NULL; }
+    if (st.st_size > max)
+    {
+        sl_log("%s: a file of %ld KiB, over %ld KiB: too big", what, (long)(st.st_size / 1024), max / 1024);
+        return NULL;
+    }
+    /* the file is held whole while it decodes: not even read when that
+     * alone is more than there is */
+    long avail = art_mem_available_kb();
+    if (avail >= 0 && st.st_size / 1024 + extra_kb + STB_HEADROOM_KB > avail)
+    {
+        *refused = (long)(st.st_size / 1024) + extra_kb;
+        sl_log("%s: its file needs %ld KiB, %ld KiB free", what, *refused, avail);
+        return NULL;
+    }
     unsigned char *in = malloc((size_t)st.st_size);
     int fd = in ? open(real, O_RDONLY) : -1;
     long got = 0;
@@ -424,20 +483,78 @@ static bool wall_make(void)
         got += r;
     }
     if (fd >= 0) close(fd);
-    int w = 0, h = 0, comp = 0;
-    if (got != st.st_size || !stbi_info_from_memory(in, (int)got, &w, &h, &comp) || w <= 0 || h <= 0)
-    { free(in); return false; }
-    long need_kb = (long)((uint64_t)w * h * 9 / 1024) + got / 1024 + (long)wj.tw * wj.th * 2 / 1024;   /* 9: as the covers' */
-    long avail = art_mem_available_kb();
-    if (avail < 0 ? (uint64_t)w * h > 12000000u : need_kb + STB_HEADROOM_KB > avail)
+    if (got != st.st_size) { free(in); *refused = -1; return NULL; }
+    int comp = 0;
+    if (!stbi_info_from_memory(in, (int)got, w, h, &comp) || *w <= 0 || *h <= 0)
+    { free(in); return NULL; }
+    long need_kb = (long)((uint64_t)*w * *h * 9 / 1024) + got / 1024 + extra_kb;   /* 9: as the covers' */
+    avail = art_mem_available_kb();
+    if (avail < 0 ? (uint64_t)*w * *h > 12000000u : need_kb + STB_HEADROOM_KB > avail)
     {
-        sl_log("wallpaper: %dx%d needs %ld KiB, %ld KiB free", w, h, need_kb, avail);
+        sl_log("%s: %dx%d needs %ld KiB, %ld KiB free", what, *w, *h, need_kb, avail);
+        if (avail >= 0) *refused = need_kb;
         free(in);
-        return false;
+        return NULL;
     }
-    unsigned char *rgb = stbi_load_from_memory(in, (int)got, &w, &h, &comp, 3);
+    unsigned char *rgb = stbi_load_from_memory(in, (int)got, w, h, &comp, 3);
     free(in);
+    return rgb;
+}
+/* the middle of a w x h RGB888 picture in tw x th's shape (all of it when
+ * whole), area-averaged to exactly tw x th RGB565 (a picture smaller than
+ * that: its pixels repeat); returns its mean luma, 0-255 */
+static unsigned pic_cut565(const unsigned char *rgb, int w, int h, uint16_t *px, int tw, int th, bool whole)
+{
     int cx = 0, cy = 0, cw = w, ch = h;
+    if (!whole && (long)w * th > (long)h * tw) { cw = (int)((long)h * tw / th); cx = (w - cw) / 2; }
+    else if (!whole) { ch = (int)((long)w * th / tw); cy = (h - ch) / 2; }
+    if (cw < 1) cw = 1;
+    if (ch < 1) ch = 1;
+    uint64_t luma = 0;
+    for (int y = 0; y < th; y++)
+    {
+        int y0 = cy + (int)((long)y * ch / th), y1 = cy + (int)((long)(y + 1) * ch / th);
+        if (y1 <= y0) y1 = y0 + 1;
+        for (int x = 0; x < tw; x++)
+        {
+            int x0 = cx + (int)((long)x * cw / tw), x1 = cx + (int)((long)(x + 1) * cw / tw);
+            if (x1 <= x0) x1 = x0 + 1;
+            unsigned r = 0, g = 0, b = 0, n = 0;
+            for (int yy = y0; yy < y1; yy++)
+            {
+                const unsigned char *p = rgb + ((size_t)yy * w + x0) * 3;
+                for (int xx = x0; xx < x1; xx++, p += 3) { r += p[0]; g += p[1]; b += p[2]; n++; }
+            }
+            r /= n; g /= n; b /= n;
+            luma += (r * 54 + g * 183 + b * 19) >> 8;
+            px[y * tw + x] = (uint16_t)((r >> 3) << 11 | (g >> 2) << 5 | (b >> 3));
+        }
+    }
+    return (unsigned)(luma / ((uint64_t)tw * th));
+}
+/* white words and the status bar sit on it: a bright picture is dimmed
+ * until its average is about the built-in photos', never below 55 %;
+ * returns what was kept, of 256 */
+static unsigned pic_dim565(uint16_t *px, int n, unsigned mean)
+{
+    unsigned k = mean > 96 ? 96 * 256 / mean : 256;
+    if (k < 141) k = 141;
+    if (k < 256)
+        for (int i = 0; i < n; i++)
+        {
+            unsigned c = px[i];
+            px[i] = (uint16_t)((((c >> 11) * k) >> 8) << 11 | ((((c >> 5) & 63) * k) >> 8) << 5 | (((c & 31) * k) >> 8));
+        }
+    return k;
+}
+static bool wall_make(void)
+{
+    char real[MAX_PATH + 64];
+    int w = 0, h = 0, fd;
+    if (!wall_real(real, sizeof real, wj.in)) return false;
+    long refused;
+    big_wait(BIG_WALL);                  /* after a cover or a photo being decoded */
+    unsigned char *rgb = pic_load(real, 16 * 1024 * 1024, (long)wj.tw * wj.th * 2 / 1024, "wallpaper", &w, &h, &refused);
     if (wj.fit && rgb)
     {
         /* a boot logo: the whole picture, shrunk to the screen if it is
@@ -449,46 +566,12 @@ static bool wall_make(void)
         if (wj.th < 1) wj.th = 1;
     }
     uint16_t *px = rgb ? malloc((size_t)wj.tw * wj.th * 2) : NULL;
-    if (!px) { stbi_image_free(rgb); return false; }
-    /* the middle of it, in the screen's shape */
-    if (!wj.fit && (long)w * wj.th > (long)h * wj.tw) { cw = (int)((long)h * wj.tw / wj.th); cx = (w - cw) / 2; }
-    else if (!wj.fit) { ch = (int)((long)w * wj.th / wj.tw); cy = (h - ch) / 2; }
-    if (cw < 1) cw = 1;
-    if (ch < 1) ch = 1;
-    /* area-averaged (a picture smaller than the screen: its pixels repeat) */
-    uint64_t luma = 0;
-    for (int y = 0; y < wj.th; y++)
-    {
-        int y0 = cy + (int)((long)y * ch / wj.th), y1 = cy + (int)((long)(y + 1) * ch / wj.th);
-        if (y1 <= y0) y1 = y0 + 1;
-        for (int x = 0; x < wj.tw; x++)
-        {
-            int x0 = cx + (int)((long)x * cw / wj.tw), x1 = cx + (int)((long)(x + 1) * cw / wj.tw);
-            if (x1 <= x0) x1 = x0 + 1;
-            unsigned r = 0, g = 0, b = 0, n = 0;
-            for (int yy = y0; yy < y1; yy++)
-            {
-                const unsigned char *p = rgb + ((size_t)yy * w + x0) * 3;
-                for (int xx = x0; xx < x1; xx++, p += 3) { r += p[0]; g += p[1]; b += p[2]; n++; }
-            }
-            r /= n; g /= n; b /= n;
-            luma += (r * 54 + g * 183 + b * 19) >> 8;
-            px[y * wj.tw + x] = (uint16_t)((r >> 3) << 11 | (g >> 2) << 5 | (b >> 3));
-        }
-    }
+    if (!px) { stbi_image_free(rgb); big_free(); return false; }
+    /* the middle of it, in the screen's shape (a boot logo: all of it) */
+    unsigned mean = pic_cut565(rgb, w, h, px, wj.tw, wj.th, wj.fit);
     stbi_image_free(rgb);
-    /* white words and the status bar sit on it: a bright picture is dimmed
-     * until its average is about the built-in photos', never below 55 % */
-    unsigned mean = (unsigned)(luma / ((uint64_t)wj.tw * wj.th));
-    unsigned k = mean > 96 ? 96 * 256 / mean : 256;
-    if (k < 141) k = 141;
-    if (wj.fit) k = 256;                 /* nothing sits on a boot logo */
-    if (k < 256)
-        for (int i = 0; i < wj.tw * wj.th; i++)
-        {
-            unsigned c = px[i];
-            px[i] = (uint16_t)((((c >> 11) * k) >> 8) << 11 | ((((c >> 5) & 63) * k) >> 8) << 5 | (((c & 31) * k) >> 8));
-        }
+    big_free();
+    unsigned k = wj.fit ? 256 : pic_dim565(px, wj.tw * wj.th, mean);   /* nothing sits on a boot logo */
     /* written aside, then put in place: a cut-off write never shows */
     char tmp[MAX_PATH + 64];
     bool ok = wall_real(real, sizeof real, wj.out) && snprintf(tmp, sizeof tmp, "%s.new", real) < (int)sizeof tmp;
@@ -545,6 +628,219 @@ int sl_wall_poll(void)
     pthread_join(wj.thread, NULL);
     wj.state = 0;
     return wj.ok ? 1 : -1;
+}
+
+/* ------------------------------------------------- an artist's photo */
+/* Found, decoded and cut on a thread of its own at the covers' priority,
+ * with the card read by its real path as the wallpaper's is, then kept in
+ * /.rockbox/sloppy/artists (about 90 KB), so the next visit reads that
+ * instead of decoding a photo. What the kept one was made from (the
+ * photo's path, size and time) is written with it: another photo, or a
+ * changed one, makes it again; none deletes it. A photo that could not be
+ * made leaves just that head, marked, and what it needs: it is not read
+ * again until it changes or, short of memory then, there is enough. */
+#define ARTIST_DIR ROCKBOX_DIR "/sloppy/artists"
+static const char *const artist_names[] = { "artist.jpg", "artist.jpeg", "artist.png",
+                                            "folder.jpg", "folder.png", "cover.jpg", "cover.png" };
+#define ARTIST_ANY 3                     /* the first three count in any folder; the rest in the artist's own */
+static struct artist_job {
+    int state;                       /* 0 idle, 1 working, 2 done */
+    int abandoned;                   /* the page went: the thread frees what it made */
+    uint32_t key;
+    char dirs[SL_ARTIST_DIRS][MAX_PATH];
+    bool own[SL_ARTIST_DIRS];
+    int n, w, h, shape;
+    uint8_t *px;                     /* RGB565 w x h, then the w x h alpha plane */
+    pthread_t thread;
+} apj;
+static int artist_decodes;           /* photos decoded, not read back (the tests) */
+static int apj_state(void) { return __atomic_load_n(&apj.state, __ATOMIC_ACQUIRE); }
+/* the kept photo's head: what it is and what it was made from */
+struct artist_head { char magic[4]; uint16_t w, h; uint32_t path, size, mtime; };
+#define ARTIST_REFUSED "SLAX"            /* the magic of one that could not be made */
+static void artist_refuse(const char *cache, struct artist_head head, long need_kb)
+{
+    memcpy(head.magic, ARTIST_REFUSED, sizeof head.magic);
+    uint32_t need = (uint32_t)need_kb;
+    char dir[MAX_PATH + 64];
+    if (wall_real(dir, sizeof dir, ARTIST_DIR)) mkdir(dir);
+    int fd = open(cache, O_WRONLY | O_CREAT | O_TRUNC, 0666);
+    if (fd < 0) return;
+    bool ok = write(fd, &head, sizeof head) == (ssize_t)sizeof head && write(fd, &need, sizeof need) == (ssize_t)sizeof need;
+    close(fd);
+    if (!ok) unlink(cache);              /* cut off: tried again next time */
+}
+/* the photo in one folder: the best of the names above there, its real
+ * path in out; false when it has none */
+static bool artist_find(const char *rb_dir, bool own, char *out, size_t n)
+{
+    char real[MAX_PATH + 64];
+    if (!wall_real(real, sizeof real, rb_dir)) return false;
+    DIR *d = opendir(real);
+    if (!d) return false;
+    int best = own ? (int)(sizeof artist_names / sizeof artist_names[0]) : ARTIST_ANY, limit = best;
+    struct dirent *e;
+    while (best > 0 && (e = readdir(d)))
+        for (int i = 0; i < best; i++)
+            if (!strcasecmp(e->d_name, artist_names[i]))
+            {
+                best = i;
+                if (snprintf(out, n, "%s%s", real, e->d_name) >= (int)n) best = limit;
+                break;
+            }
+    closedir(d);
+    return best < limit;
+}
+static uint32_t artist_hash(const char *s)
+{
+    uint32_t h = 2166136261u;
+    while (*s) h = (h ^ (unsigned char)*s++) * 16777619u;
+    return h;
+}
+static bool artist_make(void)
+{
+    char src[MAX_PATH + 64], cache[MAX_PATH + 64], tmp[MAX_PATH + 72], rb[64];
+    bool found = false;
+    for (int i = 0; i < apj.n && !found; i++) found = artist_find(apj.dirs[i], apj.own[i], src, sizeof src);
+    snprintf(rb, sizeof rb, ARTIST_DIR "/%08lx_%dx%d%c.bin", (unsigned long)apj.key, apj.w, apj.h, "rpd"[apj.shape]);
+    if (!wall_real(cache, sizeof cache, rb)) return false;
+    struct stat st;
+    if (!found || stat(src, &st))
+    {
+        unlink(cache);                   /* the photo went: so does what was kept of it */
+        return false;
+    }
+    struct artist_head want = { { 'S', 'L', 'A', 'P' }, (uint16_t)apj.w, (uint16_t)apj.h,
+                                artist_hash(src), (uint32_t)st.st_size, (uint32_t)st.st_mtime }, got;
+    size_t size = (size_t)apj.w * apj.h * 3;
+    uint8_t *px = malloc(size);
+    if (!px) return false;
+    /* kept, and kept from this photo as it is now: read back */
+    int fd = open(cache, O_RDONLY);
+    if (fd >= 0)
+    {
+        bool head = read(fd, &got, sizeof got) == (ssize_t)sizeof got;
+        char magic[sizeof got.magic];
+        memcpy(magic, got.magic, sizeof magic);
+        memcpy(got.magic, want.magic, sizeof magic);     /* all but what it is: from this photo as it is now */
+        head = head && !memcmp(&got, &want, sizeof got);
+        bool same = head && !memcmp(magic, want.magic, sizeof magic);
+        uint32_t need;
+        if (head && !memcmp(magic, ARTIST_REFUSED, sizeof magic) && read(fd, &need, sizeof need) == (ssize_t)sizeof need)
+        {
+            long avail = art_mem_available_kb();
+            if (!need || avail < 0 || (long)need + STB_HEADROOM_KB > avail)
+            { close(fd); free(px); return false; }   /* refused before, and still would be */
+        }
+        size_t at = 0;
+        while (same && at < size)
+        {
+            ssize_t r = read(fd, px + at, size - at);
+            if (r <= 0) break;
+            at += (size_t)r;
+        }
+        close(fd);
+        if (same && at == size) { apj.px = px; return true; }
+    }
+    /* after a cover being decoded, unless the page goes first */
+    while (!big_claim(BIG_PHOTO))
+    {
+        if (__atomic_load_n(&apj.abandoned, __ATOMIC_ACQUIRE)) { free(px); return false; }
+        usleep(20000);
+    }
+    int w = 0, h = 0;
+    long refused;
+    unsigned char *rgb = pic_load(src, STB_FILE_MAX, (long)(size / 1024), "artist photo", &w, &h, &refused);
+    if (!rgb)
+    {
+        big_free();
+        free(px);
+        if (refused >= 0) artist_refuse(cache, want, refused);
+        else unlink(cache);
+        return false;
+    }
+    artist_decodes++;
+    unsigned mean = pic_cut565(rgb, w, h, (uint16_t *)px, apj.w, apj.h, false);
+    stbi_image_free(rgb);
+    big_free();
+    if (apj.shape == SL_ARTIST_DIMMED) pic_dim565((uint16_t *)px, apj.w * apj.h, mean);
+    if (apj.shape == SL_ARTIST_ROUND) sl_round_alpha(px + (size_t)apj.w * apj.h * 2, apj.w);
+    else memset(px + (size_t)apj.w * apj.h * 2, 255, (size_t)apj.w * apj.h);
+    /* written aside, then put in place: a cut-off write never shows */
+    char dir[MAX_PATH + 64];
+    if (wall_real(dir, sizeof dir, ARTIST_DIR)) mkdir(dir);   /* made the first time */
+    bool ok = snprintf(tmp, sizeof tmp, "%s.new", cache) < (int)sizeof tmp;
+    fd = ok ? open(tmp, O_WRONLY | O_CREAT | O_TRUNC, 0666) : -1;
+    ok = fd >= 0 && write(fd, &want, sizeof want) == (ssize_t)sizeof want;
+    size_t put = 0;
+    while (ok && put < size)
+    {
+        ssize_t r = write(fd, px + put, size - put);
+        if (r <= 0) break;
+        put += (size_t)r;
+    }
+    if (fd >= 0) { fsync(fd); close(fd); }
+    ok = ok && put == size && !rename(tmp, cache);
+    if (!ok) unlink(tmp);
+    sl_log("artist photo: %dx%d %s -> %dx%d: %s", w, h, src, apj.w, apj.h, ok ? "kept" : "not kept");
+    apj.px = px;
+    return true;
+}
+static void *artist_worker(void *arg)
+{
+    (void)arg;
+#ifdef __linux__
+    setpriority(PRIO_PROCESS, (id_t)syscall(SYS_gettid), 15);   /* after audio and the UI */
+#endif
+    if (!artist_make() || __atomic_load_n(&apj.abandoned, __ATOMIC_ACQUIRE)) { free(apj.px); apj.px = NULL; }
+    __atomic_store_n(&apj.state, 2, __ATOMIC_RELEASE);
+    return NULL;
+}
+/* a finished job collected, and whatever it made that nobody took freed */
+static void artist_settle(void)
+{
+    if (!apj_state()) return;
+    __atomic_store_n(&apj.abandoned, 1, __ATOMIC_RELEASE);   /* one waiting its turn stops */
+    pthread_join(apj.thread, NULL);
+    free(apj.px);
+    apj.px = NULL;
+    apj.state = 0;
+}
+int sl_artist_photo_start(uint32_t key, const char *const *dirs, const bool *own, int n_dirs, int w, int h, int shape)
+{
+    if (apj_state() == 1) return SL_PIC_BUSY;
+    artist_settle();
+    if (n_dirs <= 0 || w <= 0 || h <= 0 || w > 480 || h > 800 || shape < 0 || shape > SL_ARTIST_DIMMED) return SL_PIC_UNREADABLE;
+    if (n_dirs > SL_ARTIST_DIRS) n_dirs = SL_ARTIST_DIRS;
+    for (int i = 0; i < n_dirs; i++)
+    {
+        strlcpy(apj.dirs[i], dirs[i], sizeof apj.dirs[i]);
+        apj.own[i] = own[i];
+    }
+    apj.key = key; apj.n = n_dirs; apj.w = w; apj.h = h;
+    apj.shape = shape == SL_ARTIST_ROUND && w != h ? SL_ARTIST_PLAIN : shape;
+    apj.px = NULL;
+    apj.abandoned = 0;
+    __atomic_store_n(&apj.state, 1, __ATOMIC_RELEASE);
+    if (pthread_create(&apj.thread, NULL, artist_worker, NULL) != 0) { apj.state = 0; return SL_PIC_UNREADABLE; }
+    return SL_PIC_STARTED;
+}
+int sl_artist_photo_poll(uint32_t key, uint8_t **px, int *w, int *h)
+{
+    if (apj.key != key || !apj_state()) return -1;
+    if (apj_state() == 1) return 0;
+    pthread_join(apj.thread, NULL);
+    apj.state = 0;
+    if (!apj.px) return -1;
+    *px = apj.px; apj.px = NULL;
+    *w = apj.w; *h = apj.h;
+    return 1;
+}
+void sl_artist_photo_drop(uint32_t key)
+{
+    if (apj.key != key) return;
+    if (apj_state() == 1) __atomic_store_n(&apj.abandoned, 1, __ATOMIC_RELEASE);
+    else artist_settle();
 }
 #pragma pop_macro("open")
 #pragma pop_macro("read")
@@ -829,6 +1125,7 @@ void sl_art_release(void)
 {
     art_job_settle();
     sc_settle();                         /* a live tile's cover being read */
+    artist_settle();                     /* an artist's photo: its folders are read on its thread */
     if (prune_depth >= 0) thumb_prune_pending = true;
     while (prune_depth >= 0) closedir(prune_dir[prune_depth--]);
 }
@@ -1264,9 +1561,10 @@ static void make_album(void)
     if (job_stale()) aj.again = true;
     else if (!decoded)
     {
-        if (stb_cand.have && stb_start(aj.album, stb_cand.path, stb_cand.off, stb_cand.size, stb_cand.ogg_b64))
+        if (stb_cand.have && !big_claim(BIG_COVER)) aj.again = true;   /* an artist's photo first */
+        else if (stb_cand.have && stb_start(aj.album, stb_cand.path, stb_cand.off, stb_cand.size, stb_cand.ogg_b64))
         { aj.state = AJ_STB; return; }
-        miss_note();
+        else { if (stb_cand.have) big_free(); miss_note(); }
     }
     else aj.ok = px && write_all_thumbs(px, w, h);
     free(px);
@@ -2004,6 +2302,8 @@ static bool art_pick(int *album, const char **phase)
     }
     *phase = "pick";
     *album = -1;
+    /* an artist's photo being decoded: the covers wait (one big decode at a time) */
+    if (__atomic_load_n(&art_big, __ATOMIC_ACQUIRE) == BIG_PHOTO) return true;
     SL_AT("art pick");
     int a = pick_album();
     if (a == -2) return true;   /* more albums to check on the next step */

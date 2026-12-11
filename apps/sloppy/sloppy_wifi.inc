@@ -2,7 +2,11 @@
  * the clock from the internet, AirPlay and DLNA. The radio work happens in
  * sloppy_net.c on a worker thread, one job at a time, as for Bluetooth. */
 
+#ifdef FIIO_M6_LINUX
+#define WF_NAME "GabagoolOS M6"             /* how phones and computers see the player */
+#else
 #define WF_NAME "GabagoolOS R1"             /* how phones and computers see the player */
+#endif
 static void rm_forget_cb(lv_event_t *e);  /* sloppy_remote.inc */
 
 enum { WF_JOB_NONE, WF_JOB_STATUS, WF_JOB_POWER, WF_JOB_SCAN, WF_JOB_CONNECT, WF_JOB_FORGET,
@@ -288,6 +292,9 @@ static bool wf_fetch(const char *url, size_t cap, void (*done)(bool ok, const ch
 static bool wf_begin(int job)
 {
     if (wf_busy) return false;
+#ifndef FIIO_M6_LINUX
+    if (sl_net_wireless_unsupported()) return false;   /* an AIC8800 unit: no radio to ask */
+#endif
 #if defined(FIIO_M6_LINUX)
     uint64_t begin_at = sl_perf_now_us();
     if (job == WF_JOB_SCAN || job == WF_JOB_CONNECT)
@@ -418,6 +425,7 @@ static void dl_poll(void)
                 }
                 break;
             case SL_DLNA_VOLUME:
+                if (!dl_is_current()) break;   /* a phone sets the volume of its own cast only (audit, 3 Dec) */
                 global_status.volume = vol_from_pct((int)c.value);
                 setvol();
                 statusbar_update();
@@ -447,6 +455,12 @@ static bool sleep_streams_on(void);
 /* true: the tick has nothing else to do */
 static bool wf_rest_tick(void)
 {
+#ifdef FIIO_M6_LINUX
+    /* On M6 the Wi-Fi radio is managed by the host OS/supplicant and serves
+     * SSH/diagnostics; do not tear down the association automatically when the
+     * screen goes dark. Explicit user Wi-Fi Off still calls sl_net_wifi_power(0). */
+    return false;
+#endif
     static bool was_dark;
     uint32_t now = sl_ms();
     if (!global_settings.sloppy_wifi) { wf_resting = was_dark = false; return false; }
@@ -978,7 +992,16 @@ static void tz_apply(void)
 {
     const char *z = (const char *)global_settings.sloppy_timezone;
     if (z[0]) setenv("TZ", z, 1);
+#if defined(FIIO_M6_LINUX) && !defined(SIMULATOR)
+    else {
+        /* Never leave TZ unset on musl/M6: with no /etc/localtime, musl
+         * localtime() stalls ~115 ms per call vs 4 us when TZ is set. */
+        const char *m6tz = getenv("M6_TZ");
+        setenv("TZ", m6tz && *m6tz ? m6tz : "GET-4", 1);
+    }
+#else
     else unsetenv("TZ");
+#endif
     tzset();
 }
 
@@ -1100,3 +1123,21 @@ static const char *wf_row_text(void)
     snprintf(b, sizeof b, "%s", wf_st.ssid);
     return b;
 }
+
+#if defined(FIIO_M6_LINUX)
+static void sl_wifi_cmd(const char *arg)
+{
+    if (!strcmp(arg, "status")) {
+        bool ok = wf_begin(WF_JOB_STATUS);
+        sl_log("cmd: wifi status -> %d on=%d conn=%d ssid=%s ip=%s",
+               (int)ok, (int)wf_st.on, (int)wf_st.connected, wf_st.ssid, wf_st.ip);
+    } else if (!strcmp(arg, "scan")) {
+        bool ok = wf_begin(WF_JOB_SCAN);
+        sl_log("cmd: wifi scan -> %d", (int)ok);
+    } else if (!strcmp(arg, "off") || !strcmp(arg, "on")) {
+        wf_arg_on = !strcmp(arg, "on");
+        bool ok = wf_begin(WF_JOB_POWER);
+        sl_log("cmd: wifi %s -> %d", wf_arg_on ? "on" : "off", (int)ok);
+    }
+}
+#endif

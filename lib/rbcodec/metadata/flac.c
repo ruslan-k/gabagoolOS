@@ -34,40 +34,60 @@
 
 bool parse_flac_album_art(unsigned char *buf, int bytes_read, enum mp3_aa_type *type, int *picframe_pos)
 {
+    *type = AA_TYPE_UNKNOWN;
     *picframe_pos = 4; /* skip picture type */
     int mime_length, description_length;
+    int pos = 4;
 
-    if (bytes_read <= *picframe_pos + 4) /* get_long_be expects 4 chars */
+    /* Every length comes from the file: compare by subtraction so a hostile
+     * or truncated block can neither read past the buffer nor overflow. */
+    if (bytes_read < pos + 4) /* get_long_be expects 4 chars */
     {
         logf("flac picture length invalid!");
         return false;
     }
 
-    mime_length = get_long_be(&buf[(*picframe_pos)]);
+    mime_length = get_long_be(&buf[pos]);
+    pos += 4;
 
-    char *mime = buf + *picframe_pos + 4;
-    *picframe_pos +=  4 + mime_length;
-
-    if (bytes_read < *picframe_pos)
+    if (mime_length < 0 || mime_length > bytes_read - pos)
     {
-        logf("flac picture length invalid!");
+        logf("flac picture mime length invalid!");
         return false;
     }
 
-    *type = AA_TYPE_UNKNOWN;
-    if (memcmp(mime, "image/", 6) == 0)
+    const char *mime = (const char *)buf + pos;
+    if (mime_length >= 6 && memcmp(mime, "image/", 6) == 0)
     {
-        mime += 6;
-        if (strcmp(mime, "jpeg") == 0 || strcmp(mime, "jpg") == 0){
+        /* the MIME has no terminator: compare its tail by length */
+        const char *sub = mime + 6;
+        int sub_len = mime_length - 6;
+        if ((sub_len == 4 && memcmp(sub, "jpeg", 4) == 0)
+            || (sub_len == 3 && memcmp(sub, "jpg", 3) == 0))
             *type = AA_TYPE_JPG;
-        }else if (strcmp(mime, "png") == 0)
+        else if (sub_len == 3 && memcmp(sub, "png", 3) == 0)
             *type = AA_TYPE_PNG;
     }
+    pos += mime_length;             /* FLAC stores no padding for this field */
 
-    description_length  = get_long_be(&buf[(*picframe_pos)]);
+    if (bytes_read - pos < 4)
+    {
+        logf("flac picture description length missing!");
+        return false;
+    }
+    description_length = get_long_be(&buf[pos]);
+    pos += 4;
 
-    /* 16 = skip picture width,height,color-depth,color-used */
-    *picframe_pos += 4 + description_length + 16;
+    /* 16 = picture width, height, colour depth, colours used */
+    /* 16 = picture width, height, colour depth, colours used */
+    if (bytes_read - pos < 16 || description_length < 0
+        || description_length > bytes_read - pos - 16)
+    {
+        logf("flac picture description length invalid!");
+        return false;
+    }
+    pos += description_length + 16;
+    *picframe_pos = pos;
     return true;
 }
 
@@ -116,7 +136,9 @@ bool get_flac_metadata(int fd, struct mp3entry* id3)
         {
             unsigned long totalsamples;
 
-            if (i >= sizeof(id3->path) || read(fd, buf, i) != (int)i)
+            /* 34 bytes is the only legal STREAMINFO: the fields read below
+             * live inside it, so a short block must not be trusted. */
+            if (i != 34 || read(fd, buf, i) != (int)i)
             {
                 return rc;
             }
@@ -160,29 +182,49 @@ bool get_flac_metadata(int fd, struct mp3entry* id3)
                 return rc;
             }
         }
-#ifdef HAVE_ALBUMART
+#if defined(HAVE_ALBUMART) || defined(SIMULATOR)
         else if (type == 6) /* 6 is the PICTURE block */
         {
             if(!id3->has_embedded_albumart) /* only use the first PICTURE */
             {
                 unsigned int buf_size = MIN(sizeof(id3->path), i);
+                unsigned int block_size = i;   /* the PICTURE block before any of it is read */
 
                 id3->albumart.pos = lseek(fd, 0, SEEK_CUR);
 
-                int bytes_read = read(fd, buf, buf_size);
-                buf[buf_size-1] = '\0';
+                int bytes_read = buf_size ? read(fd, buf, buf_size) : 0;
+                if (bytes_read <= 0)
+                {
+                    i = 0;
+                    if (lseek(fd, i, SEEK_CUR) < 0)
+                        return rc;
+                    break;
+                }
                 i -= bytes_read;
 
-                int picframe_pos;
-                if (!parse_flac_album_art(buf, bytes_read, &id3->albumart.type, &picframe_pos))
-                    return false;
+                int picframe_pos = 0;
+                enum mp3_aa_type pic_type;
+                if (!parse_flac_album_art(buf, bytes_read, &pic_type, &picframe_pos))
+                    pic_type = AA_TYPE_UNKNOWN;   /* costs the cover, not the track */
 
-                /* if we support the format and image length is in the buffer */
-                if(id3->albumart.type != AA_TYPE_UNKNOWN
-                   && (picframe_pos + 4) - buf_size > 0)
+                /* The cover must fit the block, and the size field must be
+                 * in the buffer: deciding on file data we never read meant
+                 * trusting a seek we cannot verify. A huge cover therefore
+                 * goes without art, never with a bad offset. */
+                int32_t pic_size = -1;
+                unsigned long header = (unsigned long)picframe_pos + 4;
+                if (picframe_pos > 0 && picframe_pos <= bytes_read - 4)
+                    pic_size = get_long_be(&buf[picframe_pos]);
+                if (pic_size == 0)              /* nothing to show: not a cover */
+                    pic_size = -1;
+                if(pic_type != AA_TYPE_UNKNOWN
+                   && pic_size >= 0
+                   && header <= block_size
+                   && (unsigned long)pic_size <= block_size - header) /* the picture is in this block */
                 {
+                    id3->albumart.type = pic_type;
                     id3->has_embedded_albumart = true;
-                    id3->albumart.size = get_long_be(&buf[picframe_pos]);
+                    id3->albumart.size = pic_size;
                     id3->albumart.pos += picframe_pos + 4;
                 }
             }

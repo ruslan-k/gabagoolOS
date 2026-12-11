@@ -24,8 +24,10 @@ export PATH="$work/bin:$PATH"
 B="$work/build"
 # the database tool's objects (its own link is not needed, and fails under ASan)
 (cd "$B" && "$repo/tools/configure" --target=hibyr1 --type=d >configure.log 2>&1 && make -j8 >make.log 2>&1) || true
+# struct mp3entry's size follows MEMORYSIZE: the tool's own, so the year fields read back where the readers put them
+mem=$(sed -n 's/^export MEMORYSIZE=//p' "$B/Makefile")
 clang $san -O1 -w -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=0 -std=gnu99 \
-    -DROCKBOX -DMEMORYSIZE=12 -DHIBY_R1 -DTARGET_ID=124 '-DTARGET_NAME="hibyr1"' -DAPPLICATION -D__PCTOOL__ -DDBTOOL -DDEBUG \
+    -DROCKBOX -DMEMORYSIZE=${mem:-8} -DHIBY_R1 -DTARGET_ID=124 '-DTARGET_NAME="hibyr1"' -DAPPLICATION -D__PCTOOL__ -DDBTOOL -DDEBUG \
     -I"$B" -I"$B/lang" -I"$repo/firmware/target/hosted/sdl/database" -I"$repo/firmware/target/hosted/sdl" \
     -I"$repo/firmware/target/hosted" -I"$repo/lib/fixedpoint" -I"$repo/apps/gui" -I"$repo/firmware/kernel/include" \
     -I"$repo/firmware/export" -I"$repo/firmware/include" -I"$repo/apps" -I"$repo/apps/recorder" -I"$repo/lib/rbcodec" \
@@ -45,7 +47,9 @@ python3 -I - "$test_dir" "$S" <<'PY'
 import sys, os, importlib.util, wave, struct, math
 spec = importlib.util.spec_from_file_location('g', sys.argv[1] + '/gen_library.py')
 g = importlib.util.module_from_spec(spec); spec.loader.exec_module(g)
-g.song(os.path.join(sys.argv[2], 'id3.mp3'), 'Title', 'Artist', 'Album', 'AA', 3, 1, 1999, 'Rock')
+g.song(os.path.join(sys.argv[2], 'id3.mp3'), 'Title', 'Artist', 'Album', 'AA', 3, 1, 1999, 'Rock',
+       [('TDOR', '1969-02-28'), ('TORY', '1970'), ('TXXX', 'originalyear\x001971')])
+g.flac(os.path.join(sys.argv[2], 'orig.flac'), ['TITLE=T', 'DATE=1999', 'ORIGINALDATE=1969-02-28', 'ORIGINALYEAR=1970'])
 g.flac(os.path.join(sys.argv[2], 'cue.flac'), ['TITLE=Inside', 'ARTIST=Cue Artist', 'CUESHEET=' + g.SHEET % ('Sheet inside', 'Inside.flac')])
 w = wave.open(os.path.join(sys.argv[2], 't.wav'), 'wb'); w.setnchannels(2); w.setsampwidth(2); w.setframerate(44100)
 w.writeframes(b''.join(struct.pack('<hh', int(8000 * math.sin(i * 0.06)), 0) for i in range(22050))); w.close()
@@ -70,7 +74,8 @@ ilst = box(b'ilst',
     box(b'covr', data(13, b'\xff\xd8\xff\xe0' + b'\0' * 28)) +
     free('iTunSMPB', ' 00000000 00000840 000001C0 0000000000005622 00000000 00000000 00000000 00000000') +
     free('replaygain_track_gain', '-6.50 dB') + free('replaygain_album_peak', '0.98') +
-    free('MusicBrainz Track Id', '0f0e0d0c-1111-2222-3333-444455556666') + free('album artist', 'AA') + free('composer', 'C'))
+    free('MusicBrainz Track Id', '0f0e0d0c-1111-2222-3333-444455556666') + free('album artist', 'AA') + free('composer', 'C') +
+    free('ORIGINALDATE', '1969-02-28'))
 udta = box(b'udta', box(b'meta', b'\0\0\0\0' + box(b'hdlr', b'\0' * 8 + b'mdirappl' + b'\0' * 9) + ilst))
 src = open(sys.argv[1], 'rb').read()
 out, at = b'', 0
@@ -86,6 +91,11 @@ PY
 export ASAN_OPTIONS=detect_leaks=0 UBSAN_OPTIONS=print_stacktrace=1
 status=0
 mkdir -p "$work/card"; cd "$work/card"
+# the original release year, as Picard writes it, read from each seed that has one
+for s in id3.mp3 orig.flac tagged.m4a; do
+    if "$B/meta-fuzz" 0 "$S/$s" 2>"$work/err" | grep -q "original 1969$"; then echo "ok  $s: original release year 1969 read"
+    else echo "FAIL $s: original release year not read"; "$B/meta-fuzz" 0 "$S/$s" | head -1; status=1; fi
+done
 "$B/meta-fuzz" -1 "$test_dir"/meta/* >/dev/null 2>"$work/err" || { echo "FAIL: a file in meta/"; tail -20 "$work/err"; status=1; }
 for s in "$S"/*; do
     if "$B/meta-fuzz" "${1:-4000}" "$s" >/dev/null 2>"$work/err"; then echo "ok  $(basename "$s"): ${1:-4000} damaged copies read"

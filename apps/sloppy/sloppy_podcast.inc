@@ -937,6 +937,7 @@ static void pod_show_fill(lv_obj_t *body)
     lv_obj_set_style_pad_column(pl, 12, 0);
     lv_obj_set_style_pad_hor(pl, 6, 0);
     lv_obj_set_style_pad_top(pl, 4, 0);
+    if (sl_ui_rtl()) lv_obj_set_style_base_dir(pl, LV_BASE_DIR_RTL, 0);   /* Hebrew and Arabic: Play (or Get the latest), the first, on the right */
     bool any = false;
     for (int i = 0; i < pod_eps.n && !any; i++) any = pod_eps.ep[i].dl == SL_POD_DL_DONE;
     lv_obj_t *go = mn_pill(pl, any ? LV_SYMBOL_PLAY "  Play" : LV_SYMBOL_DOWNLOAD "  Get the latest", 10, SL_PILL_H, true, pod_play_latest_cb, NULL);

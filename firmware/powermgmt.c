@@ -1058,12 +1058,26 @@ void shutdown_hw(enum shutdown_type sd_type)
             storage_spindown(1);
     }
 
+#if (CONFIG_PLATFORM & PLATFORM_HOSTED) && defined(FIIO_M6_LINUX)
+    /* The capless player cannot flush via Rockbox calls: audio_stop() above
+     * waits on the audio thread, and this host can leave it blocked in
+     * pthread_cond_wait. The kernel has the files; the root supervisor in the
+     * outer namespace does the sync and unmount. Leave now. */
+    (void)0;
+#else
     audiohw_close();
+#endif
 
+#if (CONFIG_PLATFORM & PLATFORM_HOSTED) && defined(FIIO_M6_LINUX)
+    /* Skipped on purpose: this loop is a Rockbox `sleep()`, i.e. the very
+     * cooperative path the player can no longer service once its audio thread
+     * is blocked. The supervisor outside the namespace owns the SD card. */
+#else
     /* If HD is still active we try to wait for spindown, otherwise the
        shutdown_timeout in power_thread_step will force a power off */
     while (storage_disk_is_active())
         sleep(HZ/10);
+#endif
 
 #ifndef HAVE_LCD_COLOR
     lcd_set_contrast(0);
@@ -1075,6 +1089,21 @@ void shutdown_hw(enum shutdown_type sd_type)
     lcd_shutdown();
 #endif
 
+#if (CONFIG_PLATFORM & PLATFORM_HOSTED) && defined(FIIO_M6_LINUX)
+    /* M6: finish shutdown now. The cooperative scheduler must not be entered
+     * after the display is closed, and if any Rockbox thread is stuck on this
+     * host the sleep below never returns — the process then lives forever in
+     * state R. Hand over through the target's own exit codes instead. */
+    switch (sd_type) {
+    case SHUTDOWN_REBOOT:
+        system_reboot();
+        break;
+    case SHUTDOWN_POWER_OFF:
+    default:
+        power_off();
+        break;
+    }
+#else
     /* Small delay to make sure all HW gets time to flush. Especially
        eeprom chips are quite slow and might be still writing the last
        byte. */
@@ -1090,6 +1119,7 @@ void shutdown_hw(enum shutdown_type sd_type)
         system_reboot();
         break;
     }
+#endif
 }
 
 void set_poweroff_timeout(int timeout)
@@ -1103,6 +1133,14 @@ void reset_poweroff_timer(void)
     if (sleeptimer_active && sleeptimer_key_restarts)
         set_sleep_timer(sleeptimer_duration);
 }
+
+#ifdef HAVE_SLOPPY_UI
+/* ticks since the idle poweroff timer was last reset (for the log) */
+long poweroff_idle_ticks(void)
+{
+    return current_tick - last_event_tick;
+}
+#endif
 
 #ifndef BOOTLOADER
 static void sys_shutdown_common(void)

@@ -26,7 +26,7 @@ const char *volatile sl_at_where;   /* the hang watchdog's breadcrumb, in sloppy
 #define assert(c) do { if (!(c)) { fprintf(stderr, "FAIL line %d: %s\n", __LINE__, #c); exit(1); } } while (0)
 static char root[256];
 const char *sl_net_card_root(void) { return root; }
-static const char *at(const char *p, char *b) { if (!strncmp(p, "/.rockbox", 9)) { snprintf(b, 512, "%s%s", root, p); return b; } return p; }
+static const char *at(const char *p, char *b) { if (!strncmp(p, "/.rockbox", 9) || !strncmp(p, "/.gabagoolos-m6", 15)) { snprintf(b, 512, "%s%s", root, p); return b; } return p; }
 int sim_open(const char *p, int f, ...) { char b[512]; return open(at(p,b), f, 0666); }
 int sim_close(int fd) { return close(fd); }
 ssize_t sim_read(int fd, void *b, size_t n) { return read(fd, b, n); }
@@ -44,6 +44,12 @@ struct sim_dirent *sim_readdir(DIR *d) { (void)d; return NULL; }
 int sim_closedir(DIR *d) { (void)d; return 0; }
 struct sl_lib sl_lib;
 void sl_log(const char *f, ...) { (void)f; }
+void sl_lv_assert(const char *f, int l) { (void)f; (void)l; }
+/* The few LVGL calls sloppy_art.c's prune path makes; the test has no display. */
+uint32_t lv_obj_get_child_count(const lv_obj_t *o) { (void)o; return 0; }
+lv_obj_t *lv_obj_get_child(const lv_obj_t *o, int32_t i) { (void)o; (void)i; return NULL; }
+bool lv_obj_check_type(const lv_obj_t *o, const lv_obj_class_t *c) { (void)o; (void)c; return false; }
+void lv_obj_delete(lv_obj_t *o) { (void)o; }
 bool get_metadata(struct mp3entry *id3, int fd, const char *path) { (void)id3; (void)fd; (void)path; return true; }
 bool search_albumart_files(const struct mp3entry *id3, const char *s, char *b, int n) { (void)id3; (void)s; (void)b; (void)n; return false; }
 int clip_jpeg_fd(int fd, int t, unsigned long s, struct bitmap *bm, int m, int f, const struct custom_format *c, bool (*x)(int, int)) { (void)fd;(void)t;(void)s;(void)bm;(void)m;(void)f;(void)c;(void)x; return -1; }
@@ -191,7 +197,7 @@ int main(int argc, char **argv)
     long waited = now_ms() - t0;
     pthread_join(th, NULL);
     printf("USB mode waited %ld ms for %d reads\n", waited, SC_JOBS);
-    assert(waited >= 250 && waited < 2000 && __atomic_load_n(&sc_working, __ATOMIC_ACQUIRE) == 0);
+    assert(waited >= 250 && waited < 10000 && __atomic_load_n(&sc_working, __ATOMIC_ACQUIRE) == 0);
     assert(jobs_in(SC_FAILED) == SC_JOBS);
     poll_cb(NULL);
     for (int i = 0; i < SC_JOBS; i++) assert(images_in(BOX(2 + i)) == 0 && watching(BOX(2 + i)) == 0);

@@ -45,6 +45,8 @@ unsigned hiby_out_delay_ms(void);
 /* from pcmbuf: a pause (true) or a resume (false); a stop, seek or skip */
 void pcm_alsa_output_pause(bool pause);
 void pcm_alsa_output_flush(void);
+/* sleep when dark (test builds): the device closed for a sleep, opened on waking */
+bool pcm_alsa_sleep(bool sleeping);
 
 /* gapless over Bluetooth: the mixer rate while a link is in use */
 void hiby_pcm_set_bt_rate(unsigned rate);

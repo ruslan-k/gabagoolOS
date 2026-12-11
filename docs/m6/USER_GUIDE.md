@@ -86,6 +86,6 @@ run the player for you - a replacement is not a passing verdict.
 ## What this player is not
 
 It is not an official FiiO firmware, it is not affiliated with FiiO, and it is
-not a stable release. No public pre-release is currently published; build from
-source or wait for a stable release. Back up anything you care about before
-installing.
+not a stable release: it is a development build published as a pre-release so
+that the work can be tested by other people. Back up anything you care about
+before installing.

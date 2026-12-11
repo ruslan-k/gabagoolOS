@@ -51,7 +51,9 @@
  * Actual evdev codes and polarity are mapped by button-m6.c. */
 #define CONFIG_KEYPAD HIBY_R1_PAD
 #define HAVE_VOLUME_IN_LIST
-#define CONFIG_BATTERY_MEASURE PERCENTAGE_MEASURE
+/* percent alone cannot tell a full cell from one at the shutoff point; the
+ * empty-battery guard needs a voltage, and the gauge itself can give it */
+#define CONFIG_BATTERY_MEASURE (PERCENTAGE_MEASURE|VOLTAGE_MEASURE)
 #define CONFIG_CHARGING CHARGING_MONITOR
 #define HAVE_POWEROFF_WHILE_CHARGING
 #define HAVE_SW_POWEROFF
@@ -63,6 +65,11 @@
 
 /* M6 uses ES9018Q2C, not the M3K's /dev/ak4376 codec. */
 #define HAVE_FIIO_M6_CODEC
+#ifndef SIMULATOR
+/* Blank /dev/graphics/fb0 (FB_BLANK_POWERDOWN) when backlight turns off so
+ * Exynos DECON releases pm_stay_awake and MIPI-DSI stops 60 Hz scanout. */
+#define HAVE_LCD_ENABLE
+#endif
 #define BATTERY_CAPACITY_DEFAULT 1200 /* provisional; do not use as safety threshold */
 #define BATTERY_CAPACITY_MIN 1200
 #define BATTERY_CAPACITY_MAX 1200
@@ -76,5 +83,12 @@
 /* The hosted settings default is "/", which would walk the whole chroot
  * (/proc, /sys, the card) on the first scan; the music lives under $HOME. */
 #define DEFAULT_TAGCACHE_SCAN_PATHS "/Music"
+
+/* Upstream sloppy 1.5 uses the A-B repeat enum unconditionally, so the build
+ * keeps AB_REPEAT_ENABLE for the enum and the classic core. The
+ * decoder-accurate turn that came with the reverted port is not called (see
+ * audio_codec_update_elapsed): it was reviewed NO-GO for the internal seek's
+ * PCM flush and the frame lost at the loop. */
+#define AB_REPEAT_ENABLE
 
 #endif

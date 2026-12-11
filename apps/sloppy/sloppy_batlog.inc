@@ -25,11 +25,113 @@ struct bl_pt { int32_t t; int8_t level; uint8_t flags; uint16_t mv; };
  * passes and the player's processor time and wake-ups since the last line,
  * Wi-Fi (0 off, 1 resting, 2 on, 3 joined), Bluetooth (0 off, 1 on,
  * 2 linked, 3 carrying music), the brightness, the panel awake, the clock. */
-#define BL_HEAD "time,level,mv,charging,screen,playing,loops,cpu_ms,wakes,wifi,bt,bright,lcd,mhz\n"
+#define BL_HEAD "time,level,mv,charging,screen,playing,loops,cpu_ms,wakes,wifi,bt,bright,lcd,mhz,gauge,ma,gauge_mv\n"
 static uint32_t bl_loops;                /* counted by the main loop */
 static int bl_extra(char *b, int n);     /* sloppy.c, where the radios are known */
 
 static uint32_t bl_writes;               /* lines written this session, for the tests */
+/* from the status tick: a minute since the last line? */
+#if defined(FIIO_M6_LINUX) && !defined(SIMULATOR)
+#include <pthread.h>
+/* The card took a pass to itself: opening, appending and closing on the SD
+ * held the main loop for 105 ms, once a minute, right where the drawing
+ * happens. The line is composed here and a thread of its own does the I/O,
+ * as the library and podcast jobs do. One mailbox with three states, so a
+ * slot is never handed over while it is still being read: EMPTY, READY (the
+ * loop wants it written), or BUSY (the writer owns both slots). */
+enum { BL_EMPTY, BL_READY, BL_BUSY };
+static pthread_cond_t bl_cond = PTHREAD_COND_INITIALIZER;
+static pthread_mutex_t bl_lock = PTHREAD_MUTEX_INITIALIZER;
+static char bl_line[176];                /* the writer's own, under bl_lock only */
+static int bl_state = BL_EMPTY;          /* under bl_lock, read atomically to skip the lock */
+static bool bl_up;
+static pthread_t bl_thread;
+
+static bool bl_write_line(const char *b, int n)
+{
+    mkdir(ROCKBOX_DIR "/sloppy");
+    int fd = open(BL_FILE, O_WRONLY | O_APPEND | O_CREAT, 0666);
+    if (fd < 0) return false;
+    off_t size = lseek(fd, 0, SEEK_END);
+    if (size == 0) write(fd, BL_HEAD, sizeof BL_HEAD - 1);
+    if (size > BL_MAX_BYTES)
+    {
+        /* a rotation is one line in the new file; no recursion, so a full
+         * card cannot turn into a loop that never ends */
+        close(fd);
+        remove(BL_PREV);
+        if (rename(BL_FILE, BL_PREV) != 0) return false;
+        return bl_write_line(b, n);
+    }
+    bool ok = n > 0 && write(fd, b, n) == n;
+    close(fd);
+    return ok;
+}
+static void *bl_loop(void *arg)
+{
+    (void)arg;
+    pthread_mutex_lock(&bl_lock);
+    for (;;)
+    {
+        while (bl_state != BL_READY) pthread_cond_wait(&bl_cond, &bl_lock);
+        bl_state = BL_BUSY;
+        pthread_mutex_unlock(&bl_lock);  /* the writer owns bl_line: no I/O under the lock */
+        if (bl_write_line(bl_line, (int)strlen(bl_line))) __atomic_add_fetch(&bl_writes, 1, __ATOMIC_RELAXED);
+        pthread_mutex_lock(&bl_lock);
+        bl_state = BL_EMPTY;
+    }
+    return NULL;
+}
+/* the line is sent as it stands, so the sender never touches a slot the
+ * writer owns; a pending line is merged in rather than dropped */
+static void bl_send(char *line)
+{
+    if (!bl_up)
+    {
+        pthread_attr_t a;
+        pthread_attr_init(&a);
+        pthread_attr_setstacksize(&a, 96 * 1024);
+        bl_up = pthread_create(&bl_thread, &a, bl_loop, NULL) == 0;
+        pthread_attr_destroy(&a);
+        if (!bl_up) return;
+    }
+    /* the line is composed outside the mailbox, so a half-written line is
+     * never handed over; a line already waiting is replaced, not queued up */
+    pthread_mutex_lock(&bl_lock);
+    memcpy(bl_line, line, sizeof bl_line);
+    bl_state = BL_READY;
+    pthread_cond_signal(&bl_cond);
+    pthread_mutex_unlock(&bl_lock);
+}
+static void bl_write(void)
+{
+    if (log_held) return;                /* USB mode: the card is the computer's */
+    if (__atomic_load_n(&bl_state, __ATOMIC_ACQUIRE) == BL_BUSY) return;   /* the last line is still going out */
+    int level = battery_level();
+    if (level < 0) return;               /* not measured yet */
+#if CONFIG_CHARGING
+    bool charging = charger_inserted();
+#else
+    bool charging = false;
+#endif
+    char line[176];
+    int n = snprintf(line, sizeof line, "%ld,%d,%d,%d,%d,%d", (long)time(NULL), level, battery_voltage(),
+                     charging, !wallpaper_screen_dark, is_playing());
+    n += bl_extra(line + n, (int)sizeof line - n);
+    bl_send(line);
+}
+static void bl_tick(void)
+{
+    static uint32_t next_ms;
+    static bool started;
+    uint32_t now = sl_ms();
+    if (!bl_on()) { started = false; return; }
+    if (!started) { started = true; next_ms = now + 5000; return; }   /* the first a little after boot, when the level has settled */
+    if ((int32_t)(now - next_ms) < 0) return;
+    next_ms = now + BL_EVERY_MS;
+    bl_write();
+}
+#else
 static void bl_write(void)
 {
     if (log_held) return;                /* USB mode: the card is the computer's */
@@ -71,6 +173,7 @@ static void bl_tick(void)
     next_ms = now + BL_EVERY_MS;
     bl_write();
 }
+#endif
 
 /* The last day from the file's tail (and its previous file's, just after
  * a new one began), oldest first. Returns how many, up to max. */

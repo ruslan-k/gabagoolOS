@@ -264,3 +264,11 @@ void touchpad_enable_device(bool en)
     (void)en;
 }
 #endif
+
+#ifdef SIMULATOR
+/* The port's app code calls the M6 hardware layer (headphones) and the WLAN
+ * stack, and neither is part of a simulator build. A simulator has its
+ * headphones in and its host's link up, which is what these report. */
+bool m6_headphones_inserted(void) { return true; }
+bool sl_net_wifi_up(void) { return true; }
+#endif

@@ -20,6 +20,9 @@
  ****************************************************************************/
 
 #include <stdio.h> /* get NULL */
+#if defined(FIIO_M6_LINUX) && !defined(SIMULATOR)
+#include <stdlib.h> /* getenv, setenv */
+#endif
 #include "config.h"
 
 #include "kernel.h"
@@ -122,6 +125,16 @@ static inline bool rtc_dirty(void)
 
 struct tm *get_time(void)
 {
+#if defined(FIIO_M6_LINUX) && !defined(SIMULATOR)
+    /* Keep TZ non-empty on musl/M6 even if another caller unset it; with TZ
+     * unset and no /etc/localtime, musl localtime() stalls ~115 ms per call. */
+    if (!getenv("TZ"))
+    {
+        const char *tz = getenv("M6_TZ");
+        setenv("TZ", tz && *tz ? tz : "GET-4", 1);
+        tzset();
+    }
+#endif
     if (rtc_dirty())
     {
         rtc_read_datetime(&tm);

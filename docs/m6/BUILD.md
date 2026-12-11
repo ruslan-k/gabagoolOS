@@ -9,9 +9,14 @@ toolchain from the environment.
 bash tests/run-all-host-tests.sh
 ```
 
-Two art tests skip themselves when the saved `compile-sloppy.log` is missing
-(`exit 77`): a skip is not a pass, and the suite reports it as one skipped
-suite on purpose.
+The two art tests compile with the current simulator's flags; when no
+`sim-build/` is present they exit 77 with a reason, and the suite reports that
+as a skipped suite. With the simulator built they run, and both pass on the M6
+configuration.
+
+CI does that build itself: the workflow configures and makes the simulator in
+a sibling directory on Ubuntu 22.04, then runs the same suite. A skipped suite
+exits 77 and fails the job, so a green run means every suite actually ran.
 
 ## Simulator (headless)
 
@@ -35,9 +40,15 @@ export PATH=<buildroot>/output/host/bin:$PATH
 make -C m6-arm-active -j8          # produces m6-arm-active/rockbox.m6
 ```
 
-The result is a single static binary. `strings` on it must show no
+The result is a single dynamic musl binary. `strings` on it must show no
 `rockbox.r1`, no `PLAN %s`, no `.rockbox/update/`: those strings mean the R1
 updater got linked in, and `tests/run-ota-guard-test.sh` fails on purpose.
+
+CI builds the same player from a clean checkout with Bootlin's
+`armv7-eabihf--musl--stable-2024.02-1` (GCC 12.3) and the same commands, so a
+toolchain is not needed on the development host. `pcm-m6.c` defines
+`SYS_clock_gettime` as 263 when a musl header hides the time32 name; the M6
+kernel's clock ABI is still that syscall.
 
 ## What the build needs from the firmware
 

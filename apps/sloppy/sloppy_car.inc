@@ -264,7 +264,11 @@ static void car_power(bool charging, bool first)
     {
         car.off_at = 0;
         if (car_off_shown()) lv_obj_add_flag(car.off, LV_OBJ_FLAG_HIDDEN);
-        if (car_part(CAR_NO_PLAY) && !is_playing()) car.resume_at = sl_ms() + (first ? 1000u : CAR_RESUME_MS);
+        if (car_part(CAR_NO_PLAY) && !is_playing())
+        {
+            if (sl_trouble_start) sl_log("car: not playing by itself after two quick restarts");
+            else car.resume_at = sl_ms() + (first ? 1000u : CAR_RESUME_MS);
+        }
         if (car_part(CAR_NO_BIG))
         {
             if (sl_power_running && sl_power.mode != SL_POWER_ACTIVE)

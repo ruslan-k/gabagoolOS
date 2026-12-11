@@ -340,6 +340,11 @@ static int skip_offset = 0; /* (A, O) */
 static bool skip_preview_hold = false; /* (A, O) */
 
 static bool track_skip_is_manual = false;
+/* Decoder and track-load failures, counted where they happen.  The UI uses
+ * this to stop a queue that is walking nothing but broken files; a track
+ * that reaches three seconds of audio clears the count. */
+static unsigned track_errors;
+unsigned audio_track_error_count(void) { return track_errors; }
 static bool pause_on_track_change = false;
 
 /* Track change notification */
@@ -1820,6 +1825,24 @@ static bool autoresumable(struct mp3entry *id3)
 }
 #endif  /* HAVE_TAGCACHE */
 
+#ifdef AB_REPEAT_ENABLE
+/* A-B repeat when the song ends before B, with only A marked or B at or past
+   the end: REPEAT_AB plays the song again, and it comes round from A,
+   straight after the end has played (the codec finishes the song seconds
+   before that is heard, so going back to A then would cut its end off) */
+static void ab_start_at_A_marker(struct mp3entry *id3)
+{
+    unsigned int a;
+    if (ab_repeat_mode_enabled() && ab_get_A_marker(&a) &&
+        !strcmp(id3->path, id3_get(PLAYING_ID3)->path))
+    {
+        id3->elapsed = a;
+        id3->offset = 0;
+        id3->skip_resume_adjustments = true;
+    }
+}
+#endif /* AB_REPEAT_ENABLE */
+
 /* Start the codec for the current track scheduled to be decoded */
 static bool audio_start_codec(bool auto_skip)
 {
@@ -1838,6 +1861,11 @@ static bool audio_start_codec(bool auto_skip)
         buf_pin_handle(info.id3_hid, false);
         return false;
     }
+
+#ifdef AB_REPEAT_ENABLE
+    if (auto_skip)
+        ab_start_at_A_marker(cur_id3);
+#endif
 
     #ifdef HAVE_TAGCACHE
     bool autoresume_enable = !cur_id3->skip_resume_adjustments && global_settings.autoresume_enable;
@@ -2546,6 +2574,7 @@ audio_finish_load_track_exit:
 
     if (trackstat < LOAD_TRACK_OK)
     {
+        track_errors++;
         playlist_skip_entry(NULL, playlist_peek_offset);
         track_list_free_info(infop);
 
@@ -3719,6 +3748,8 @@ void audio_playback_handler(struct queue_event *ev)
             /* Codec is done processing track and has gone idle */
             LOGFQUEUE("playback < Q_AUDIO_CODEC_COMPLETE: %ld",
                       (long)ev->data);
+            if ((int)ev->data < CODEC_OK)
+                track_errors++;
             audio_on_codec_complete(ev->data);
             break;
 
@@ -3944,7 +3975,21 @@ static void buffer_event_finished_callback(unsigned short id, void *ev_data)
 /* Update elapsed time for next PCM insert */
 void audio_codec_update_elapsed(unsigned long elapsed)
 {
-    ab_position_report(elapsed);
+#ifdef AB_REPEAT_ENABLE
+    /* A-B repeat: a frame that crosses B turns the codec back to A on its
+       own (codec_thread.c), so the PCM buffer runs from B into A with no
+       seek and no gap, B anywhere in the song. A step of a second or more
+       is a seek, and a seek past B plays on, as upstream's window let it */
+    unsigned long was = id3_get(CODEC_ID3)->elapsed;
+    unsigned int b;
+    if (ab_repeat_mode_enabled() && ab_get_B_marker(&b) &&
+        was < b && elapsed >= b && elapsed - was < 1000)
+    {
+        /* The decoder-accurate turn was reviewed NO-GO: its internal seek
+         * flushes PCM and drops a frame at the loop. The classic core loops
+         * on the played position instead, so nothing goes to the codec. */
+    }
+#endif
 
     /* Save in codec's id3 where it is used at next pcm insert */
     id3_get(CODEC_ID3)->elapsed = elapsed;
@@ -3960,14 +4005,6 @@ void audio_codec_update_offset(size_t offset)
 /* Codec has finished running */
 void audio_codec_complete(int status)
 {
-#ifdef AB_REPEAT_ENABLE
-    if (status >= CODEC_OK)
-    {
-        /* Normal automatic skip */
-        ab_end_of_track_report();
-    }
-#endif
-
     LOGFQUEUE("codec > audio Q_AUDIO_CODEC_COMPLETE: %d", status);
     audio_queue_post(Q_AUDIO_CODEC_COMPLETE, status);
 }

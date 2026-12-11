@@ -463,7 +463,10 @@ static void coin_warm(lv_timer_t *t)
     static bool room;
     if (coin_art_ready) return;
     /* on a still home screen only: a slice during a game would hitch it */
-    if (npages <= 1 && !np_open && g_state == G_IDLE && !lv_anim_count_running() &&
+    /* A dark panel is not looking at the coin: painting slices into an
+     * invisible canvas is work nobody sees, and it showed up in dark idle. */
+    if (sl_power.mode != SL_POWER_DARK &&
+        npages <= 1 && !np_open && g_state == G_IDLE && !lv_anim_count_running() &&
         sl_ms() - last_touch_ms > 1200)
     {
         if (sl_ms() - room_checked > 2000 || !room_checked)

@@ -10,6 +10,7 @@
 #include <fcntl.h>
 #include <stdlib.h>
 #include <stdio.h>
+#include <ucontext.h>
 
 #include "system.h"
 #include "config.h"
@@ -30,7 +31,9 @@ uintptr_t *stackend;
 
 static void sig_handler(int sig, siginfo_t *siginfo, void *context)
 {
-    (void)context;
+    /* A fault address alone says "somewhere near NULL"; the pc says where.
+     * musl's ucontext carries the ARM registers, glibc's layout does not. */
+    ucontext_t *uc = context;
     unsigned line = 0;
 
     lcd_set_backdrop(NULL);
@@ -43,6 +46,21 @@ static void sig_handler(int sig, siginfo_t *siginfo, void *context)
     if (sig == SIGILL || sig == SIGFPE || sig == SIGSEGV || sig == SIGBUS ||
         sig == SIGTRAP)
         lcd_putsf(0, line++, "addr %08x", (unsigned)(uintptr_t)siginfo->si_addr);
+    lcd_putsf(0, line++, "pc %08x lr %08x", (unsigned)uc->uc_mcontext.arm_pc,
+              (unsigned)uc->uc_mcontext.arm_lr);
+    /* The screen is unreadable to anyone who is not standing at the device:
+     * put the same three numbers where a later run can read them. */
+    int fd = open(ROCKBOX_DIR "/sloppy/crash.log", O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0644);
+    if (fd >= 0)
+    {
+        char b[96];
+        int n = snprintf(b, sizeof b, "signal %d addr %08x pc %08x lr %08x\n", sig,
+                         (unsigned)(uintptr_t)siginfo->si_addr,
+                         (unsigned)uc->uc_mcontext.arm_pc, (unsigned)uc->uc_mcontext.arm_lr);
+        if (n > 0) { ssize_t w = write(fd, b, (size_t)n); (void)w; }
+        fsync(fd);
+        close(fd);
+    }
     lcd_putsf(0, line++, "hold power to restart");
     lcd_update();
 
@@ -56,8 +74,7 @@ void power_off(void)
 {
     backlight_hw_off();
     sync();
-    system("poweroff");
-    while (1);
+    _exit(80); /* the capless player cannot power off the host; root supervisor does */
 }
 
 void system_init(void)
@@ -87,8 +104,7 @@ void system_reboot(void)
 {
     backlight_hw_off();
     sync();
-    system("reboot");
-    while (1);       /* halt */
+    _exit(81); /* root supervisor handles reboot outside the PID namespace */
 }
 
 void system_exception_wait(void)

@@ -45,8 +45,18 @@ static unsigned last_seq;
 
 static bool shot_real(char *out, size_t n, const char *rb)
 {
-    const char *root = sl_net_card_root();
-    return root && snprintf(out, n, "%s%s", root, rb) < (int)n;
+    static const char *base;
+    static int decided;
+    if (!decided) {
+        /* A sandboxed session has the card read-only, its own scratch as HOME.
+         * Same "/Screenshots" name, one level up from a writable root. */
+        const char *card = sl_net_card_root();
+        const char *h = getenv("HOME");
+        decided = 1;
+        base = card;
+        if (!card || access(card, W_OK) != 0) base = h && *h ? h : "/tmp";
+    }
+    return base && snprintf(out, n, "%s%s", base, rb) < (int)n;
 }
 
 static void *shot_worker(void *unused)

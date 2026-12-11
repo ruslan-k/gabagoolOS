@@ -123,8 +123,49 @@ device are the same build. Read back after upload: `SHA256SUMS` byte-identical,
 The notes lead with what is unverified (no analog audio, no installer, settings
 persistence untested, no 24 h soak) rather than burying it.
 
+## 2026-12-08 - alpha.4 is public, and the binary runs on the M6
+
+GitHub pre-release `v1.2.9-m6-alpha.4` on tag `v1.2.9-m6-alpha.4` (commit
+`aa630dd`), player sha256
+`b64b51b3a533363fce71f4596ca2f63798181e561aab3623ba0e8c625acb8e2e`. The
+tagged source was rebuilt clean, packaged with `MANIFEST.txt` and
+`SHA256SUMS`, and published; the release notes still lead with the unverified
+physical audio and installer.
+
+The same binary then ran on the device under the native init through the
+candidate launcher: `display_ready=1`, `frames=200`, PCM `dma_start` and
+`source ended` for a 44.1 kHz track, and a tagcache scan of `/Music` on the
+real card read-only. This is `DEVICE_VERIFIED` startup and display, not an
+analog proof; the physical mute remains the external P0.
+
+The recipe is now known: mknod the missing `mmcblk1p1`, mount the vfat card
+read-only, pass the mount point to `--card=`, and pass `--keep` when a seeded
+`config.cfg` must survive the start (without it the launcher resets the
+candidate scratch). The rootfs image had 17 039 `loop*` nodes against 19 200
+inodes, which left zero free inodes and made `boot-once` fail with ENOSPC;
+the unused nodes were removed on the device (16 991 inodes free now) and the
+image must stop at `loop0`-`loop7`.
+
+## 2026-12-08 - alpha.5 is public
+
+GitHub pre-release `v1.2.9-m6-alpha.5` on tag `v1.2.9-m6-alpha.5` (commit
+`0988d7d`), player sha256
+`a72cfaabec48bc6036e561da9b821cbf4e255641fe4dd0d56a0fc34a3f6420e8` = 11 451 624
+bytes. A clean Bootlin rebuild from that source produced the same sha256; the
+tagged tarball was re-downloaded and checksummed to
+`a494ad3812365ab0dc5ce5a213f558221722bf150dc13f9d997ecb43ca25036d`.
+It carries the upstream 1.5 hide-apps feature and the command-channel replay
+fix. Host and simulator tests pass, including the new hide-apps persistence
+test and `run-cmd-channel-test.sh`; CI is green on both the development and
+integration branches. Hide apps is not `DEVICE_VERIFIED`; analog audio,
+physical mute, the installer/recovery path and a full playback soak remain
+unverified, so this is still a pre-release.
+
 ## 2026-12-08 - pre-releases withdrawn
 
-The owner's release policy is stable-only. The public alpha releases and their
-tags were deleted; no pre-release is published. Packaging now requires a stable
-`vX.Y.Z-m6` name and `M6_STABLE_GATE=verified`.
+The owner's release policy is stable-only. The GitHub alpha releases
+(`v1.2.9-m6-alpha.2` … `alpha.5`) and their tags were deleted; the repository
+now publishes no pre-release. `make-release.sh` accepts only `vX.Y.Z-m6` and
+requires `M6_STABLE_GATE=verified`, so a new alpha/beta cannot be packaged by
+accident. The commit and artifact hashes above remain historical evidence, not
+download links.

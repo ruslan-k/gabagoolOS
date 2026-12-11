@@ -32,5 +32,7 @@ extern const int USB_DAC_SAMPLE_RATE;
  */
 bool usb_dac_start(void);
 void usb_dac_stop(void);
+/* From the UI thread: play at the rate the host picked; the new rate or 0 */
+int usb_dac_follow_rate(void);
 
 #endif /* __USB_DAC_HIBY_H__ */

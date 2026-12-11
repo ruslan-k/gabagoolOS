@@ -49,8 +49,10 @@
 #include "playlist.h"
 #include "buffering.h"
 #include "settings.h"
+#include "abrepeat.h"
 #include "sound.h"
 #include "eq.h"
+#include "channel_mode.h"
 #include "crossfeed.h"
 #include "sloppy_ir.h"
 #include "tdspeed.h"
@@ -78,6 +80,8 @@
 #include "sloppy_podcast.h"
 #include "sloppy_subsonic.h"
 #include "sloppy_abs.h"
+#include "sloppy_apps.h"
+#include "sloppy_bad_track.h"
 #include "sloppy_epub.h"
 #include "sloppy_png.h"
 #if defined(HIBY_R1) && !defined(SIMULATOR)
@@ -254,8 +258,19 @@ static uint32_t sl_ms(void)
     return (uint32_t)(ts.tv_sec * 1000u + ts.tv_nsec / 1000000u);
 }
 
+/* Line out (Settings > Sound > Output): the jack at full level for an
+ * amplifier, the volume fixed, while the jack is the output (SL_OUT_JACK,
+ * 0); Bluetooth and the USB DAC keep their own volume */
+static bool sl_line_out_held(void)
+{
+    return global_settings.sloppy_line_out && global_status.sloppy_volume_on_bt == 0;
+}
+
 static lv_obj_t *wallpaper_lock_obj;
 static bool wallpaper_screen_dark;
+/* Set by the dark-screen timer tick: nothing may draw now, so the main loop
+ * may rest. Cleared by any present (a wake draws before it clears the flag). */
+static bool sl_idle_rest;
 #include "sloppy_sfx.inc"
 static void radio_flush(void);
 static void hist_flush(void);
@@ -346,9 +361,16 @@ static void log_keep(void)
     }
     rename(LOG_DIR "sloppy.log", LOG_DIR "sloppy.prev.log");
 }
+/* Two starts in a row that ended badly within a minute: a song may be
+ * what crashes the player, so this start plays nothing by itself and a
+ * note offers to skip it (trouble_note_tick). A clean end breaks the chain;
+ * music the user starts ends the hold-back for this start (periodic). */
+#define SL_QUICK_END_S 60
+static bool sl_trouble_start;
 /* The start before ended without its last words (no power off, no restart
  * for an update): a freeze and a reset, a crash or a flat battery. Its last
- * lines open this log, so they are found even after more resets. */
+ * lines open this log, so they are found even after more resets. The
+ * watchdog's restart for a key unanswered is a freeze and a reset too. */
 static void log_last_end(void)
 {
     static char tail[1536];
@@ -358,20 +380,47 @@ static void log_last_end(void)
     long from = size > (long)sizeof tail - 1 ? size - ((long)sizeof tail - 1) : 0;
     lseek(fd, from, SEEK_SET);
     int n = read(fd, tail, sizeof tail - 1);
-    close(fd);
-    if (n <= 0) return;
+    if (n <= 0) { close(fd); return; }
     tail[n] = '\0';
-    if (strstr(tail, "power: off") || strstr(tail, "restarting") || strstr(tail, "leaving for classic")) return;
+    bool clean = strstr(tail, "power: off") || strstr(tail, "leaving for classic");
+    for (char *r = tail; !clean && (r = strstr(r, "restarting")); r++)
+        clean = r - tail < 16 || memcmp(r - 16, "key unanswered: ", 16);
+    if (clean) { close(fd); return; }
+    long up = 0;                         /* how long it ran: its last stamped line */
+    for (char *l = tail + n; l > tail; l--)
+        if (l[-1] == '\n' && *l == '[') { up = strtol(l + 1, NULL, 10); break; }
+    if (up < SL_QUICK_END_S)
+    {
+        /* quick, and the start before it too (its head says so): trouble */
+        static const char was[] = "[      0.00] last start: ended without a clean shutdown, ";
+        char first[sizeof was + 16];
+        lseek(fd, 0, SEEK_SET);
+        int k = read(fd, first, sizeof first - 1);
+        if (k > (int)sizeof was - 1 && !memcmp(first, was, sizeof was - 1))
+        {
+            first[k] = '\0';
+            char *end;
+            long before = strtol(first + sizeof was - 1, &end, 10);
+            sl_trouble_start = end > first + sizeof was - 1 && before < SL_QUICK_END_S;
+        }
+    }
+    close(fd);
     char *at = tail + n;                 /* the last 12 lines, whole */
     for (int lines = 0; at > tail && lines < 13; ) if (*--at == '\n') lines++;
     if (at > tail || from > 0) at = strchr(at, '\n') ? strchr(at, '\n') + 1 : at;
-    static const char head[] = "[      0.00] last start: ended without a clean shutdown (a freeze and a reset, a crash or the battery); its last lines:\n";
-    write(log_fd, head, sizeof head - 1);
+    char head[160];
+    int hn = snprintf(head, sizeof head, "[      0.00] last start: ended without a clean shutdown, %ld s in (a freeze and a reset, a crash or the battery); its last lines:\n", up);
+    write(log_fd, head, (size_t)hn);
     for (char *line = at, *e; *line; line = e + 1)
     {
         if (!(e = strchr(line, '\n'))) break;
         write(log_fd, "    | ", 6);
         write(log_fd, line, (size_t)(e - line + 1));
+    }
+    if (sl_trouble_start)
+    {
+        static const char m[] = "[      0.00] start: the two starts before ended within a minute without a clean shutdown: nothing plays by itself\n";
+        write(log_fd, m, sizeof m - 1);
     }
 }
 /* the line onto the card, or into log_away while it is held; log_lock held */
@@ -700,6 +749,7 @@ static void flush_cb(lv_display_t *d, const lv_area_t *area, uint8_t *map)
     if (a->y2 > dirty_y2) dirty_y2 = a->y2;
     if (lv_display_flush_is_last(d))
     {
+        sl_idle_rest = false;            /* something is on its way to the glass */
         lcd_update_rect(dirty_x1, dirty_y1, dirty_x2 - dirty_x1 + 1, dirty_y2 - dirty_y1 + 1);
         dirty_x1 = dirty_y1 = 0x7fff;
         dirty_x2 = dirty_y2 = -1;
@@ -736,6 +786,7 @@ static lv_draw_buf_t *sl_rgb565a8_from(const lv_draw_buf_t *argb)
 }
 
 static void periodic_ui(void);
+static void home_music_poll(void);
 static void sl_card_error_note(void);
 static void sl_power_redraw(lv_timer_t *t)
 {
@@ -820,6 +871,9 @@ static bool qp_edge_grab(int y);
 static void qp_edge_drag(int dy);
 static void qp_edge_release(int dy, int vy);
 static void qp_pull(int dy);
+static bool home_top_pull(void);          /* sloppy_refresh.inc */
+static void home_top_settle(void);
+static void qp_glass_early(void);
 static void qp_pull_release(int dy, int vy, int vy_now);
 static bool qx_grab(int x, int y, int dx, int dy);
 static void qx_drag(int dy);
@@ -834,6 +888,8 @@ static void acts_open_np(int t);
 static void sl_prev(void);
 static void sl_next(void);
 static void sl_prev_song(void);
+static void np_ab_end(bool say);         /* A-B repeat ends with a skip or a new list */
+static bool sr_on(void);
 static void row_long_cb(lv_event_t *e);
 static bool sel_on(void);
 static bool sel_picking(lv_obj_t *host);
@@ -865,6 +921,9 @@ static lv_obj_t *set_action(lv_obj_t *g, const char *sym, uint32_t tint, const c
 static lv_obj_t *set_action_sub(lv_obj_t *g, const char *sym, uint32_t tint, const char *t1, const char *t2,
                                 lv_event_cb_t cb, void *ud);
 static lv_obj_t *set_info(lv_obj_t *g, const char *sym, uint32_t tint, const char *t1, const char *t2, bool sub);
+static void set_held(lv_obj_t *o, bool on);
+static lv_obj_t *untouched_note(lv_obj_t *body, const char *kept);
+static void untouched_hold_below(lv_obj_t *body, lv_obj_t *note);
 static lv_obj_t *set_link(lv_obj_t *g, const char *sym, uint32_t tint, const char *t1, const char *t2,
                           lv_event_cb_t cb, void *ud);
 static lv_obj_t *set_link_sub(lv_obj_t *g, const char *sym, uint32_t tint, const char *t1, const char *line,
@@ -924,6 +983,14 @@ static void snake_swipe_move(int x, int y);
 static void snake_trail_feed(void);       /* the driver's trail: every touch sample in order */
 static void snake_trail_skip(void);
 static bool snake_trail_live(void);
+static void santa_wake(const char *by);   /* Santa on the lock screen in December: sloppy_santa.inc */
+static bool santa_month(void);
+static void santa_end(void);
+static void holiday_apply(int on);        /* Happy Holiday mode: falling snow on Home (sloppy_snow.inc) and Santa, one switch */
+static void snow_puff(int x, int y);
+static void snow_init(void);
+static void spoon_trail_feed(void);       /* Freaky Spoon's presses, from the same trail */
+static void spoon_trail_skip(void);
 unsigned button_touch_trail_end(void);    /* button-devinput.c */
 int button_touch_trail(unsigned *at, int *pos);
 static void uq_sheet_drag(int dy);
@@ -1017,6 +1084,7 @@ static void touch_read(lv_indev_t *indev, lv_indev_data_t *data)
     if (sl_power_filter_touch(down, x, y))
     {
         snake_trail_skip();
+        spoon_trail_skip();
         g_state = G_IDLE;
         lv_indev_reset(indev, NULL);
         data->state = LV_INDEV_STATE_RELEASED;
@@ -1026,6 +1094,7 @@ static void touch_read(lv_indev_t *indev, lv_indev_data_t *data)
     if (nav_contact_blocked)
     {
         snake_trail_skip();
+        spoon_trail_skip();
         nav_contact_blocked = down;
         g_state = G_IDLE;
         lv_indev_reset(indev, NULL);
@@ -1034,6 +1103,7 @@ static void touch_read(lv_indev_t *indev, lv_indev_data_t *data)
         return;
     }
     snake_trail_feed();
+    spoon_trail_feed();
     if (down)
     {
         /* Speed from the last few samples, not the whole contact: a flick
@@ -1131,6 +1201,15 @@ static void touch_read(lv_indev_t *indev, lv_indev_data_t *data)
                 {
                     g_state = G_PULL;
                     lv_indev_reset(indev, NULL);
+                }
+                else if (!g_on_mini && dy > 10 && dy > abs(dx) * 6 / 5 && !overlay_visible() && home_top_pull())
+                {
+                    /* the home screen already at its top, pulled down: the
+                     * control centre, as from the status bar */
+                    g_state = G_PULL;
+                    lv_indev_reset(indev, NULL);
+                    home_top_settle();             /* the few pixels the page had already followed the finger */
+                    qp_glass_early();
                 }
                 else if (qx_grab(g_x0, g_y0, dx, dy))
                 {
@@ -1749,6 +1828,7 @@ static bool lag_rec;
 static void heard_ask(const char *what, bool skip);
 /* ------------------------------------------------------------ playback */
 #include "sloppy_queue.h"
+#include "sloppy_albumshuf.h"
 /* Starting something the user just picked cuts the old song cleanly. The
  * core treats a new playlist over a playing one as a manual track change,
  * and with crossfade on skip the old song carried on under the new one for
@@ -1780,6 +1860,7 @@ static void sr_stop(void);
 /* from ms into the song at index (a cue sheet's track) */
 static void sl_start_list_at(int index, unsigned long ms)
 {
+    if (global_settings.repeat_mode == REPEAT_AB) np_ab_end(false);
     album_chain = -1;                 /* a new list: play_album re-arms it after */
     sr_stop();                        /* and radio, which sets itself going after */
     if (audio_status() & AUDIO_STATUS_PLAY) audio_stop();
@@ -1870,9 +1951,145 @@ static void lf_tick(lv_timer_t *t)
     }
     (void)added;
 }
+/* Album shuffle (sloppy_albumshuf.h): the albums in a random order, each
+ * whole and in its own order. Off, songs and albums are one control on Now
+ * Playing, the control centre and the phone remote; 0, 1, 2 here. */
+static int sl_shuffle_state(void)
+{
+    return !global_settings.playlist_shuffle ? 0 : global_settings.sloppy_shuffle_albums ? 2 : 1;
+}
+/* A new list's songs, laid out by album with seed, in a list of the
+ * caller's to free; NULL when they are one album (that would be the album
+ * in order) or there is no memory: the songs are shuffled then. */
+static int *sl_albums_of(const int *tracks, int n, unsigned seed)
+{
+    struct sl_as *e = n > 1 ? malloc((size_t)n * sizeof *e) : NULL;
+    int *order = e ? malloc((size_t)n * sizeof *order) : NULL;
+    if (order)
+    {
+        for (int i = 0; i < n; i++)
+        {
+            const struct sl_track *tr = &sl_lib.tracks[tracks[i]];
+            sl_as_key_song(&e[i], tr->album, tr->disc, tr->num, tracks[i], i);
+        }
+        if (sl_as_groups(e, n))
+        {
+            sl_as_layout(e, n, seed, -1, order);
+            for (int k = 0; k < n; k++) order[k] = tracks[order[k]];
+            free(e);
+            return order;
+        }
+    }
+    free(order);
+    free(e);
+    return NULL;
+}
+/* The control file, written afresh in the new order a part at a time
+ * between frames (playlist_reorder_step): all of it at once stalled the
+ * screen on a long list. */
+static lv_timer_t *as_write_timer;
+static void as_write_tick(lv_timer_t *t)
+{
+    if (playlist_reorder_step()) return;
+    lv_timer_delete(t);
+    as_write_timer = NULL;
+}
+/* The list playing, laid out by album with seed, in place: the album
+ * playing carries on from the song playing, and the queue stays after it.
+ * Each song's path is read once (a library song keys by its album, any
+ * other by its folder). resume: Rockbox replayed the seed as a song
+ * shuffle, and the place in the list it restored stays. */
+static bool sl_albums_lay_out(unsigned seed, bool resume)
+{
+    bool playing = (audio_status() & AUDIO_STATUS_PLAY) != 0;
+    if (playing && q_keep()) q_drop();
+    int n = playlist_amount(), done = 0;
+    struct sl_as *e = n > 1 ? malloc((size_t)n * sizeof *e) : NULL;
+    int *order = e ? malloc((size_t)n * sizeof *order) : NULL;
+    bool ok = false, lib = lib_ready();
+    if (order)
+    {
+        struct playlist_track_info info;
+        for (; done < n; done++)
+        {
+            if (playlist_get_track_info(NULL, done, &info) < 0) break;
+            int t = lib ? sl_lib_find_path(info.filename) : -1;
+            if (t >= 0) sl_as_key_song(&e[done], sl_lib.tracks[t].album, sl_lib.tracks[t].disc, sl_lib.tracks[t].num, t, done);
+            else sl_as_key_path(&e[done], info.filename, done);
+            if ((done & 31) == 31) yield();
+        }
+        if (done == n && sl_as_groups(e, n))
+        {
+            int first = sl_as_layout(e, n, seed, q_cur(), order);
+            ok = playlist_reorder(NULL, order, seed, resume ? -1 : first) >= 0;
+            if (ok && !as_write_timer) as_write_timer = lv_timer_create(as_write_tick, 20, NULL);
+        }
+    }
+    free(order);
+    free(e);
+    if (playing) q_restore();
+    sl_log("shuffle albums: %d songs %s", n, ok ? "laid out" : "left as they were");
+    return ok;
+}
+/* Laid out once a long list is all in, or after a resume once the song
+ * sounds and the library is read; dropped when a new list or another
+ * shuffle comes first, or after a minute. */
+static lv_timer_t *as_timer;
+static unsigned as_seed, as_gen;
+static bool as_resume;
+static int as_waits;
+static void as_tick(lv_timer_t *t)
+{
+    lv_timer_set_period(t, 100);
+    bool gone = sl_shuffle_state() != 2 || as_gen != lf_gen || ++as_waits > 600;
+    if (!gone && (lf.ord || (as_resume && !lib_ready()))) return;
+    lv_timer_delete(t);
+    as_timer = NULL;
+    if (!gone) sl_albums_lay_out(as_seed, as_resume);
+}
+static void sl_albums_later(unsigned seed, bool resume, uint32_t ms)
+{
+    if (as_timer) lv_timer_delete(as_timer);
+    as_seed = seed; as_resume = resume; as_gen = lf_gen; as_waits = 0;
+    as_timer = lv_timer_create(as_tick, ms, NULL);
+}
+static unsigned sl_albums_seed(void)
+{
+    unsigned seed = sl_shuffle_seed() & 0x7fffffff;   /* the control file keeps it as an int */
+    return seed ? seed : 1;
+}
+static void sl_cycle_shuffle(void)
+{
+    if (sl_shuffle_state() == 1)
+    {
+        global_settings.sloppy_shuffle_albums = 1;
+        sl_doing_is("shuffle albums", NULL);
+        /* one album, or no memory: it stays a song shuffle */
+        if (lf.ord) sl_albums_later(sl_albums_seed(), false, 100);   /* once the list is all in */
+        else sl_albums_lay_out(sl_albums_seed(), false);
+    }
+    else
+    {
+        global_settings.sloppy_shuffle_albums = 0;
+        sl_set_shuffle(!global_settings.playlist_shuffle);
+    }
+    replaygain_update();                  /* ReplayGain's Shuffle mode: album gain for albums */
+}
 static bool play_list_now(const int *tracks, int n, int start, bool shuffle)
 {
     char path[MAX_PATH];
+    if (shuffle && sl_shuffle_state() == 2)
+    {
+        /* albums: laid out here and played in that order */
+        int *laid = sl_albums_of(tracks, n, sl_albums_seed());
+        if (laid)
+        {
+            sl_log("play %d tracks: albums shuffled", n);
+            bool ok = play_list_now(laid, n, 0, false);
+            free(laid);
+            return ok;
+        }
+    }
     lf_gen++;                              /* any list still filling stops */
     lf_stop();
     sl_log("play %d tracks from %d%s: %s", n, start, shuffle ? " shuffled" : "", sl_track_path(tracks[start], path, sizeof path));
@@ -2023,6 +2240,12 @@ static void toggle_play(void)
             unsigned long offset = global_status.resume_elapsed ? 0 : global_status.resume_offset;
             playlist_resume_track(global_status.resume_index, global_status.resume_crc32,
                                   global_status.resume_elapsed, offset);
+            /* albums laid out here are in the control file as they play;
+             * a song shuffle Rockbox made (a folder, an older file) keeps
+             * its seed only: the albums are laid out from it once the song
+             * sounds */
+            if (sl_shuffle_state() == 2 && playlist_get_seed(NULL) != 0)
+                sl_albums_later((unsigned)playlist_get_seed(NULL), true, 2000);
         }
     }
     else if (st & AUDIO_STATUS_PAUSE)
@@ -2701,6 +2924,7 @@ static void wv_apply(void);
 static void wv_progress(int prog);
 static void wv_draw_cb(lv_event_t *e);
 static void wv_poll(void);
+static void np_ab_draw_cb(lv_event_t *e);   /* the A-B markers, over it */
 #include "sloppy_npglass.inc"
 
 static void np_anim_y(int from, int to, int ms, lv_anim_completed_cb_t done)
@@ -2805,13 +3029,127 @@ static void np_book_skip(int side)
     if (!id3) return;
     long to = (long)id3->elapsed + side * 30000L;
     if (to < 0) to = 0;
-    if (id3->length && to > (long)id3->length - 1000) { audio_next(); return; }   /* past the chapter's end: the next */
+    if (id3->length && to > (long)id3->length - 1000)   /* past the chapter's end: the next */
+    {
+        if (global_settings.repeat_mode == REPEAT_AB) np_ab_end(false);   /* or the loop would start it again */
+        audio_next();
+        return;
+    }
     if (!(audio_status() & AUDIO_STATUS_PAUSE)) audio_pre_ff_rewind();
     audio_ff_rewind(to);
+}
+/* A-B repeat, for practising a part of a song: hold the seek bar still to
+ * mark A, hold it again to mark B, and the song plays from A to B over and
+ * over; a third hold (or the repeat button) ends it. Rockbox's abrepeat.c
+ * loops while repeat is REPEAT_AB, by the position played (playback.c
+ * checks it, not the codec's own, which runs seconds ahead); the mode from
+ * before comes back after. Every skip ends the loop first: under REPEAT_AB
+ * the playlist would land on the same song. A mark is where the song was,
+ * as heard, when the finger came down (the knob never moves under a still
+ * finger). RAM only. */
+#define NP_AB_HOLD_MS 600
+#define NP_AB_SLOP 10                     /* px a held finger may wander, as the volume's */
+#define NP_AB_MIN_MS 1000                 /* the shortest loop */
+static int np_ab_prev = REPEAT_OFF;       /* the repeat mode a loop came from */
+static char np_ab_path[MAX_PATH];         /* the song its markers are in */
+static long np_ab_a = -1, np_ab_b = -1;   /* ms into the file; -1 not set */
+static int np_ab_a_pm = -1, np_ab_b_pm = -1, np_ab_pin_pm = -1;   /* thousandths of the bar; a held finger's pin */
+static int np_ab_look;                    /* 0 pins and the span to play, 1 brackets, 2 dots */
+static lv_point_t np_ab_p0;
+static uint32_t np_ab_t0;
+static unsigned long np_ab_ms;            /* where the song was at the touch */
+static bool np_ab_still, np_ab_armed;
+/* the repeat mode under a loop: what a skip and the phone go by */
+static int np_repeat_base(void)
+{
+    return global_settings.repeat_mode == REPEAT_AB ? np_ab_prev : global_settings.repeat_mode;
+}
+static int np_ab_pm(const struct mp3entry *id3, long ms)
+{
+    long cs, cl;
+    if (!id3 || ms < 0) return -1;
+    cue_now(id3, &cs, &cl);              /* a cue sheet's track: its own bar */
+    if (cl <= 0) return -1;
+    ms -= cs;
+    if (ms < 0) ms = 0;
+    if (ms > cl) ms = cl;
+    return (int)((uint64_t)ms * 1000 / cl);
+}
+static void np_ab_place(void)
+{
+    struct mp3entry *id3 = audio_current_track();
+    np_ab_a_pm = np_ab_pm(id3, np_ab_a);
+    np_ab_b_pm = np_ab_pm(id3, np_ab_b);
+    if (np_seek) lv_obj_invalidate(np_seek);
+}
+static void np_ab_end(bool say)
+{
+    if (global_settings.repeat_mode == REPEAT_AB) global_settings.repeat_mode = np_ab_prev;
+    ab_reset_markers();
+    np_ab_a = np_ab_b = -1;
+    np_ab_path[0] = '\0';
+    np_ab_place();
+    audio_flush_and_reload_tracks();
+    settings_save();
+    if (say) notify_ex(NS_MUSIC, NOTE_INFO, 0, NA_NONE, "repeat", "A-B repeat off");
+    np_update(false);
+}
+/* a hold at ms into the song: A, then B, then off */
+static void np_ab_hold(const struct mp3entry *id3, unsigned long ms)
+{
+    char b[96], t0[16], t1[16];
+    long at = ms > 200 ? (long)ms - 200 : 0, cs;   /* abrepeat.c's ear-to-hand allowance */
+    cue_now(id3, &cs, NULL);
+    if (global_settings.repeat_mode != REPEAT_AB || np_ab_a < 0)
+    {
+        np_ab_prev = global_settings.repeat_mode == REPEAT_AB ? REPEAT_OFF : global_settings.repeat_mode;
+        global_settings.repeat_mode = REPEAT_AB;
+        strlcpy(np_ab_path, id3->path, sizeof np_ab_path);
+        ab_reset_markers();
+        ab_set_A_marker(ms);
+        np_ab_a = at;
+        np_ab_b = -1;
+        audio_flush_and_reload_tracks();
+        fmt_time(t0, sizeof t0, at - cs);
+        snprintf(b, sizeof b, sl_tr("A set at %s. Hold again to set B"), t0);
+    }
+    else if (np_ab_b < 0)
+    {
+        long a = np_ab_a, z = at;
+        if (z < a) { a = at; z = np_ab_a; }   /* B before A: they swap */
+        if (z < a + NP_AB_MIN_MS) z = a + NP_AB_MIN_MS;
+        np_ab_a = a;
+        np_ab_b = z;
+        ab_reset_markers();
+        ab_set_A_marker(a + 200);
+        ab_set_B_marker(z + 200);        /* the codec turns at B in the song itself, so over Bluetooth too it is where it was heard */
+        if (!(audio_status() & AUDIO_STATUS_PAUSE))
+            audio_pre_ff_rewind();
+        audio_ff_rewind(a);              /* and straight back to A */
+        fmt_time(t0, sizeof t0, a - cs);
+        fmt_time(t1, sizeof t1, z - cs);
+        snprintf(b, sizeof b, sl_tr("Repeating %s to %s"), t0, t1);
+    }
+    else
+    {
+        np_ab_end(true);
+        return;
+    }
+    notify_ex(NS_MUSIC, NOTE_INFO, 0, NA_NONE, "repeat", b);
+    np_ab_place();
+    np_update(false);
+}
+/* a loop's song gone (another started, or nothing plays): the loop with it */
+static void np_ab_poll(void)
+{
+    if (global_settings.repeat_mode != REPEAT_AB) return;
+    struct mp3entry *id3 = audio_current_track();
+    if (!id3 || strcmp(id3->path, np_ab_path)) np_ab_end(false);
 }
 /* Now Playing's repeat and shuffle buttons, and the phone remote's */
 static void np_cycle_repeat(void)
 {
+    if (global_settings.repeat_mode == REPEAT_AB) { np_ab_end(true); return; }   /* a loop on: only off */
     global_settings.repeat_mode = global_settings.repeat_mode == REPEAT_OFF ? REPEAT_ALL :
                                   global_settings.repeat_mode == REPEAT_ALL ? REPEAT_ONE : REPEAT_OFF;
     audio_flush_and_reload_tracks();
@@ -2820,12 +3158,23 @@ static void np_cycle_repeat(void)
               global_settings.repeat_mode == REPEAT_ALL ? "Repeat all" : "Repeat off");
     np_update(false);
 }
-static void np_toggle_shuffle(void)
+static void np_cycle_shuffle(void)
 {
-    sl_set_shuffle(!global_settings.playlist_shuffle);
+    sl_cycle_shuffle();
     settings_save();
-    notify_ex(NS_MUSIC, NOTE_INFO, 0, NA_NONE, "shuffle", global_settings.playlist_shuffle ? "Shuffle on" : "Shuffle off");
+    int st = sl_shuffle_state();
+    notify_ex(NS_MUSIC, NOTE_INFO, 0, NA_NONE, "shuffle", st == 2 ? "Shuffle albums" : st ? "Shuffle songs" : "Shuffle off");
     np_update(false);
+}
+static void rt_set(int t, int stars);      /* star ratings: sloppy_taste.inc */
+static int rt_get(int t);
+static void rt_sheet(int t);
+/* hold the heart: one to five stars */
+static void np_love_hold_cb(lv_event_t *e)
+{
+    (void)e;
+    lv_indev_wait_release(lv_indev_active());
+    if (np_love_track >= 0) rt_sheet(np_love_track);
 }
 static void np_btn_cb(lv_event_t *e)
 {
@@ -2842,21 +3191,65 @@ static void np_btn_cb(lv_event_t *e)
             if (np_love_track >= 0)
             {
                 bool love = ts_rating(np_love_track) != 1;
-                ts_love(np_love_track, love);
+                rt_set(np_love_track, love ? 5 : 0);   /* loved is five stars; unloved has none */
                 sfx_play(love ? SFX_UI_ON : SFX_UI_OFF);
                 np_love_paint();
             }
             break;
         case 7: np_cycle_repeat(); break;
-        case 4: np_toggle_shuffle(); break;
+        case 4: np_cycle_shuffle(); break;
     }
 }
 static char np_seek_path[MAX_PATH];
 static int np_seek_index, np_seek_from;   /* where the knob was at the touch: a tap that moved nothing seeks nothing */
+/* the seek bar held still: true when a release was a hold, not a seek */
+static bool np_ab_touch(lv_event_code_t c, struct mp3entry *id3)
+{
+    lv_indev_t *in = lv_indev_active();
+    if (c == LV_EVENT_PRESSED)
+    {
+        np_ab_still = np_ab_armed = false;
+        if (!in || !id3 || !id3->length || sr_on()) return false;   /* radio: no length to mark in */
+        lv_indev_get_point(in, &np_ab_p0);
+        np_ab_t0 = lv_tick_get();
+        np_ab_ms = visible_elapsed(id3);
+        np_ab_still = true;
+        return false;
+    }
+    if (c == LV_EVENT_PRESSING)
+    {
+        lv_point_t p;
+        if (!np_ab_still || !in) return false;
+        lv_indev_get_point(in, &p);
+        if (abs(p.x - np_ab_p0.x) > NP_AB_SLOP || abs(p.y - np_ab_p0.y) > NP_AB_SLOP || lv_slider_is_dragged(np_seek))
+        {
+            np_ab_still = false;         /* a drag after all: the seek it always was */
+            if (np_ab_armed) { np_ab_armed = false; np_ab_pin_pm = -1; lv_obj_invalidate(np_seek); }
+        }
+        else if (!np_ab_armed && lv_tick_elaps(np_ab_t0) >= NP_AB_HOLD_MS)
+        {
+            np_ab_armed = true;          /* a pin where the mark will go, and the press sound */
+            if (global_settings.repeat_mode != REPEAT_AB || np_ab_b < 0)
+                np_ab_pin_pm = np_ab_pm(id3, np_ab_ms > 200 ? (long)np_ab_ms - 200 : 0);
+            sfx_play(SFX_UI_ON);
+            lv_obj_invalidate(np_seek);
+        }
+        return false;
+    }
+    bool armed = np_ab_armed;
+    np_ab_still = np_ab_armed = false;
+    if (np_ab_pin_pm >= 0) { np_ab_pin_pm = -1; lv_obj_invalidate(np_seek); }
+    if (c != LV_EVENT_RELEASED || !armed) return false;
+    if (id3 && np_seek_path[0] && np_seek_index == q_cur() && !strcmp(np_seek_path, id3->path))
+        np_ab_hold(id3, np_ab_ms);
+    np_seek_path[0] = '\0';
+    return true;
+}
 static void np_seek_cb(lv_event_t *e)
 {
     lv_event_code_t c = lv_event_get_code(e);
     struct mp3entry *id3 = audio_current_track();
+    if (np_ab_touch(c, id3)) return;
     if (c == LV_EVENT_PRESSED)
     {
         np_seek_path[0] = '\0';
@@ -3131,6 +3524,7 @@ static void np_build(void)
     lv_obj_center(sl_icon(np_love, IC_HEART, 26, 0xffffff, 0x000000));
     lv_obj_set_ext_click_area(np_love, 8);
     on_click(np_love, np_btn_cb, (void *)6);
+    lv_obj_add_event_cb(np_love, np_love_hold_cb, LV_EVENT_LONG_PRESSED, NULL);   /* hold: stars */
     lv_obj_remove_flag(np_love, LV_OBJ_FLAG_EVENT_BUBBLE);
     /* more (P22): the song's sheet, as its row's dots open it, with
      * Playback's settings at its end */
@@ -3155,9 +3549,11 @@ static void np_build(void)
     lv_slider_set_range(np_seek, 0, 1000);
     lv_obj_add_event_cb(np_seek, np_seek_cb, LV_EVENT_VALUE_CHANGED, NULL);
     lv_obj_add_event_cb(np_seek, np_seek_cb, LV_EVENT_PRESSED, NULL);
+    lv_obj_add_event_cb(np_seek, np_seek_cb, LV_EVENT_PRESSING, NULL);   /* a still hold: A-B repeat */
     lv_obj_add_event_cb(np_seek, np_seek_cb, LV_EVENT_RELEASED, NULL);
     lv_obj_add_event_cb(np_seek, np_seek_cb, LV_EVENT_PRESS_LOST, NULL);
     lv_obj_add_event_cb(np_seek, wv_draw_cb, LV_EVENT_DRAW_MAIN_END, NULL);
+    lv_obj_add_event_cb(np_seek, np_ab_draw_cb, LV_EVENT_DRAW_MAIN_END, NULL);
 
     np_t0 = text(np, "0:00", &ss_regular_18, 0xeef1f7);
     lv_obj_set_pos(np_t0, 24, y + 104);
@@ -3179,6 +3575,18 @@ static void np_build(void)
     lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW);
     lv_obj_set_flex_align(row, LV_FLEX_ALIGN_SPACE_BETWEEN, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
     np_shuffle = round_btn(row, LV_SYMBOL_SHUFFLE, 56, &sl_sym_24, false, 4);
+    /* albums wears a small sleeve on the glyph, as repeat one its "1" */
+    lv_obj_t *sleeve = box(np_shuffle);
+    lv_obj_set_size(sleeve, 20, 20);
+    lv_obj_set_pos(sleeve, 33, 5);
+    lv_obj_set_style_radius(sleeve, LV_RADIUS_CIRCLE, 0);
+    lv_obj_set_style_bg_opa(sleeve, LV_OPA_COVER, 0);
+    lv_obj_t *sleeve_sq = box(sleeve);
+    lv_obj_set_size(sleeve_sq, 9, 9);
+    lv_obj_set_style_radius(sleeve_sq, 2, 0);
+    lv_obj_set_style_bg_opa(sleeve_sq, LV_OPA_COVER, 0);
+    lv_obj_center(sleeve_sq);
+    lv_obj_add_flag(sleeve, LV_OBJ_FLAG_HIDDEN | LV_OBJ_FLAG_EVENT_BUBBLE);
     np_prev_btn = round_btn(row, LV_SYMBOL_PREV, 76, &sl_sym_40, false, 1);
     np_pp = round_btn(row, LV_SYMBOL_PLAY, 84, &sl_sym_40, true, 2);
     np_next_btn = round_btn(row, LV_SYMBOL_NEXT, 76, &sl_sym_40, false, 3);
@@ -3212,6 +3620,7 @@ static void np_build(void)
     lv_slider_set_range(np_vol, 0, 100);
     lv_obj_add_event_cb(np_vol, np_vol_cb, LV_EVENT_VALUE_CHANGED, NULL);
     lv_obj_add_event_cb(np_vol, np_vol_touch_cb, LV_EVENT_ALL | LV_EVENT_PREPROCESS, NULL);
+    lv_obj_set_style_opa(np_vol, LV_OPA_40, LV_STATE_DISABLED);   /* Line out holds it */
     np_paint();   /* a light or true-dark theme from boot, not only after a change */
 }
 
@@ -3299,7 +3708,8 @@ static uint32_t cover_ink(const uint16_t *px, int w, int h, int stride)
     return lv_color_to_u32(c) & 0xffffff;
 }
 static void np_paint(void);
-static int np_repeat_shown = -1;          /* 0 off, 1 all, 2 one, as last painted */
+static int np_repeat_shown = -1;          /* 0 off, 1 all, 2 one, 3 A-B, as last painted */
+static int np_shuffle_shown = -1;         /* 0 off, 1 songs, 2 albums, as last painted */
 static void np_ink_set(uint32_t ink)
 {
     if (ink == np_cover_ink) return;
@@ -3391,7 +3801,7 @@ static void np_paint(void)
     }
     lv_obj_set_style_text_color(np_vol_lo, lv_color_hex(np_icon_color()), 0);
     lv_obj_set_style_text_color(np_vol_hi, lv_color_hex(np_icon_color()), 0);
-    lv_obj_remove_state(np_shuffle, LV_STATE_CHECKED);   /* np_update repaints it in the new accent */
+    np_shuffle_shown = -1;                                /* np_update repaints it in the new accent */
     np_repeat_shown = -1;                                 /* and repeat */
     bool glass = np_glass();
     lv_obj_update_flag(np_glow, LV_OBJ_FLAG_HIDDEN, !glass);
@@ -3618,6 +4028,7 @@ static void np_update(bool force)
             lyr_track(id3->path);
             np_book_buttons(audiobooks_is_book(id3->path) || sl_pod_is_episode(id3->path));
             vnl_track_changed();
+            if (global_settings.repeat_mode == REPEAT_AB) np_ab_place();   /* a cue sheet's bar: the markers on it */
             if (path_changed) { nps_pending(); nps_track_changed(); }   /* the song a slide showed, checked */
         }
     }
@@ -3650,6 +4061,8 @@ static void np_update(bool force)
         fmt_time(b, sizeof b, cl);
         label_if_changed(np_t1, b);
     }
+    if (lv_obj_has_state(np_vol, LV_STATE_DISABLED) != sl_line_out_held())
+        lv_obj_set_state(np_vol, LV_STATE_DISABLED, sl_line_out_held());   /* Line out: 100, fixed */
     if (!lv_slider_is_dragged(np_vol) && global_status.volume != np_vol_seen)
     {
         lv_slider_set_value(np_vol, volume_pct(), LV_ANIM_OFF);   /* the buttons on the side move it too */
@@ -3681,13 +4094,24 @@ static void np_update(bool force)
     else if (i > 0 && all > 0 && i <= all) snprintf(f + len, sizeof f - len, "%s%d/%d", len ? "  \xc2\xb7  " : "", i, all);
     label_if_changed(np_fmt, f);
     label_if_changed(lv_obj_get_child(np_pp, 0), is_playing() ? LV_SYMBOL_PAUSE : LV_SYMBOL_PLAY);
-    /* shuffle shows whether it is on, not only a toast when pressed */
-    bool shuffle = global_settings.playlist_shuffle;
-    if (lv_obj_has_state(np_shuffle, LV_STATE_CHECKED) != shuffle)
+    /* shuffle shows whether it is on, not only a toast when pressed;
+     * albums with a sleeve on it */
+    int shuf = sl_shuffle_state();
+    if (shuf != np_shuffle_shown)
     {
-        np_state_paint(np_shuffle, shuffle);
+        np_shuffle_shown = shuf;
+        np_state_paint(np_shuffle, shuf > 0);
+        lv_obj_t *sleeve = lv_obj_get_child(np_shuffle, 1);   /* the reverse of the disc, as repeat's "1" */
+        lv_obj_set_style_bg_color(sleeve, lv_color_hex(sl_ink_on(C_ACCENT)), 0);
+        lv_obj_set_style_bg_color(lv_obj_get_child(sleeve, 0), lv_color_hex(C_ACCENT), 0);
+        /* Classic dark: an accent ring round it, or its dark edge was lost in the black page */
+        bool ring = !np_glass() && !np_centred() && !sl_zune() && sl_theme() != 1;
+        lv_obj_set_style_border_width(sleeve, ring ? 2 : 0, 0);
+        lv_obj_set_style_border_color(sleeve, lv_color_hex(C_ACCENT), 0);
+        lv_obj_update_flag(sleeve, LV_OBJ_FLAG_HIDDEN, shuf != 2);
     }
-    int rep = global_settings.repeat_mode == REPEAT_ONE ? 2 : global_settings.repeat_mode != REPEAT_OFF ? 1 : 0;
+    int rep = global_settings.repeat_mode == REPEAT_AB ? 3 : global_settings.repeat_mode == REPEAT_ONE ? 2 :
+              global_settings.repeat_mode != REPEAT_OFF ? 1 : 0;
     if (rep != np_repeat_shown)
     {
         np_repeat_shown = rep;
@@ -3695,7 +4119,14 @@ static void np_update(bool force)
         lv_obj_t *one = lv_obj_get_child(np_repeat, 1);   /* the reverse of the disc: ink, the accent in it */
         lv_obj_set_style_bg_color(one, lv_color_hex(sl_ink_on(C_ACCENT)), 0);
         lv_obj_set_style_text_color(lv_obj_get_child(one, 0), lv_color_hex(C_ACCENT), 0);
-        lv_obj_update_flag(one, LV_OBJ_FLAG_HIDDEN, rep != 2);
+        /* Classic dark: the accent ring album shuffle's sleeve wears, or its dark edge was lost in the black page */
+        bool ring = !np_glass() && !np_centred() && !sl_zune() && sl_theme() != 1;
+        lv_obj_set_style_border_width(one, ring ? 2 : 0, 0);
+        lv_obj_set_style_border_color(one, lv_color_hex(C_ACCENT), 0);
+        lv_obj_update_flag(one, LV_OBJ_FLAG_HIDDEN, rep < 2);
+        lv_label_set_text(lv_obj_get_child(one, 0), rep == 3 ? "AB" : "1");   /* A-B: a pill */
+        lv_obj_set_size(one, rep == 3 ? (ring ? 32 : 28) : 20, 20);   /* the ring takes 2 px a side: "AB" keeps its room */
+        lv_obj_set_x(one, rep == 3 ? (ring ? 21 : 25) : 33);
     }
     np_queue_place();
 }
@@ -4180,6 +4611,7 @@ static void mini_update(void)
 static int volume_pct(void);
 static int volume_snap(int v);
 static void statusbar_update(void);
+static const struct tm *sl_clock(void);   /* one clock for the bar and the lock screen */
 #include "sloppy_lockplayer.inc"
 
 /* ----------------------------------------------------------- status bar */
@@ -4250,27 +4682,29 @@ static void statusbar_show(bool on)
     if (on) lv_obj_remove_flag(sb, LV_OBJ_FLAG_HIDDEN);
     else lv_obj_add_flag(sb, LV_OBJ_FLAG_HIDDEN);
 }
-/* Percentages round both ways, and a volume set from one lands on the
- * DAC's own half-dB grid: a slider left at 33 plays what the 33 beside it
- * says, and reads 33 again. (120 steps share 101 percentages, so a press
- * now and then keeps the number and is still a step louder.) */
+/* 0 % is the mute stop; 1-100 % travels the whole -74..0 dB range, so 1 %
+ * is about -73 dB (below the noise of anything being played) and 100 % is
+ * the same 0 dB ceiling the old curve had.  The old "top 45 %" curve put
+ * 1 % at -33 dB: audible on sensitive IEMs.
+ *
+ * The M6 attenuator has 75 steps, so a few neighbouring slider positions
+ * share a level; sloppy_volume.h states and tests what round-trip means on
+ * a grid that fine. */
+#include "sloppy_volume.h"
 static int volume_pct(void)
 {
-    int mn = sound_min(SOUND_VOLUME), mx = sound_max(SOUND_VOLUME);
-    int v = global_status.volume < mn ? mn : global_status.volume > mx ? mx : global_status.volume;
-    return mx > mn ? ((v - mn) * 100 + (mx - mn) / 2) / (mx - mn) : 0;
+    return sl_vol_pct(global_status.volume, sound_min(SOUND_VOLUME),
+                      sound_max(SOUND_VOLUME), sound_steps(SOUND_VOLUME));
 }
 static int volume_snap(int v)
 {
-    int mn = sound_min(SOUND_VOLUME), mx = sound_max(SOUND_VOLUME), st = sound_steps(SOUND_VOLUME);
-    if (v <= mn) return mn;
-    if (v >= mx) return mx;
-    return mn + (v - mn + st / 2) / st * st;
+    return sl_vol_snap(v, sound_min(SOUND_VOLUME), sound_max(SOUND_VOLUME),
+                       sound_steps(SOUND_VOLUME));
 }
 static int volume_from_pct(int pct)
 {
-    int mn = sound_min(SOUND_VOLUME), mx = sound_max(SOUND_VOLUME);
-    return volume_snap(mn + ((mx - mn) * pct + 50) / 100);
+    return sl_vol_from_pct(pct, sound_min(SOUND_VOLUME),
+                           sound_max(SOUND_VOLUME), sound_steps(SOUND_VOLUME));
 }
 static void statusbar_build(void)
 {
@@ -4334,6 +4768,30 @@ static void sb_place(void)
     }
     else lv_obj_align(sb_batt, LV_ALIGN_RIGHT_MID, -16, 0);
 }
+static const struct tm *sl_clock(void)
+{
+    static struct tm base;
+    static uint32_t base_ms, next_ms;
+    static bool started;
+    uint32_t now = sl_ms();
+    if (!started || (int32_t)(now - next_ms) >= 0)
+    {
+        base = *get_time();
+        base_ms = now;
+        next_ms = now + 60000;
+        started = true;
+        return &base;
+    }
+    /* between reads the clock advances on the tick counter, not frozen */
+    static struct tm shown;
+    shown = base;
+    time_t t = mktime(&shown);
+    if (t == (time_t)-1) return &base;
+    t += (time_t)((now - base_ms) / 1000);
+    struct tm *moved = localtime(&t);
+    if (moved) shown = *moved;
+    return &shown;
+}
 static void statusbar_update(void)
 {
     char b[32];
@@ -4346,7 +4804,7 @@ static void statusbar_update(void)
     label_if_changed(sb_vol_n, b);
     const char *vt = lv_label_get_text(sb_vol);
     lv_obj_align(sb_vol_n, LV_ALIGN_LEFT_MID, 16 + lv_text_get_width(vt, strlen(vt), sf, 0) + space, 0);
-    clock_text(b, sizeof b, get_time());
+    clock_text(b, sizeof b, sl_clock());
     label_if_changed(sb_clock, b);
     int level = battery_level();
     const char *icon = level > 80 ? LV_SYMBOL_BATTERY_FULL : level > 55 ? LV_SYMBOL_BATTERY_3 :
@@ -4832,7 +5290,11 @@ static void album_big_poll(lv_timer_t *t)
     ab->dsc.header.stride = w * 2;
     ab->dsc.data = (const uint8_t *)px;
     ab->dsc.data_size = (uint32_t)w * h * 2;
-    /* in place of what was there, faded up over it */
+    /* in place of what was there: the thumbnail it replaces goes, so the two
+     * do not stack with the small one showing through */
+    for (uint32_t i = 0; i < lv_obj_get_child_count(ab->box); i++)
+        if (lv_obj_check_type(lv_obj_get_child(ab->box, i), &lv_image_class))
+        { lv_obj_delete(lv_obj_get_child(ab->box, i)); i--; }
     lv_obj_t *img = lv_image_create(ab->box);
     lv_image_set_src(img, &ab->dsc);
     lv_obj_center(img);
@@ -4876,7 +5338,14 @@ static void album_big_wait_tick(lv_timer_t *t)
 }
 static void album_big_cover(lv_obj_t *box, int a)
 {
-    if (!sl_art_apply_scaled(box, a, lv_obj_get_style_width(box, 0)))
+    /* Beside the UI loop: this reads a 219x219 thumbnail (96 KB) off the card
+     * and scales it up to the box width, which is the largest cover read in the
+     * program.  The async form falls back to the synchronous one only when all
+     * its slots are busy, so the worst case is what used to be the only case. */
+    /* The note under the box goes only once a picture is actually attached:
+     * the async call answers "queued", and a failed job would leave it blank.
+     * sc_poll() clears non-image children at attach time instead. */
+    if (!sl_art_apply_scaled_async(box, a, lv_obj_get_style_width(box, 0)))
     {
         if (sl_art_no_cover(a) || sl_art_src(a, SL_ART_GRID)) return;   /* no cover: the placeholder, nothing to sharpen */
         struct album_big_wait *w = calloc(1, sizeof *w);
@@ -4886,8 +5355,6 @@ static void album_big_cover(lv_obj_t *box, int a)
         lv_obj_add_event_cb(box, album_big_wait_gone, LV_EVENT_DELETE, w);
         return;
     }
-    for (uint32_t i = 0; i < lv_obj_get_child_count(box); i++)            /* the note under it goes */
-        if (!lv_obj_check_type(lv_obj_get_child(box, i), &lv_image_class)) { lv_obj_delete(lv_obj_get_child(box, i)); i--; }
     struct album_big *ab = calloc(1, sizeof *ab);
     if (!ab) return;
     ab->box = box;
@@ -5005,6 +5472,7 @@ static void album_page(int a)
     lv_obj_set_style_pad_column(pl, 12, 0);
     lv_obj_set_style_pad_hor(pl, 6, 0);
     lv_obj_set_style_pad_top(pl, 4, 0);
+    if (sl_ui_rtl()) lv_obj_set_style_base_dir(pl, LV_BASE_DIR_RTL, 0);   /* Hebrew and Arabic: Play, the first, on the right */
     pill(pl, LV_SYMBOL_PLAY "  Play", true, (intptr_t)(a << 1));
     pill(pl, LV_SYMBOL_SHUFFLE "  Shuffle", false, (intptr_t)(a << 1 | 1));
 
@@ -5028,6 +5496,11 @@ static void album_caption(char *b, size_t n, const struct sl_album *al, bool yea
     if (year && al->year) snprintf(b + strlen(b), n - strlen(b), b[0] ? " \xc2\xb7 %d" : "%d", al->year);
 }
 
+/* the words under a cover read from the cover's right edge in Hebrew and Arabic */
+static void album_caption_align(lv_obj_t *l)
+{
+    if (sl_ui_rtl()) lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_RIGHT, 0);
+}
 static void album_grid(lv_obj_t *body, const int *albums, int n)
 {
     lv_obj_t *g = box(body);
@@ -5036,6 +5509,7 @@ static void album_grid(lv_obj_t *body, const int *albums, int n)
     lv_obj_set_flex_flow(g, LV_FLEX_FLOW_ROW_WRAP);
     lv_obj_set_style_pad_column(g, 14, 0);
     lv_obj_set_style_pad_row(g, 16, 0);
+    if (sl_ui_rtl()) lv_obj_set_style_base_dir(g, LV_BASE_DIR_RTL, 0);   /* Hebrew and Arabic: the first album on the right */
     int cw = (W - 28 - 14) / 2;
     for (int k = 0; k < n; k++)
     {
@@ -5052,6 +5526,7 @@ static void album_grid(lv_obj_t *body, const int *albums, int n)
         lv_obj_set_width(t, cw);
         lv_obj_set_height(t, th);
         lv_label_set_long_mode(t, LV_LABEL_LONG_DOT);
+        album_caption_align(t);
         sl_label_deep(t);
         lv_obj_set_pos(t, 0, cw + 8);
         if (b[0])
@@ -5060,6 +5535,7 @@ static void album_grid(lv_obj_t *body, const int *albums, int n)
             lv_obj_set_width(s, cw);
             lv_obj_set_height(s, sh);
             lv_label_set_long_mode(s, LV_LABEL_LONG_DOT);
+            album_caption_align(s);
             sl_label_deep(s);
             lv_obj_set_pos(s, 0, cw + 8 + th);
         }
@@ -5112,8 +5588,9 @@ static lv_obj_t *album_virtual_cell(lv_obj_t *host, int position)
     const struct sl_album *al = &sl_lib.albums[a];
     lv_obj_t *cell = box(host);
     lv_obj_set_size(cell, av_w(), av_row() - 8);
-    lv_obj_set_pos(cell, (position % av_cols()) * (av_w() + 8),
-                   (position / av_cols()) * av_row());
+    int col = position % av_cols();
+    if (sl_ui_rtl()) col = av_cols() - 1 - col;   /* Hebrew and Arabic: the first album on the right */
+    lv_obj_set_pos(cell, col * (av_w() + 8), (position / av_cols()) * av_row());
     /* picking albums takes the tap first; a hold opens the album's sheet */
     lv_obj_add_event_cb(cell, sel_cell_cb, LV_EVENT_CLICKED, (void *)(intptr_t)a);
     lv_obj_add_event_cb(cell, album_long_cb, LV_EVENT_LONG_PRESSED, (void *)(intptr_t)(a << 1 | 1));
@@ -5127,6 +5604,7 @@ static lv_obj_t *album_virtual_cell(lv_obj_t *host, int position)
         lv_obj_set_pos(title, 0, 179);
         lv_obj_set_size(title, av_w(), av_title_h());
         lv_label_set_long_mode(title, LV_LABEL_LONG_DOT);
+        album_caption_align(title);
         sl_label_deep(title);
         if (av_artist_h())
         {
@@ -5134,6 +5612,7 @@ static lv_obj_t *album_virtual_cell(lv_obj_t *host, int position)
             lv_obj_set_pos(artist, 0, 179 + av_title_h() + 5);
             lv_obj_set_size(artist, av_w(), av_artist_h());
             lv_label_set_long_mode(artist, LV_LABEL_LONG_DOT);
+            album_caption_align(artist);
             sl_label_deep(artist);
         }
     }
@@ -5537,6 +6016,29 @@ static void lib_empty(lv_obj_t *body, const char *what)
  * offers nothing that would only fail */
 static void sl_wireless_gone(lv_obj_t *body, int icon, const char *what)
 {
+#if defined(FIIO_M6_LINUX)
+    /* The M6's radio is a Samsung SCSC combo behind /dev/scsc_h4_0 and scsc_wlan,
+     * not an AIC chip. Naming the wrong chip sent bug reports at hardware this
+     * player does not have, so say what the board actually carries. */
+    const char *body_text =
+        "This build has no audio backend for this player's radio. Wi-Fi and Bluetooth "
+        "stay independent of each other. Everything else works.";
+    const char *chip = "Chip: Samsung SCSC (Exynos combo)";
+    /* Bluetooth is a different answer on this board. The radio is there: the
+     * combo firmware loads, /dev/scsc_h4_0 is owned by bluetooth, and the
+     * vendor's own stack ships as bluetooth.default.so -- but it is loaded by
+     * system_server, which this player stops to own the panel, and the kernel
+     * offers no standalone H4 client. So the hardware exists and nothing drives
+     * it: say that, not "no radio" (which was wrong) and not "no backend". */
+    if (icon == IC_BLUETOOTH) {
+        body_text = "Bluetooth is not driven on this player yet. The radio is "
+                    "present; the driver for it is part of the Android stack this "
+                    "player does not run. Listening is by wire for now.";
+        chip = "Radio: Samsung SCSC combo \xc2\xb7 driver not exposed";
+    }
+    lv_obj_t *c = sl_empty(body, icon, 96, what, body_text, 56);
+    lv_obj_t *n = text(body, chip, &ss_regular_16, C_DIM);
+#else
     /* no driver on this system (a boot menu built on 1.6), or HiBy 2.0's
      * failed to load at boot */
     lv_obj_t *c = sl_empty(body, icon, 96, what, sl_net_aic_state() == 0 ?
@@ -5545,6 +6047,7 @@ static void sl_wireless_gone(lv_obj_t *body, int icon, const char *what)
     char b[96];
     snprintf(b, sizeof b, "%s: AIC8800D40 \xc2\xb7 %s", sl_tr("Chip"), sl_net_soc_name(sl_net_soc_id()));
     lv_obj_t *n = text(body, b, &ss_regular_16, C_DIM);
+#endif
     lv_obj_set_width(n, lv_pct(100));
     lv_obj_set_style_text_align(n, LV_TEXT_ALIGN_CENTER, 0);
     lv_obj_set_style_margin_top(n, SL_INSET, 0);
@@ -5652,7 +6155,7 @@ static int az_song_first(struct az_state *r)
 static void tile_cb(lv_event_t *e);
 /* Every song: Play all and Shuffle in the header, the count and the order
  * over the list. */
-#define songs_sort global_settings.sloppy_songs_sort   /* 0 title A-Z, 1 title Z-A, 2 newest first */
+#define songs_sort global_settings.sloppy_songs_sort   /* 0 title A-Z, 1 title Z-A, 2 newest first, 3 the most stars first */
 static int cmp_song_added(const void *a, const void *b)
 {
     uint32_t x = sl_lib.tracks[*(const int *)a].added, y = sl_lib.tracks[*(const int *)b].added;
@@ -5669,8 +6172,8 @@ static void songs_sort_pick(int k)
 static void songs_sort_cb(lv_event_t *e)
 {
     (void)e;
-    static const char *const names[] = { "A to Z", "Z to A", "Recently added" };
-    sort_sheet(names, 3, songs_sort, songs_sort_pick);
+    static const char *const names[] = { "A to Z", "Z to A", "Recently added", "Top rated" };
+    sort_sheet(names, 4, songs_sort, songs_sort_pick);
 }
 static void songs_page(void) { songs_page_at(false); }
 /* The order a list is in, as a button: lines that step down beside its
@@ -5758,6 +6261,15 @@ static void added_name(int g, char *lab, char *big)
     snprintf(lab, 8, "%02d", -g % 100);   /* '26 */
     snprintf(big, 12, "%d", -g);
 }
+/* by stars: five first, the songs with none last, each run in A-Z; the
+ * stars of each row are kept behind the list (rt_song_order) */
+static int *rt_song_order(const int *by_title, int n);   /* sloppy_taste.inc */
+static int songs_rated_group(int i) { return 5 - ((const unsigned char *)(songs_rail_list + songs_rail_n))[i]; }
+static void rated_name(int g, char *lab, char *big)
+{
+    snprintf(lab, 8, "%d", 5 - g);
+    strlcpy(big, lab, 12);
+}
 static void songs_page_at(bool replace)
 {
     lv_obj_t *p, *body = page_new("Songs", &p);
@@ -5765,7 +6277,9 @@ static void songs_page_at(bool replace)
     if (!n) lib_empty(body, "No songs in your library yet.");
     /* any order but A-Z is a list of its own, played from the row tapped */
     int *order = NULL;
-    if (songs_sort && n && (order = malloc(n * sizeof *order)))
+    if (songs_sort < 0 || songs_sort > 3) songs_sort = 0;
+    if (songs_sort == 3 && n) order = rt_song_order(sl_lib.songs_by_title, n);
+    else if (songs_sort && n && (order = malloc(n * sizeof *order)))
     {
         for (int i = 0; i < n; i++) order[i] = sl_lib.songs_by_title[songs_sort == 1 ? n - 1 - i : i];
         if (songs_sort == 2) qsort(order, n, sizeof *order, cmp_song_added);
@@ -5776,8 +6290,8 @@ static void songs_page_at(bool replace)
         /* the count, and the order beside it */
         char num[16], b[64];
         snprintf(b, sizeof b, sl_tr(n == 1 ? "%s SONG" : "%s SONGS"), sl_fmt_count(num, sizeof num, n));
-        static const char *const names[] = { "A to Z", "Z to A", "Recently added" };
-        count_row(body, b, names[songs_sort % 3], songs_sort_cb);
+        static const char *const names[] = { "A to Z", "Z to A", "Recently added", "Top rated" };
+        count_row(body, b, names[songs_sort], songs_sort_cb);
     }
     struct song_list_view *v = song_list(body, order ? order : sl_lib.songs_by_title, n, order ? SL_LIST_CUSTOM : -1);
     if (v)
@@ -5785,8 +6299,9 @@ static void songs_page_at(bool replace)
         v->owned = order;
         struct az_state *r = !order ? az_rail(p, body, n, az_song_key, az_song_jump, v)
                            : (songs_rail_list = order, songs_rail_n = n,
-                              az_rail_by(p, body, n, az_song_jump, v, songs_sort == 1 ? songs_za_group : songs_added_group,
-                                         songs_sort == 1 ? letter_name : added_name));
+                              az_rail_by(p, body, n, az_song_jump, v,
+                                         songs_sort == 1 ? songs_za_group : songs_sort == 3 ? songs_rated_group : songs_added_group,
+                                         songs_sort == 1 ? letter_name : songs_sort == 3 ? rated_name : added_name));
         if (r) { r->first = az_song_first; az_here(r); lv_obj_set_style_pad_right(body, AZ_PAD, 0); }
         else sl_scroll_indicator(body);   /* one group (every song added the same year): a scroll bar */
         /* Play all, Shuffle and the play menu in the header, as on Albums and Artists */
@@ -5814,6 +6329,9 @@ static void shortcuts_page(void);
 static void time_power_page(void);
 static void lyrics_color_page(void);
 static void sl_wifi_page(void);
+#if defined(FIIO_M6_LINUX)
+static void sl_wifi_cmd(const char *arg);
+#endif
 static void language_page(void);
 static void text_size_page(void);
 static void keyboards_page(void);
@@ -5984,11 +6502,13 @@ static lv_obj_t *gv_cell(struct grid_view *v, int k)
     int th = lv_font_get_line_height(&ss_semibold_18) + 2, sh = lv_font_get_line_height(&ss_regular_16) + 1;
     lv_obj_set_size(cell, v->cw, v->pitch - 16);
     int col = (k < v->split ? k : k - v->split) % 2;
+    if (sl_ui_rtl()) col = 1 - col;      /* Hebrew and Arabic: the first album on the right */
     lv_obj_set_pos(cell, col * (v->cw + 14), gv_y(v, k));
     album_badge(cover(cell, a, v->cw, true), a);
     lv_obj_t *t = text(cell, al->title, &ss_semibold_18, 0xffffff);
     lv_obj_set_size(t, v->cw, th);
     lv_label_set_long_mode(t, LV_LABEL_LONG_DOT);
+    album_caption_align(t);
     sl_label_deep(t);
     lv_obj_set_pos(t, 0, v->cw + 8);
     if (b[0])
@@ -5996,6 +6516,7 @@ static lv_obj_t *gv_cell(struct grid_view *v, int k)
         lv_obj_t *s = text(cell, b, &ss_regular_16, C_SUB);
         lv_obj_set_size(s, v->cw, sh);
         lv_label_set_long_mode(s, LV_LABEL_LONG_DOT);
+        album_caption_align(s);
         sl_label_deep(s);
         lv_obj_set_pos(s, 0, v->cw + 8 + th);
     }
@@ -6069,22 +6590,307 @@ static void play_pair(lv_obj_t *body, lv_event_cb_t cb, intptr_t v, int top)
     lv_obj_set_style_pad_column(pl, 12, 0);
     lv_obj_set_style_pad_hor(pl, 6, 0);
     lv_obj_set_style_pad_top(pl, top, 0);
+    if (sl_ui_rtl()) lv_obj_set_style_base_dir(pl, LV_BASE_DIR_RTL, 0);   /* Hebrew and Arabic: Play, the first, on the right */
     lv_obj_t *play = pill(pl, LV_SYMBOL_PLAY "  Play", true, 0), *shuf = pill(pl, LV_SYMBOL_SHUFFLE "  Shuffle", false, 0);
     lv_obj_remove_event_cb(play, pill_cb);
     lv_obj_remove_event_cb(shuf, pill_cb);
     on_click(play, cb, (void *)(v << 1));
     on_click(shuf, cb, (void *)(v << 1 | 1));
 }
+/* a count and its word as one: no-break spaces, so a narrow line breaks
+ * only at the dots (in Hebrew "58 דק'" had left דק' alone on a line) */
+static const char *amount_kept(const char *s, char *b, size_t n)
+{
+    size_t k = 0;
+    for (; *s && k + 3 <= n; s++)
+    {
+        if (*s == ' ') { b[k++] = '\xc2'; b[k++] = '\xa0'; }
+        else b[k++] = *s;
+    }
+    b[k] = '\0';
+    return b;
+}
 /* how much there is: "12 albums · 140 songs · 610 min" */
-static void amount_line(lv_obj_t *body, int albums, const int *tracks, int n_tracks)
+static lv_obj_t *amount_line(lv_obj_t *body, int albums, const int *tracks, int n_tracks)
 {
     long long ms = 0;   /* 32 bits on the R1: past 596 hours it went negative */
     for (int i = 0; i < n_tracks; i++) ms += sl_lib.tracks[tracks[i]].len;
-    char label[128], a1[40], a2[40], a3[32];
-    snprintf(label, sizeof label, "%s \xc2\xb7 %s \xc2\xb7 %s", sl_count(a1, sizeof a1, albums, "%s album", "%s albums"),
-             sl_count(a2, sizeof a2, n_tracks, "%s song", "%s songs"), sl_count(a3, sizeof a3, (int)(ms / 60000), "%s min", "%s min"));
+    char label[160], a1[40], a2[40], a3[32], k1[60], k2[60], k3[48];
+    snprintf(label, sizeof label, "%s \xc2\xb7 %s \xc2\xb7 %s",
+             amount_kept(sl_count(a1, sizeof a1, albums, "%s album", "%s albums"), k1, sizeof k1),
+             amount_kept(sl_count(a2, sizeof a2, n_tracks, "%s song", "%s songs"), k2, sizeof k2),
+             amount_kept(sl_count(a3, sizeof a3, (int)(ms / 60000), "%s min", "%s min"), k3, sizeof k3));
     lv_obj_t *m = text(body, label, &ss_regular_18, C_SUB);
-    lv_obj_set_style_pad_left(m, 6, 0);
+    lv_obj_set_width(m, lv_pct(100));   /* the whole width: Hebrew and Arabic read it from the right edge */
+    lv_obj_set_style_pad_hor(m, 6, 0);
+    return m;
+}
+
+/* ------------------------------------------------------ An artist's photo */
+/* Their photo at the top of their page when a folder of theirs has one
+ * (artist.jpg; folder.jpg or cover.jpg in their own folder), made on a
+ * thread and kept on the card (sloppy_art.c). No photo, and the page is
+ * as it always was: nothing is made until one comes. */
+/* the look it takes: 0 beside the amount line, 1 centred over it (as an
+ * album's cover is over its words), 2 across the top, behind it */
+static int artist_photo_look = 1;
+/* a name as photo folders are matched: folded as search folds it, a
+ * leading "the " and ASCII spaces and punctuation left out ("AC_DC" is
+ * "AC/DC", "beatles" is "The Beatles"); len bytes of s */
+static int artist_fold(const char *s, int len, char *out, int cap)
+{
+    const unsigned char *p = (const unsigned char *)s, *e = p + len;
+    int n = 0;
+    if (len > 4 && !strncasecmp(s, "the ", 4)) p += 4;
+    while (p < e && *p)
+    {
+        unsigned char f[4];
+        int fl;
+        p += sl_q_fold_char(p, f, &fl);
+        if (fl == 1 && f[0] < 0x80 && !isalnum(f[0])) continue;
+        if (n + fl >= cap) break;
+        memcpy(out + n, f, (size_t)fl);
+        n += fl;
+    }
+    out[n] = '\0';
+    return n;
+}
+/* a disc's folder: "CD1", "CD 2", "Disc 1", "Disk2" */
+static bool artist_disc_dir(const char *s, int len)
+{
+    int k = len > 4 && (!strncasecmp(s, "disc", 4) || !strncasecmp(s, "disk", 4)) ? 4 : len > 2 && !strncasecmp(s, "cd", 2) ? 2 : 0;
+    if (!k) return false;
+    while (k < len && (s[k] == ' ' || s[k] == '_' || s[k] == '-')) k++;
+    if (k == len) return false;
+    while (k < len && isdigit((unsigned char)s[k])) k++;
+    return k == len;
+}
+/* where the last name in p[0, end) starts */
+static int artist_last(const char *p, int end)
+{
+    while (end > 0 && p[end - 1] != '/') end--;
+    return end;
+}
+/* a folder as the first len bytes of sl_lib.dirs[d] */
+struct artist_at { int d, len; };
+static bool artist_at_has(const struct artist_at *l, int n, int d, int len)
+{
+    for (int i = 0; i < n; i++)
+        if (l[i].len == len && !strncmp(sl_lib.dirs[l[i].d], sl_lib.dirs[d], (size_t)len)) return true;
+    return false;
+}
+/* Where an artist's photo may be, from the library alone (no card reads):
+ * the folders of their first 64 albums (an album's first song's; a disc's
+ * folder's parent). A parent named for the artist is their own folder,
+ * where folder.* and cover.* count too; an album folder named for them
+ * (songs straight in Artist/), or else the first two album folders, count
+ * for artist.* alone. A library root (Music/) or a genre's folder is never
+ * theirs: its name isn't. Their own folders first, SL_ARTIST_DIRS at
+ * most; the folded name's hash in *key. */
+static int artist_dirs(const char *name, const int *albums, int n, char dirs[][MAX_PATH], bool *own, uint32_t *key)
+{
+    char want[96], got[96];
+    struct artist_at mine[SL_ARTIST_DIRS], named[SL_ARTIST_DIRS], plain[2];
+    int wl = artist_fold(name, (int)strlen(name), want, sizeof want), nm = 0, nn = 0, np = 0, k = 0;
+    if (!wl) return 0;
+    *key = 2166136261u;
+    for (int i = 0; i < wl; i++) *key = (*key ^ (unsigned char)want[i]) * 16777619u;
+    for (int i = 0; i < n && i < 64; i++)
+    {
+        const struct sl_album *al = &sl_lib.albums[albums[i]];
+        if (al->n_tracks <= 0 || !sl_lib.tracks[al->tracks[0]].file) continue;
+        int d = (int)sl_lib.tracks[al->tracks[0]].dir;
+        const char *p = sl_lib.dirs[d];
+        int end = (int)strlen(p) - 1, s;   /* the album folder's name is p[s, end) */
+        if (end <= 0) continue;
+        s = artist_last(p, end);
+        if (s > 1 && artist_disc_dir(p + s, end - s)) { end = s - 1; s = artist_last(p, end); }
+        int ps = s > 1 ? artist_last(p, s - 1) : 0;   /* and its parent's p[ps, s - 1) */
+        if (s > 1 && artist_fold(p + ps, s - 1 - ps, got, sizeof got) == wl && !memcmp(got, want, (size_t)wl))
+        {
+            if (nm < SL_ARTIST_DIRS && !artist_at_has(mine, nm, d, s)) mine[nm++] = (struct artist_at){ d, s };
+        }
+        else if (artist_fold(p + s, end - s, got, sizeof got) == wl && !memcmp(got, want, (size_t)wl))
+        {
+            if (nn < SL_ARTIST_DIRS && !artist_at_has(named, nn, d, end + 1)) named[nn++] = (struct artist_at){ d, end + 1 };
+        }
+        else if (np < 2 && !artist_at_has(plain, np, d, end + 1)) plain[np++] = (struct artist_at){ d, end + 1 };
+    }
+    if (nm || nn) np = 0;
+    for (int i = 0; i < nm + nn + np && k < SL_ARTIST_DIRS; i++)
+    {
+        const struct artist_at *a = i < nm ? &mine[i] : i < nm + nn ? &named[i - nm] : &plain[i - nm - nn];
+        int len = a->len < MAX_PATH ? a->len : MAX_PATH - 1;
+        memcpy(dirs[k], sl_lib.dirs[a->d], (size_t)len);
+        dirs[k][len] = '\0';
+        own[k++] = i < nm;
+    }
+    return k;
+}
+/* the page's photo: asked for on opening, its pixels the page's own and
+ * freed with it */
+struct artist_photo {
+    lv_obj_t *body, *amount;
+    lv_timer_t *timer;
+    lv_image_dsc_t dsc;
+    uint8_t *px;
+    uint32_t key, born;
+    int n, w, h, shape, tries;
+    bool started;                        /* a job of ours is with the thread */
+    bool own[SL_ARTIST_DIRS];
+    char dirs[SL_ARTIST_DIRS][MAX_PATH];
+};
+static void artist_photo_gone(lv_event_t *e)
+{
+    struct artist_photo *ap = lv_event_get_user_data(e);
+    if (ap->timer) lv_timer_delete(ap->timer);
+    if (ap->started) sl_artist_photo_drop(ap->key);
+    if (ap->px) { lv_image_cache_drop(&ap->dsc); free(ap->px); }
+    free(ap);
+}
+static void artist_photo_fade(void *o, int32_t v) { lv_obj_set_style_opa(o, (lv_opa_t)v, 0); }
+static void artist_photo_grow(void *o, int32_t v) { lv_obj_set_height(o, v); }
+static int artist_photo_ask(struct artist_photo *ap)
+{
+    const char *d[SL_ARTIST_DIRS];
+    for (int i = 0; i < ap->n; i++) d[i] = ap->dirs[i];
+    int r = sl_artist_photo_start(ap->key, d, ap->own, ap->n, ap->w, ap->h, ap->shape);
+    ap->started = r == SL_PIC_STARTED;
+    return r;
+}
+/* The photo on the page: at once while the page slides in (a kept one
+ * comes in a few frames); later (the first visit decodes it) grown into
+ * place and faded up, so what is under it moves rather than jumps, or,
+ * scrolled down by then, put above with what is in view left where it is */
+static void artist_photo_show(struct artist_photo *ap, uint8_t *px, int w, int h)
+{
+    ap->px = px;
+    memset(&ap->dsc, 0, sizeof ap->dsc);
+    ap->dsc.header.magic = LV_IMAGE_HEADER_MAGIC;
+    ap->dsc.header.cf = LV_COLOR_FORMAT_RGB565A8;
+    ap->dsc.header.w = w;
+    ap->dsc.header.h = h;
+    ap->dsc.header.stride = w * 2;
+    ap->dsc.data = px;
+    ap->dsc.data_size = (uint32_t)w * h * 3;
+    lv_obj_t *m = ap->amount, *last = lv_obj_get_child(ap->body, -1);
+    int was = lv_obj_get_y(last);
+    lv_obj_t *hold = box(ap->body);
+    lv_obj_move_to_index(hold, 0);
+    lv_obj_t *img = lv_image_create(hold);
+    lv_image_set_src(img, &ap->dsc);
+    lv_obj_add_flag(img, LV_OBJ_FLAG_EVENT_BUBBLE);
+    if (artist_photo_look == 0)
+    {
+        /* beside the amount line, at the reading edge */
+        lv_obj_set_size(hold, lv_pct(100), LV_SIZE_CONTENT);
+        lv_obj_set_flex_flow(hold, LV_FLEX_FLOW_ROW);
+        lv_obj_set_flex_align(hold, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+        lv_obj_set_style_pad_column(hold, 16, 0);
+        lv_obj_set_style_pad_hor(hold, 6, 0);
+        lv_obj_set_style_pad_ver(hold, 6, 0);
+        if (sl_ui_rtl()) lv_obj_set_style_base_dir(hold, LV_BASE_DIR_RTL, 0);
+        lv_obj_set_parent(m, hold);
+        lv_obj_set_style_pad_hor(m, 0, 0);
+        lv_obj_set_flex_grow(m, 1);
+        lv_label_set_long_mode(m, LV_LABEL_LONG_WRAP);
+    }
+    else if (artist_photo_look == 1)
+    {
+        /* centred over it, as an album's cover is over its words */
+        lv_obj_set_size(hold, lv_pct(100), h + 12 + 14);
+        lv_obj_align(img, LV_ALIGN_TOP_MID, 0, 12);
+        lv_obj_set_width(m, lv_pct(100));
+        lv_obj_set_style_pad_hor(m, 6, 0);
+        lv_obj_set_style_text_align(m, LV_TEXT_ALIGN_CENTER, 0);
+    }
+    else
+    {
+        /* across the top edge to edge (the body is inset), fading into
+         * the page under the amount line */
+        lv_obj_set_size(hold, W, h);
+        lv_obj_set_style_translate_x(hold, -SL_GUTTER, 0);
+        lv_obj_set_style_margin_top(hold, -SL_SP_XS, 0);
+        lv_obj_set_style_margin_bottom(hold, 6, 0);
+        /* the photo's own alpha falls from a third of the way down to none at its foot, so it
+         * meets whatever the page is: a box of the page's colour over it drew a line at its foot
+         * in light, and its gradient stepped in stripes; a 4x4 dither, a step either way, breaks them */
+        static const int8_t dith[4][4] = { { -8, 0, -6, 2 }, { 4, -4, 6, -2 }, { -5, 3, -7, 1 }, { 7, -1, 5, -3 } };
+        uint8_t *a = px + (size_t)w * h * 2;
+        int y0 = h / 3;
+        for (int y = y0; y < h; y++)
+            for (int x = 0; x < w; x++)
+            {
+                int v = 255 * (h - 1 - y) / (h - 1 - y0) + (y < h - 1 ? dith[y & 3][x & 3] : 0);
+                a[(size_t)y * w + x] = (uint8_t)LV_CLAMP(0, v, 255);
+            }
+        lv_obj_set_parent(m, hold);
+        lv_obj_set_width(m, W - 2 * SL_GUTTER);
+        lv_obj_set_style_pad_hor(m, 6, 0);
+        lv_obj_set_style_text_color(m, lv_color_hex(C_TEXT), 0);
+        lv_obj_set_style_text_align(m, sl_ui_rtl() ? LV_TEXT_ALIGN_RIGHT : LV_TEXT_ALIGN_LEFT, 0);
+        lv_obj_align(m, LV_ALIGN_BOTTOM_MID, 0, -10);
+    }
+    lv_obj_update_layout(ap->body);
+    if (lv_tick_elaps(ap->born) <= SL_T_PAGE) return;   /* it slides in with the page */
+    if (lv_obj_get_scroll_y(ap->body) > 0)
+    {
+        lv_obj_scroll_by(ap->body, 0, was - lv_obj_get_y(last), LV_ANIM_OFF);
+        return;
+    }
+    int full = lv_obj_get_height(hold);
+    lv_obj_set_height(hold, 0);
+    lv_anim_t an;
+    lv_anim_init(&an);
+    lv_anim_set_var(&an, hold);
+    lv_anim_set_values(&an, 0, full);
+    lv_anim_set_duration(&an, SL_T_SLOW);
+    lv_anim_set_path_cb(&an, lv_anim_path_ease_out);
+    lv_anim_set_exec_cb(&an, artist_photo_grow);
+    lv_anim_start(&an);
+    lv_anim_set_var(&an, img);
+    lv_anim_set_values(&an, LV_OPA_TRANSP, LV_OPA_COVER);
+    lv_anim_set_exec_cb(&an, artist_photo_fade);
+    lv_anim_start(&an);
+}
+static void artist_photo_poll(lv_timer_t *t)
+{
+    struct artist_photo *ap = lv_timer_get_user_data(t);
+    uint8_t *px = NULL;
+    int w = 0, h = 0, got;
+    if (ap->started) got = sl_artist_photo_poll(ap->key, &px, &w, &h);
+    else
+    {
+        int r = artist_photo_ask(ap);   /* busy with another artist's: asked again */
+        got = r == SL_PIC_STARTED || r == SL_PIC_BUSY ? 0 : -1;
+    }
+    if (got == 0 && ++ap->tries < 600) return;   /* for up to 30 s */
+    lv_timer_delete(t);
+    ap->timer = NULL;
+    if (got == 0 && ap->started) sl_artist_photo_drop(ap->key);
+    ap->started = false;
+    if (got == 1) artist_photo_show(ap, px, w, h);
+}
+/* the photo of the artist name, from the folders of albums[0..n), over
+ * (or beside) the page's amount line once it comes */
+static void artist_photo(lv_obj_t *body, lv_obj_t *amount, const char *name, const int *albums, int n)
+{
+    struct artist_photo *ap = calloc(1, sizeof *ap);
+    if (!ap) return;
+    ap->n = artist_dirs(name, albums, n, ap->dirs, ap->own, &ap->key);
+    if (!ap->n) { free(ap); return; }
+    ap->body = body;
+    ap->amount = amount;
+    ap->born = lv_tick_get();
+    ap->w = artist_photo_look == 2 ? W : artist_photo_look == 0 ? 104 : 176;
+    ap->h = artist_photo_look == 2 ? 240 : ap->w;
+    /* round, but square in Zule, whose corners are all square; across
+     * the top, dimmed when bright where the words on it are light */
+    ap->shape = artist_photo_look == 2 ? (sl_theme() == 1 ? SL_ARTIST_PLAIN : SL_ARTIST_DIMMED)
+              : sl_zune() ? SL_ARTIST_PLAIN : SL_ARTIST_ROUND;
+    artist_photo_ask(ap);
+    ap->timer = lv_timer_create(artist_photo_poll, 50, ap);
+    lv_obj_add_event_cb(body, artist_photo_gone, LV_EVENT_DELETE, ap);
 }
 
 /* ------------------------------------------------------- Album artists */
@@ -6128,8 +6934,9 @@ static void artist_page(int k0)
     const char *name = sl_lib.albums[sl_lib.albums_by_artist[k0]].artist;
     lv_obj_t *p, *body = page_new(name, &p);
     int *tracks, total = albums_tracks(sl_lib.albums_by_artist + k0, n, &tracks);
-    amount_line(body, n, tracks, total);
+    lv_obj_t *m = amount_line(body, n, tracks, total);
     free(tracks);
+    artist_photo(body, m, name, sl_lib.albums_by_artist + k0, n);
     play_pair(body, artist_play_cb, k0, 10);
     section(body, "ALBUMS");
     int *list = malloc((size_t)n * sizeof *list);
@@ -6224,8 +7031,9 @@ static void tartist_page(int id)
     if (!tg_ready() || id < 0 || id >= tgx.n) return;
     lv_obj_t *p, *body = page_new(TG_NAME(id), &p);
     int *l, n = tg_artist_tracks(id, &l), albums = tg_albums_of(id), mine = tgx.mine[id];
-    amount_line(body, albums, l, n);
+    lv_obj_t *m = amount_line(body, albums, l, n);
     free(l);
+    artist_photo(body, m, TG_NAME(id), tgx.alb + tgx.first[id], mine);   /* their own albums' folders, not those they appear on */
     play_pair(body, tartist_play_cb, id, 10);
     section(body, mine ? "ALBUMS" : "APPEARS ON");
     int *list = malloc((size_t)(albums ? albums : 1) * sizeof *list);
@@ -6842,6 +7650,16 @@ static void home_rush_start(lv_anim_t *a)
     dy = LV_CLAMP(-H, dy, H);
     lv_anim_set_user_data(a, (void *)(intptr_t)((dx << 16) | (dy & 0xffff)));
 }
+/* The end is set here too. LVGL skips an animation's step when the list of
+ * animations changed while it was starting; a tile whose whole arrival fell
+ * inside one long pass (a first start after an install) then never got its
+ * last step and stayed see-through: the Settings card as a bare skull. */
+static void home_rush_done(lv_anim_t *a)
+{
+    lv_obj_set_style_translate_x(a->var, 0, 0);
+    lv_obj_set_style_translate_y(a->var, 0, 0);
+    lv_obj_set_style_opa(a->var, LV_OPA_COVER, 0);
+}
 static void home_rush_in(lv_obj_t *tile, unsigned delay)
 {
     lv_anim_t a;
@@ -6853,6 +7671,7 @@ static void home_rush_in(lv_obj_t *tile, unsigned delay)
     motion_decel(&a);
     lv_anim_set_start_cb(&a, home_rush_start);
     lv_anim_set_custom_exec_cb(&a, home_rush_step);   /* early: hidden while it waits */
+    lv_anim_set_completed_cb(&a, home_rush_done);
     lv_anim_start(&a);
 }
 
@@ -6926,21 +7745,51 @@ static void home_cell(lv_obj_t *grid, const char *sym, int icon, const char *lab
     lv_obj_t *l = text(c, label, &ss_semibold_21, 0xffffff);
     lv_obj_set_width(l, lv_pct(100));
     lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_CENTER, 0);
+    sl_fit_now(l, HOME_CARD_W - 2 * SL_INSET);   /* a smaller step, not "Playlists" cut short (Hebrew at the largest text) */
     label_lines(l, 1);
     on_click(c, tile_cb, (void *)(intptr_t)k);
     unsigned delay = home_intro_ms + (unsigned)(row * 30 + col * 15);
     home_rush_in(c, delay);
     home_icon_rise(ic, delay + 60);
 }
+/* the six names in one size: the smallest any of them stepped down to */
+static lv_obj_t *home_cell_name(lv_obj_t *c)
+{
+    for (uint32_t i = 0; i < lv_obj_get_child_count(c); i++)
+        if (lv_obj_check_type(lv_obj_get_child(c, i), &lv_label_class)) return lv_obj_get_child(c, i);
+    return NULL;
+}
+static void home_cells_even(lv_obj_t *g)
+{
+    int least = sl_text_step;
+    for (uint32_t i = 1; i < lv_obj_get_child_count(g); i++)   /* after Music */
+    {
+        lv_obj_t *l = home_cell_name(lv_obj_get_child(g, i));
+        for (int s = 0; l && s < least; s++)
+            if (sl_fonts[s][3] == lv_obj_get_style_text_font(l, 0)) least = s;
+    }
+    if (least == sl_text_step) return;
+    for (uint32_t i = 1; i < lv_obj_get_child_count(g); i++)
+    {
+        lv_obj_t *l = home_cell_name(lv_obj_get_child(g, i));
+        if (!l || lv_obj_get_style_text_font(l, 0) == sl_fonts[least][3]) continue;
+        lv_obj_set_style_text_font(l, sl_fonts[least][3], 0);
+        label_lines(l, 1);
+    }
+}
 static void home_shuffle_cb(lv_event_t *e) { (void)e; action(ACT_SHUFFLE); }
 /* Music, wide: its icon, what the library holds, and Shuffle all */
-static void home_music_card(lv_obj_t *grid)
+/* The Music card says what the library holds. At a start the home screen
+ * is drawn before the library is read, so the card is filled again when
+ * the count it shows is no longer the library's (home_music_poll): it said
+ * "Tap to find your music" with 4,252 songs on the card, and had no
+ * shuffle button, until something else built the home screen again. */
+static lv_obj_t *home_music_c;
+static int home_music_n;
+static void home_music_gone(lv_event_t *e) { if (lv_event_get_target(e) == home_music_c) home_music_c = NULL; }
+static lv_obj_t *home_music_fill(lv_obj_t *c)
 {
-    lv_obj_t *c = home_card(grid, W - 2 * SL_GUTTER);
-    home_card_wall(c);
-    lv_obj_set_flex_flow(c, LV_FLEX_FLOW_ROW);
-    lv_obj_set_flex_align(c, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-    lv_obj_set_style_pad_column(c, SL_GUTTER + 2, 0);
+    home_music_n = sl_lib.n_tracks;
     lv_obj_t *ic = lit_square(c, 0x4487a7, 64);   /* child 0, as every card */
     lv_obj_center(text_light(ic, LV_SYMBOL_AUDIO, &sl_sym_40));
     lv_obj_t *words = box(c);
@@ -6999,9 +7848,28 @@ static void home_music_card(lv_obj_t *grid)
         on_click(s, home_shuffle_cb, NULL);
         lv_obj_remove_flag(s, LV_OBJ_FLAG_EVENT_BUBBLE);   /* its own tap, not the card's */
     }
+    return ic;
+}
+static void home_music_card(lv_obj_t *grid)
+{
+    lv_obj_t *c = home_card(grid, W - 2 * SL_GUTTER);
+    home_card_wall(c);
+    lv_obj_set_flex_flow(c, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(c, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_column(c, SL_GUTTER + 2, 0);
+    home_music_c = c;
+    lv_obj_add_event_cb(c, home_music_gone, LV_EVENT_DELETE, NULL);
+    lv_obj_t *ic = home_music_fill(c);
     on_click(c, tile_cb, (void *)(intptr_t)ACT_MUSIC);
     home_rush_in(c, home_intro_ms);
     home_icon_rise(ic, home_intro_ms + 60);
+}
+/* the library has come, or changed, since the card was filled: its words again, in place */
+static void home_music_poll(void)
+{
+    if (!home_music_c || home_music_n == sl_lib.n_tracks || lib_state == SL_LIB_LOADING || lv_anim_count_running()) return;
+    lv_obj_clean(home_music_c);
+    home_music_fill(home_music_c);
 }
 #include "sloppy_refresh.inc"
 static int hist_recent_albums(int *albums, int max);
@@ -7010,7 +7878,7 @@ static void appearance_reload_soon(bool settings_only);
  * in the order the user put them (Arrange apps and games), kept in apps.txt
  * as their places in ha_defs; one added since comes at the end. */
 #define HA_FILE ROCKBOX_DIR "/sloppy/apps.txt"
-#define HA_N 20
+#define HA_N SL_APPS_N
 static const struct { const char *name, *sub; int act, icon; uint32_t tint; } ha_defs[HA_N] = {
     { "Files", "Every folder on the card", ACT_FILES, IC_FILES, 0xa88a5c },
     { "Tamagotchi", "A little friend, always growing", ACT_PET, IC_PET, 0xb57c8f },
@@ -7028,12 +7896,13 @@ static const struct { const char *name, *sub; int act, icon; uint32_t tint; } ha
     { "Chess", "Play the computer or a friend", ACT_CHESS, IC_CHESS, 0x8a6a4a },
     { "Clicker", "Count anything, one tap at a time", ACT_CLICKER, IC_CLICKER, 0x4e9e8f },
     { "Metronome", "Keep time, 30 to 250 beats a minute", ACT_METRONOME, IC_METRONOME, 0xc4794a },
-    { "Arcade", "Game Boy games from your card, and Doom", ACT_ARCADE, IC_CARTRIDGE, 0x7a5bd6 },
+    { "Arcade", "Game Boy and NES games from your card, and Doom", ACT_ARCADE, IC_CARTRIDGE, 0x7a5bd6 },
     { "Spectrum", "Full screen, sideways", ACT_SPECTRUM, IC_SPECTRUM, 0x8a4fc9 },
     { "Visualizer", "Your music, painting the screen", ACT_VISUALIZER, IC_VISUALIZER, 0x4b6fd6 },
     { "Spacey Lines", "Draw into a spinning tunnel", ACT_SPACEY, IC_SPACEY, 0xb5568a },
 };
 static uint8_t ha_order[HA_N];
+static bool ha_hidden[HA_N];              /* kept off the home screen (Arrange apps and games); still in the Playroom and search */
 static bool ha_read, ha_dirty;
 static lv_obj_t *ha_body;               /* the home's list, its rows from ha_first on */
 static uint32_t ha_first;
@@ -7041,34 +7910,20 @@ static void ha_load(void)
 {
     if (ha_read) return;
     ha_read = true;
-    for (int i = 0; i < HA_N; i++) ha_order[i] = (uint8_t)i;
-    char b[16 + HA_N * 4];
+    for (int i = 0; i < HA_N; i++) { ha_order[i] = (uint8_t)i; ha_hidden[i] = false; }
+    char b[24 + HA_N * 8];
     int fd = open(HA_FILE, O_RDONLY);
     ssize_t got = fd >= 0 ? read(fd, b, sizeof b - 1) : -1;
     if (fd >= 0) close(fd);
-    if (got < 5 || strncmp(b, "SLA1\n", 5)) return;
+    if (got < 5) return;
     b[got] = '\0';
-    bool seen[HA_N] = { false };
-    uint8_t order[HA_N];
-    int n = 0;
-    for (char *q = b + 5; *q && n < HA_N; )
-    {
-        char *end;
-        long id = strtol(q, &end, 10);
-        if (end == q) break;
-        q = end;
-        if (id < 0 || id >= HA_N || seen[id]) continue;
-        seen[id] = true;
-        order[n++] = (uint8_t)id;
-    }
-    for (int i = 0; i < HA_N; i++) if (!seen[i]) order[n++] = (uint8_t)i;
-    memcpy(ha_order, order, sizeof ha_order);
+    sl_apps_parse(b, (int)got, ha_order, ha_hidden);
 }
 static void ha_save(void)
 {
-    char b[16 + HA_N * 4];
-    int len = snprintf(b, sizeof b, "SLA1\n");
-    for (int i = 0; i < HA_N; i++) len += snprintf(b + len, sizeof b - len, "%d\n", ha_order[i]);
+    char b[24 + HA_N * 8];
+    int len = sl_apps_format(b, sizeof b, ha_order, ha_hidden);
+    if (len < 0) return;
     mkdir(ROCKBOX_DIR "/sloppy");
     int fd = open(HA_FILE ".tmp", O_WRONLY | O_CREAT | O_TRUNC, 0666);
     if (fd < 0) return;
@@ -7082,6 +7937,7 @@ static void ha_rows(void)
     for (int i = 0; i < HA_N; i++)
     {
         int d = ha_order[i];
+        if (ha_hidden[d]) continue;
         sl_app_row(ha_body, ha_defs[d].name, ha_defs[d].sub, ha_defs[d].act, ha_defs[d].icon, ha_defs[d].tint);
     }
 }
@@ -7102,12 +7958,99 @@ static void ha_refresh_async(void *unused)
     ha_rows();
 }
 static void ha_arrange_page(void);   /* sloppy_settings.inc */
+static void line_out_end(void);      /* sloppy_settings.inc */
+static void sl_untouched_apply(void);
 static void ha_arrange_cb(lv_event_t *e) { (void)e; ha_arrange_page(); }
 #include "sloppy_zune.inc"
 #include "sloppy_metro.inc"
 #include "sloppy_spectrum.inc"
 #include "sloppy_visualizer.inc"
 #include "sloppy_npwave.inc"
+/* The A-B markers over the seek bar, the waveform's too: a slim pin at A
+ * and at B in the knob's white, and the part of the loop still to play
+ * tinted with the bar's ink. With only A, one pin. A held finger's pin
+ * shows where its mark will go. Nothing to do with no loop on. Drawn
+ * after the waveform's bars (sloppy_npwave.inc), so over them too. */
+static void np_ab_draw_cb(lv_event_t *e)
+{
+    if (global_settings.repeat_mode != REPEAT_AB && np_ab_pin_pm < 0) return;
+    lv_obj_t *o = lv_event_get_current_target(e);
+    lv_layer_t *layer = lv_event_get_layer(e);
+    bool on = global_settings.repeat_mode == REPEAT_AB;
+    int a = on ? np_ab_a_pm : -1, b = on ? np_ab_b_pm : -1;
+    if (np_ab_pin_pm >= 0) { if (a < 0) a = np_ab_pin_pm; else if (b < 0) b = np_ab_pin_pm; }
+    if (a >= 0 && b >= 0 && b < a) { int t = a; a = b; b = t; }
+    if (a < 0) return;
+    lv_area_t box;
+    lv_obj_get_coords(o, &box);
+    int w = lv_area_get_width(&box), cy = (box.y1 + box.y2) / 2;
+    int xa = box.x1 + a * w / 1000, xb = b >= 0 ? box.x1 + b * w / 1000 : 0;
+    lv_color_t ink = lv_obj_get_style_bg_color(o, LV_PART_INDICATOR), pin = lv_obj_get_style_bg_color(o, LV_PART_KNOB);
+    lv_draw_rect_dsc_t d;
+    lv_draw_rect_dsc_init(&d);
+    d.bg_opa = LV_OPA_COVER;
+    if (np_ab_look == 0)
+    {
+        if (b >= 0 && !np_wave())
+        {
+            /* still to play: from the knob's edge (or A) to B; the waveform shows it itself */
+            int from = box.x1 + lv_slider_get_value(o) * w / 1000 + NP_TRACK_H / 2 + lv_obj_get_style_pad_right(o, LV_PART_KNOB);
+            if (from < xa) from = xa;
+            lv_area_t s = { from, cy - NP_TRACK_H / 2, xb - 2, cy - NP_TRACK_H / 2 + NP_TRACK_H - 1 };
+            if (s.x1 <= s.x2)
+            {
+                d.bg_color = ink;
+                d.bg_opa = LV_OPA_40;
+                lv_draw_rect(layer, &d, &s);
+                d.bg_opa = LV_OPA_COVER;
+            }
+        }
+        d.bg_color = pin;
+        d.radius = sl_zune() ? 0 : 1;
+        d.shadow_width = lv_obj_get_style_shadow_width(o, LV_PART_KNOB);
+        d.shadow_color = lv_obj_get_style_shadow_color(o, LV_PART_KNOB);
+        d.shadow_opa = lv_obj_get_style_shadow_opa(o, LV_PART_KNOB);
+        /* ringed as the knob is on the light page, where a white pin on the pale track vanished */
+        int ring = lv_obj_get_style_border_width(o, LV_PART_KNOB) ? 1 : 0;
+        d.border_width = ring;
+        d.border_color = lv_obj_get_style_border_color(o, LV_PART_KNOB);
+        d.border_opa = LV_OPA_COVER;
+        for (int k = 0; k < (b >= 0 ? 2 : 1); k++)
+        {
+            int x = k ? xb : xa;
+            lv_area_t r = { x - 1 - ring, box.y1 - 4 - ring, x + 1 + ring, box.y2 + 4 + ring };
+            lv_draw_rect(layer, &d, &r);
+        }
+    }
+    else if (np_ab_look == 1)
+    {
+        /* brackets, their feet turned in: [ at A, ] at B */
+        d.bg_color = ink;
+        for (int k = 0; k < (b >= 0 ? 2 : 1); k++)
+        {
+            int x = k ? xb - 1 : xa, in = k ? -4 : 4;
+            lv_area_t r[3] = { { x, box.y1 - 4, x + 1, box.y2 + 4 },
+                               { LV_MIN(x, x + in), box.y1 - 4, LV_MAX(x + 1, x + 1 + in), box.y1 - 3 },
+                               { LV_MIN(x, x + in), box.y2 + 3, LV_MAX(x + 1, x + 1 + in), box.y2 + 4 } };
+            for (int i = 0; i < 3; i++) lv_draw_rect(layer, &d, &r[i]);
+        }
+    }
+    else
+    {
+        /* dots on the track, ringed in the knob's white so they read on the played part */
+        d.bg_color = ink;
+        d.radius = sl_zune() ? 0 : LV_RADIUS_CIRCLE;
+        d.border_color = pin;
+        d.border_width = 2;
+        d.border_opa = LV_OPA_COVER;
+        for (int k = 0; k < (b >= 0 ? 2 : 1); k++)
+        {
+            int x = k ? xb : xa;
+            lv_area_t r = { x - 5, cy - 5, x + 4, cy + 4 };
+            lv_draw_rect(layer, &d, &r);
+        }
+    }
+}
 #include "sloppy_gabagool.inc"
 
 static void reset_all_settings_cancel_cb(lv_event_t *e)
@@ -7121,10 +8064,12 @@ static void reset_all_settings_apply_cb(lv_event_t *e)
     (void)e;
     /* Rockbox owns the persisted preferences, including GabagoolOS theme and
      * playback choices. The tile arrangement is a separate preference file. */
+    if (global_settings.sloppy_line_out) line_out_end();   /* the jack's own level back, not full */
     settings_reset();
     settings_save();
     settings_apply(true);
     settings_apply_skins();
+    sl_untouched_apply();                /* the DSP hears Untouched's default too */
 
     bool tiles_reset = true;
     int fd = open(MT_FILE, O_RDONLY);
@@ -7202,6 +8147,7 @@ static void home_page(void)
     home_cell(g, NULL, IC_PLAYROOM, "Playroom", 0xc47d70, ACT_GAMES, 1, 1);
     home_cell(g, LV_SYMBOL_BLUETOOTH, IC_NONE, "Bluetooth", 0x4e999f, ACT_BLUETOOTH, 0, 2);
     home_cell(g, LV_SYMBOL_SETTINGS, IC_NONE, "Settings", 0x657b93, ACT_SYSTEM, 1, 2);
+    home_cells_even(g);
     /* the heading, and its pencil: Arrange apps and games */
     lv_obj_t *hr = box(body);
     lv_obj_set_size(hr, lv_pct(100), LV_SIZE_CONTENT);
@@ -7830,6 +8776,7 @@ static void hud_show(void)
 }
 static void hud_set_pct(int pct)
 {
+    if (sl_line_out_held()) return;      /* Line out: it stays at 100 */
     int volume = volume_from_pct(pct);
     if (volume != global_status.volume)
     {
@@ -7878,6 +8825,7 @@ static void hud_touch(lv_event_t *e)
 /* A press moves the volume by Settings > Sound > Volume button step. */
 static void volume_key(int dir)
 {
+    if (sl_line_out_held()) { toast("Line out is on. The volume is fixed."); return; }
     adjust_volume(dir * sl_vol_step());
     if (lp_volume_shown()) lp_refresh();   /* its own bar moves at once */
     else hud_show();
@@ -7898,6 +8846,7 @@ static void cue_seek(long ms)
 }
 static void sl_next(void)
 {
+    if (global_settings.repeat_mode == REPEAT_AB) np_ab_end(false);   /* a skip ends a loop, quietly */
     struct mp3entry *id3 = (audio_status() & AUDIO_STATUS_PLAY) ? audio_current_track() : NULL;
     int t = cue_now(id3, NULL, NULL);
     if (t >= 0 && t + 1 < sl_lib.n_tracks && sl_lib.tracks[t + 1].cue == sl_lib.tracks[t].cue + 1
@@ -7909,6 +8858,7 @@ static void sl_next(void)
 /* the song before, never a restart (a swipe back): in a cue sheet, its track before */
 static void sl_prev_song(void)
 {
+    if (global_settings.repeat_mode == REPEAT_AB) np_ab_end(false);
     struct mp3entry *id3 = (audio_status() & AUDIO_STATUS_PLAY) ? audio_current_track() : NULL;
     int t = cue_now(id3, NULL, NULL);
     if (t > 0 && sl_lib.tracks[t].cue > 1 && sl_track_path_is(t - 1, id3->path)) { cue_seek(sl_lib.tracks[t - 1].start); return; }
@@ -7917,6 +8867,7 @@ static void sl_prev_song(void)
 }
 static void sl_prev(void)
 {
+    if (global_settings.repeat_mode == REPEAT_AB) np_ab_end(false);
     struct mp3entry *id3 = (audio_status() & AUDIO_STATUS_PLAY) ? audio_current_track() : NULL;
     long cs;
     int t = cue_now(id3, &cs, NULL);
@@ -8275,6 +9226,7 @@ static void handle_button(long btn)
          * counts, and one step repeats as it always did. */
         static long next_repeat;
         int step = sl_vol_step();
+        if (sl_line_out_held() && (btn & BUTTON_REPEAT)) return;   /* one word a press, none while held */
         if (step > 1 && (btn & BUTTON_REPEAT) && TIME_BEFORE(current_tick, next_repeat)) return;
         next_repeat = current_tick + step * (HZ / 20);
         volume_key(b == BUTTON_UP ? 1 : -1);
@@ -8290,13 +9242,13 @@ static void handle_button(long btn)
 #include "sloppy_playback.inc"
 #include "sloppy_poweroff.inc"
 #include "sloppy_settings.inc"
+#include "sloppy_snow.inc"
 #include "sloppy_batlog.inc"
 #include "sloppy_erase.inc"
 #include "sloppy_saver.inc"
 #include "sloppy_car.inc"
 #include <linux/input.h>
 #include "button.h"
-#include "m6_display.h"
 
 /* M6_PROBE_LOG=1 in the launcher's environment: the UI and the watchdog each
  * say where they stand. A silent log cannot tell a frozen loop from one that
@@ -8307,20 +9259,114 @@ static void rm_set(int on);
 static void rm_code_row(lv_obj_t *card, const char *url);
 static bool m6_remote_once = true;   /* the remote starts by itself on every launch */
 static unsigned m6_cmd_ticks;        /* passes of the loop that read /run/m6-cmd */
+/* A tap asked for by the host: press is queued at once, the release on the
+ * next pass, as a real contact reaches the button thread. */
+static uint32_t sl_cmd_tap_at;
+static int cmd_tap_x, cmd_tap_y;     /* where the injected contact is, for its lift */
+/* The press is already queued; the release goes a frame later, the way a
+ * real contact reaches the button thread (a press and release in one pass
+ * is read as nothing: proved on the M6, 2026-12-06). */
+#ifdef SIMULATOR
+/* No evdev to inject into; the simulator drives touches itself. */
+void touchscreen_inject(int x, int y, bool down) { (void)x; (void)y; (void)down; }
+#endif
+static void sl_cmd_tap_release(void)
+{
+    if (!sl_cmd_tap_at) return;
+    if (sl_ms() - (sl_cmd_tap_at & ~1u) < 40) return;
+    sl_cmd_tap_at = 0;
+    /* The injected contact must lift too, or the driver keeps reporting a
+     * finger down and every later tap is read as a drag. */
+    touchscreen_inject(cmd_tap_x, cmd_tap_y, false);
+    button_queue_post(BUTTON_NONE, 0);
+}
 /* The host reaches the UI through a file beside the log, on the card the
  * player and the host both see: FIFOs cannot cross the player's own mount
  * namespace, files can. One word a line; the file is truncated once acted on. */
+/* Diagnostic only (M6_NO_TIMERS=periodic,wallpaper,coin): which idle timer
+ * keeps the loop at 86 passes a second in the dark.  Not a product switch. */
+bool sl_timer_off(const char *name)
+{
+    const char *list = getenv("M6_NO_TIMERS");
+    return list && strstr(list, name);
+}
+
+/* What the idle loop saw last, for the test channel's status line: a rate
+ * measured without the probe's own writes, which change the thing measured. */
+static unsigned m6_last_wait;
+
+static void m6_cmd_run(char *w);
+
+/* One consumed command file: every complete line is acted on, in order.  The
+ * file is renamed to cmd.take before it is read, so a writer that creates a
+ * new cmd while this one is being processed is never lost, and a burst of
+ * lines is not truncated after the first (the old pread/ftruncate pair did
+ * both).  A take left by a crash is finished on the next pass. */
+static void m6_cmd_file(const char *path)
+{
+    int fd = open(path, O_RDWR | O_CLOEXEC);
+    bool rw = fd >= 0;
+    if (!rw) fd = open(path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return;
+    static char buf[4096];
+    ssize_t n = read(fd, buf, sizeof buf - 1);
+    /* Truncate before unlinking: a power loss or a filesystem that refuses
+     * the unlink must not replay the same commands on the next pass. */
+    if (rw && n > 0) (void)ftruncate(fd, 0);
+    close(fd);
+    (void)unlink(path);
+    if (n <= 0) return;
+    if (n == (ssize_t)sizeof buf - 1)
+        sl_log("cmd: file longer than %d bytes, tail dropped", (int)sizeof buf - 1);
+    buf[n] = 0;
+    for (char *s = buf; *s; )
+    {
+        while (*s == ' ' || *s == '\t' || *s == '\r') s++;
+        char *nl = strchr(s, '\n');
+        if (nl) *nl = 0;
+        char *e = s + strlen(s);
+        while (e > s && (e[-1] == '\r' || e[-1] == ' ' || e[-1] == '\t')) *--e = 0;
+        if (*s) m6_cmd_run(s);
+        if (!nl) break;
+        s = nl + 1;
+    }
+}
+
 static void m6_cmd_poll(void)
 {
-    int fd = open(LOG_DIR "cmd", O_RDWR | O_CLOEXEC);
-    if (fd < 0) { static bool told; if (!told && probe_log_on()) { told = true; sl_log("cmd: open failed, errno %d", errno); } return; }
-    char w[24];
-    ssize_t n = pread(fd, w, sizeof w - 1, 0);
-    if (n <= 0) { close(fd); return; }
-    w[n] = 0;
-    if (ftruncate(fd, 0) < 0) { /* acted once anyway */ }
-    close(fd);
-    w[strcspn(w, "\r\n")] = 0;
+    /* A test channel, not an interface: a file on the card must not be able to
+     * drive the player the user carries.  The launcher marks a candidate
+     * session, M6_CMD marks a debug run; anything else ignores the file. */
+    static int on = -1;
+    if (on < 0)
+    {
+        const char *candidate = getenv("M6_CANDIDATE");
+        const char *debug = getenv("M6_CMD");
+        /* exact "1": an inherited empty or 0 value is not an authorisation */
+        on = (candidate && !strcmp(candidate, "1")) || (debug && !strcmp(debug, "1"));
+    }
+    if (!on) return;
+    /* Called from the UI loop, which passes tens of times a second; a file per
+     * pass is waste.  A call counter, not a clock: the simulator's clock does
+     * not advance, and a clock-based gate starved the file there. */
+    static unsigned gate;
+    if (gate++ & 7) return;
+    const char *src = LOG_DIR "cmd";
+    const char *take = LOG_DIR "cmd.take";
+    int fd = open(take, O_RDONLY | O_CLOEXEC);
+    if (fd >= 0)
+    {
+        close(fd);
+        m6_cmd_file(take);   /* finishes a take left by a crash; truncates it */
+        /* Do not stop here: an empty or undeletable take must not block the
+         * next command.  The rename below replaces it atomically. */
+    }
+    if (rename(src, take) != 0) return;
+    m6_cmd_file(take);
+}
+
+static void m6_cmd_run(char *w)
+{
     if (!*w) return;
     if (!strcmp(w, "next")) np_skip(1);
     else if (!strcmp(w, "prev")) np_skip(-1);
@@ -8328,8 +9374,164 @@ static void m6_cmd_poll(void)
     else if (!strcmp(w, "volup")) volume_key(1);
     else if (!strcmp(w, "voldown")) volume_key(-1);
     else if (!strcmp(w, "shot")) sl_screenshot();
+    else if (!strncmp(w, "play ", 5))
+    {
+        /* The same call the remote's /api/play makes: a real playback start,
+         * not a UI poke at a list row. */
+        int t = atoi(w + 5);
+        /* "play 3" is the library from track 3 on, so next/prev have somewhere
+         * to go; "play 3 5" is exactly five.  A one-song list has no next
+         * entry, which is how every later `next` silently did nothing
+         * (proved on the M6, 2026-12-10). */
+        int n = sl_lib.n_tracks - t;
+        const char *sp = strchr(w + 5, ' ');
+        if (sp) n = atoi(sp + 1);
+        if (n < 1) n = 1;
+        if (n > 64) n = 64;
+        if (t >= 0 && t < sl_lib.n_tracks && n > sl_lib.n_tracks - t)
+            n = sl_lib.n_tracks - t;          /* ask for five, get what exists */
+        int list[64];
+        bool ok = t >= 0 && t < sl_lib.n_tracks;
+        for (int i = 0; ok && i < n; i++) list[i] = t + i;
+        sl_log("cmd: play %d from %d of %d", ok ? n : 0, t, sl_lib.n_tracks);
+        if (ok && play_list(list, n, 0, false)) np_show_auto();
+    }
     else if (!strcmp(w, "wifi")) sl_wifi_page();
     else if (!strcmp(w, "bluetooth")) sl_bt_page();
+#if defined(FIIO_M6_LINUX)
+    /* Same entry points as the UI controls, so a command exercises the shipped
+     * path. Gated by M6_CMD like every other verb here: a diagnostics channel,
+     * not a backdoor. */
+    else if (!strcmp(w, "bt on") || !strcmp(w, "bt off"))
+    {
+        bool on = w[3] == 'o' && w[4] == 'n';
+        if (on) sl_bt_m6_poll_arm();
+        bool ok = sl_bt_power(on);
+        sl_log("cmd: bt %s -> %d state %d (%s)", on ? "on" : "off", (int)ok, (int)m6_bt_get(), m6_bt_text());
+    }
+    else if (!strncmp(w, "bt connect ", 11))
+    {
+        struct hiby_bt_device dev;
+        memset(&dev, 0, sizeof dev);
+        strlcpy(dev.mac, w + 11, sizeof dev.mac);
+        strlcpy(dev.name, w + 11, sizeof dev.name);
+        sl_bt_m6_poll_arm();
+        bool ok = sl_bt_connect(&dev);
+        sl_log("cmd: bt connect %s -> %d state %d (%s)", dev.mac, (int)ok, (int)m6_bt_get(), m6_bt_text());
+    }
+    else if (!strcmp(w, "bt disconnect"))
+    {
+        bool ok = sl_bt_disconnect();
+        sl_log("cmd: bt disconnect -> %d state %d (%s)", (int)ok, (int)m6_bt_get(), m6_bt_text());
+    }
+    else if (!strcmp(w, "bt reconnect"))
+    {
+        sl_bt_m6_poll_arm();
+        int rc = sl_bt_reconnect();
+        sl_log("cmd: bt reconnect -> %d state %d (%s)", rc, (int)m6_bt_get(), m6_bt_text());
+    }
+    else if (!strcmp(w, "bt forget"))
+    {
+        bool ok = sl_bt_forget(NULL);
+        sl_log("cmd: bt forget -> %d state %d (%s)", (int)ok, (int)m6_bt_get(), m6_bt_text());
+    }
+    else if (!strcmp(w, "bt status"))
+    {
+        struct hiby_bt_status st;
+        sl_bt_status(&st);
+        sl_log("cmd: bt status enabled=%d conn=%d routed=%d state=%d (%s) mac=%s codec=%s",
+               (int)st.enabled, (int)st.connected, (int)st.routed,
+               (int)m6_bt_get(), m6_bt_text(), st.mac, st.codec);
+    }
+    else if (!strncmp(w, "wifi ", 5))
+        sl_wifi_cmd(w + 5);
+#endif
+    else if (!strcmp(w, "dump"))
+    {
+        extern int m6_pcm_dump(const char *path);
+        int n = m6_pcm_dump(ROCKBOX_DIR "/sloppy/pcm.raw");
+        sl_log("cmd: dump %d bytes", n);
+    }
+    else if (!strcmp(w, "stop")) audio_stop();
+    else if (!strcmp(w, "pause")) audio_pause();
+    else if (!strcmp(w, "resume")) audio_resume();
+    else if (!strncmp(w, "seek ", 5))
+    {
+        /* A seek past the end stops the track, which looks like a crash to a
+         * test; clamp inside the file when its length is known. */
+        long ms = atol(w + 5);
+        struct mp3entry *id3 = audio_current_track();
+        if (ms > 0)
+        {
+            if (id3 && id3->length && ms > (long)id3->length - 250)
+                ms = (long)id3->length - 250;
+            audio_ff_rewind(ms);
+        }
+    }
+    else if (!strncmp(w, "meta ", 5))
+    {
+        /* Test-only: parse one file through the same reader the scan uses, so
+         * a metadata change can be checked on the device, not only on host. */
+        struct mp3entry id3;
+        memset(&id3, 0, sizeof id3);
+        int mfd = open(w + 5, O_RDONLY);
+        if (mfd < 0)
+            sl_log("meta: cannot open %s", w + 5);
+        else
+        {
+            if (get_metadata(&id3, mfd, w + 5))
+                sl_log("meta: title=%s year=%d origyear=%d artist=%s",
+                       id3.title ? id3.title : "-", id3.year, id3.original_year,
+                       id3.artist ? id3.artist : "-");
+            else
+                sl_log("meta: no metadata for %s", w + 5);
+            close(mfd);
+        }
+    }
+    else if (!strcmp(w, "status"))
+    {
+        /* One line in the log instead of scraping the UI: the test needs the
+         * track, the position and the decoder flags, not a picture. */
+        struct mp3entry *id3 = audio_current_track();
+        {
+            /* The samples we handed to ALSA, so "silent" can be told apart
+             * from "nothing was ever written". -1 when nothing has been
+             * written for two seconds. */
+            extern int m6_pcm_peak_get(int *age_ms);
+            int age = -1, peak = m6_pcm_peak_get(&age);
+            sl_log("status: flags=%x track=%s pos=%lu len=%lu loops=%lu wait=%u dark=%d pcm=%d age=%d vol=%d vraw=%d vmin=%d vmax=%d vstep=%d",
+                   audio_status(), id3 ? id3->path : "-",
+                   id3 ? id3->elapsed : 0UL, id3 ? id3->length : 0UL,
+                   (unsigned long)bl_loops, (unsigned)m6_last_wait,
+                   sl_power.mode == SL_POWER_DARK, peak, age, volume_pct(),
+                   global_status.volume, sound_min(SOUND_VOLUME), sound_max(SOUND_VOLUME),
+                   sound_steps(SOUND_VOLUME));
+        }
+    }
+    else if (!strncmp(w, "tap ", 4))
+    {
+        /* "tap <x> <y> [ms]": a finger down and up where the panel would
+         * report one, through the same path a real touch takes */
+        int x = -1, y = -1, ms = 80;
+        if (sscanf(w + 4, "%d %d %d", &x, &y, &ms) >= 2 && x >= 0 && y >= 0 && x < W && y < H)
+        {
+            /* Through the same call the button thread makes: a real contact
+             * is data and then release, and a one-shot report is not seen as
+             * a touch (proved on the M6, 2026-12-06). */
+            (void)ms;
+            /* The queue carries the id, not the position: touch_read() reads
+             * coordinates from button_status_wdata(), filled only by evdev.
+             * Injecting there too is what makes the tap land where asked. */
+            touchscreen_inject(x, y, true);
+            cmd_tap_x = x; cmd_tap_y = y;
+            button_queue_post(BUTTON_TOUCHSCREEN, (intptr_t)((x << 16) | y));
+            /* the release follows this pass: the reader must have been woken
+             * by the press first, or the pair collapses into nothing */
+            sl_cmd_tap_at = sl_ms() | 1;
+        }
+        else
+            sl_log("cmd: bad tap \"%s\"", w);
+    }
     else if (!strcmp(w, "bt-scan"))
     {
 #if defined(FIIO_M6_LINUX)
@@ -8504,8 +9706,91 @@ static struct { const char *name; uint32_t ms; } marks[16];
 static int n_marks;
 static uint32_t boot_ms0;
 
+/* A start that hangs before sloppy.log opens leaves nothing behind. With an
+ * empty file boot-trace in the card's .rockbox/sloppy, each start step is
+ * written to boot-trace.txt beside it as it is reached, synced, and a
+ * thread notes once a second for a minute that the player still runs, so a
+ * hang (the beats go on) is told from a death (they stop). R1 only: the
+ * card is mounted before Rockbox starts. */
+#if defined(HIBY_LINUX) && !defined(SIMULATOR)
+#define BOOT_TRACE_DIR "/data/mnt/sd_0/.rockbox/sloppy/"
+static int boot_trace_on = -1;
+static const char *volatile boot_trace_last = "start";
+static void boot_trace_put(const char *what, const char *stage)
+{
+    FILE *fp = fopen(BOOT_TRACE_DIR "boot-trace.txt", "a");
+    if (!fp) return;
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    fprintf(fp, "%5ld.%03ld %s%s\n", (long)ts.tv_sec, ts.tv_nsec / 1000000, what, stage);
+    fflush(fp);
+    fsync(fileno(fp));
+    fclose(fp);
+}
+static void *boot_trace_beat(void *arg)
+{
+    (void)arg;
+    /* nanosleep: Rockbox's sleep() is its own, for its own threads */
+    for (int i = 0; i < 60; i++)
+    {
+        struct timespec second = { 1, 0 };
+        nanosleep(&second, NULL);
+        boot_trace_put("alive, last step: ", boot_trace_last);
+    }
+    return NULL;
+}
+#endif
+/* Linux 4.4's guess of free memory (free + page cache - shared + reclaimable
+ * slab, KiB) at the first step of main, so as near the load as can be
+ * read: the room the program's .bss was weighed against (core_alloc.c) */
+static long boot_room_kib = -1;
+void sloppy_boot_trace(const char *stage)
+{
+#if defined(HIBY_LINUX) && !defined(SIMULATOR)
+    if (boot_room_kib < 0)
+    {
+        char line[96];
+        long v, free_k = 0, cached = 0, shmem = 0, srecl = 0;
+        FILE *fp = fopen("/proc/meminfo", "r");
+        while (fp && fgets(line, sizeof line, fp))
+        {
+            if (sscanf(line, "MemFree: %ld", &v) == 1) free_k = v;
+            else if (sscanf(line, "Cached: %ld", &v) == 1) cached = v;
+            else if (sscanf(line, "Shmem: %ld", &v) == 1) shmem = v;
+            else if (sscanf(line, "SReclaimable: %ld", &v) == 1) srecl = v;
+        }
+        if (fp) fclose(fp);
+        boot_room_kib = free_k + cached - shmem + srecl;
+    }
+    if (boot_trace_on <= 0)   /* until the marker is found: each step looks again */
+    {
+        FILE *fp = fopen(BOOT_TRACE_DIR "boot-trace", "r");
+        boot_trace_on = fp != NULL;
+        if (fp) fclose(fp);
+        if (boot_trace_on)
+        {
+            boot_trace_put("--- start ---", "");
+            /* every signal blocked for it from birth: Rockbox's own (its
+             * thread switches) must only ever reach Rockbox's threads */
+            sigset_t all, was;
+            sigfillset(&all);
+            pthread_sigmask(SIG_SETMASK, &all, &was);
+            pthread_t t;
+            if (pthread_create(&t, NULL, boot_trace_beat, NULL) == 0) pthread_detach(t);
+            pthread_sigmask(SIG_SETMASK, &was, NULL);
+        }
+    }
+    if (!boot_trace_on) return;
+    boot_trace_last = stage;
+    boot_trace_put("", stage);
+#else
+    (void)stage;
+#endif
+}
+
 void sloppy_boot_mark(const char *stage)
 {
+    sloppy_boot_trace(stage);
     if (n_marks < (int)(sizeof marks / sizeof marks[0]))
     {
         marks[n_marks].name = stage;
@@ -8835,9 +10120,11 @@ bool sloppy_boot_changed(void)
     boot_changed = true;
     return true;
 }
+static uint32_t bat_empty_ms;           /* the battery-empty countdown's start; 0 none */
 bool sloppy_shutdown_screen(int why)
 {
     if (!sl_power_running) return false;    /* classic Rockbox owns the screen */
+    if (why == 1 && bat_empty_ms) why = 2;   /* the countdown said empty: no change of words at the end */
     bye_light();
     bye_show(why, false);
     lcd_set_viewport(NULL);
@@ -8937,7 +10224,7 @@ static void log_start_facts(void)
     while (fp && fgets(line, sizeof line, fp))
         if (sscanf(line, "MemAvailable: %ld", &avail) != 1) sscanf(line, "Shmem: %ld", &shm);
     if (fp) fclose(fp);
-    sl_log("start: %ld KiB of memory available, %ld held in /tmp and shared memory", avail, shm);
+    sl_log("start: %ld KiB of memory available, %ld held in /tmp and shared memory; at load about %ld KiB by Linux's guess", avail, shm, boot_room_kib);
     /* Can the R1 play out through USB-C to a DAC? That needs the kernel's
      * USB host side and its USB audio driver: what this one has, once a
      * start (a user asked, 24 Nov). */
@@ -8961,6 +10248,7 @@ static void log_start_facts(void) {}
 #endif
 
 #include "sloppy_charge.inc"
+#include "sloppy_santa.inc"
 
 /* Charger and battery sounds, from the status tick. The first look only
  * learns whether a charger is in: plugging in before boot is not news.
@@ -9280,11 +10568,16 @@ static void sl_mem_who(void) {}
 static void sl_mem_watch(void)
 {
     static uint32_t next_ms, released_ms;
+    static long unfilled_kb;
     static bool low;
     uint32_t now = sl_ms();
+    /* the big picture decodes, on threads of their own, stay above this
+     * floor and the music still to come: Bluetooth's share at once */
+    __atomic_store_n(&sl_art_keep_kb, sl_mem_floor_kb() + unfilled_kb, __ATOMIC_RELAXED);
     if (sl_trim_at && (int32_t)(now - sl_trim_at) >= 0 && g_state == G_IDLE && !lv_anim_count_running())
         sl_trim_now("a page closed");
     if ((int32_t)(now - next_ms) < 0) return;
+    unfilled_kb = sl_music_unfilled_kb();
     long kb = sl_mem_available_kb();
     if (kb < 0) { next_ms = now + 5000; return; }
     long floor_kb = sl_mem_floor_kb();
@@ -9347,6 +10640,28 @@ static void sl_audio_watch(void)
 #endif
 }
 
+/* A track that dies at the very start is what an unplayable file looks like
+ * from here: the decoder moves on before any of it was heard.  Three real
+ * decoder/load failures with no three seconds of audio in between and the
+ * folder or the card is not playing at all, so stop instead of walking the
+ * rest of the queue in silence.  Manual skip, seek, stop, a queue change and
+ * a short but valid track do not increment the counter, so none of them can
+ * be mistaken for a broken file. */
+static void sl_bad_track_watch(void)
+{
+    static struct sl_bad_track_state state;
+    struct mp3entry *id3 = audio_current_track();
+
+    if (!sl_bad_track_update(&state, is_playing(), id3 ? id3->path : NULL,
+                             audio_track_error_count(), id3 ? id3->elapsed : 0,
+                             id3 ? id3->length : 0))
+        return;
+
+    sl_log("audio: 3+ decoder/load errors without audio progress, stopping");
+    state.fails = 0;
+    audio_stop();
+}
+
 /* the battery log's second half (sloppy_batlog.inc): one getrusage and one
  * small file read a minute */
 /* Once a start, in the log: what this kernel offers for sleeping, so the
@@ -9399,8 +10714,338 @@ static int bl_extra(char *b, int n)
 #else
     int lcd_on = lcd_active();
 #endif
-    return snprintf(b, n, ",%lu,%ld,%ld,%d,%d,%d,%d,%ld\n", (unsigned long)loops, cpu_ms, wakes, wifi, bt,
-                    global_settings.brightness, lcd_on, khz > 0 ? khz / 1000 : 0);
+    long gauge = devhud_read_long("/sys/class/power_supply/battery/capacity");   /* the kernel's own percent */
+    long ua = -1, mv = -1;
+#if defined(FIIO_M6_LINUX)
+    /* the M6 has no axp_battery node: its own averaged current and volts are
+     * what answer here, and a failed read stays -1 rather than becoming a
+     * zero that reads like a measured "no current" */
+    ua = devhud_read_long("/sys/class/power_supply/battery/current_avg");
+    long uv = devhud_read_long("/sys/class/power_supply/battery/voltage_avg");
+    mv = uv >= 0 ? uv / 1000 : -1;
+#else
+    ua = devhud_read_long("/sys/class/power_supply/axp_battery/current_now");   /* the charger chip's, in uA */
+#endif
+    return snprintf(b, n, ",%lu,%ld,%ld,%d,%d,%d,%d,%ld,%ld,%ld,%ld\n", (unsigned long)loops, cpu_ms, wakes, wifi, bt,
+                    global_settings.brightness, lcd_on, khz > 0 ? khz / 1000 : 0, gauge,
+                    ua >= 0 ? ua / 1000 : -1, mv);
+}
+
+/* Sleep when dark (Settings > Time and power > Sleep when the screen is
+ * off): suspend to RAM once the player has been dark and silent five
+ * minutes, with nothing that needs it awake, as HiBy's own player, Sonix
+ * and Compas do. Awake and dark the R1 drains 5.5 to 6.7 %/h; asleep it
+ * drained 2.6 %/h over 4.5 h (our R1, 3 Dec). The power key wakes it;
+ * so does the clock, set to the next thing due: Auto power off, done on
+ * waking, or a look at the battery. Never with a cable in (charging to
+ * 80 % and USB need it awake) or while Wi-Fi or Bluetooth are up. The
+ * panel and its touch controller, left powered while the screen is only
+ * dark so a tap can wake it, are powered down for the sleep: asleep, a
+ * tap wakes nothing anyway. The system's uptime clock stops while it
+ * sleeps (sl_ms, current_tick); time() does not, so what slept is added
+ * up here. */
+#define SLEEP_TEST_ALARM "/sys/class/rtc/rtc0/wakealarm"
+#ifdef SL_BATTERY_TRIAL                  /* our own test builds (build-r1.sh ... trial) */
+#define SL_SLEEP_AFTER_MS 60000          /* dark and silent this long first */
+#else
+#define SL_SLEEP_AFTER_MS 300000
+#endif
+#define SL_SLEEP_MAX_S 600               /* the clock wakes it at least this often */
+#define SL_SLEEP_AGAIN_MS 10000          /* awake this long after the clock woke it */
+/* Test builds: what still draws while it sleeps is tried in turns, an hour
+ * each, so one unplugged run compares them (build-support's
+ * sleep-turns.py). Turn 0 is what a release does: the panel powered down.
+ * Turn 1 also closes the sound device (the DAC and headphone amplifier),
+ * turn 2 also lets the USB gadget go of the controller (the kernel leaves
+ * its clock running; Sonix does this), turn 3 changes nothing at all (the
+ * panel left as it is). A release is always turn 0. */
+#define SL_SLEEP_TURN_SLEEPS 6
+#define SL_SLEEP_TURNS 4
+#ifdef SL_BATTERY_TRIAL
+static int sl_sleep_turn(int n) { return (n / SL_SLEEP_TURN_SLEEPS) % SL_SLEEP_TURNS; }
+#else
+static int sl_sleep_turn(int n) { (void)n; return 0; }
+#endif
+struct sl_sleep_why { uint32_t dark_ms; bool off, cable, playing, wifi, bt, busy; };
+/* what keeps the player awake, or NULL when it may sleep */
+static const char *sl_sleep_blocker(const struct sl_sleep_why *w)
+{
+    if (w->off) return "sleep is off";
+    if (w->cable) return "a cable is in";
+    if (w->playing) return "music is playing";
+    if (w->wifi) return "Wi-Fi is on";
+    if (w->bt) return "Bluetooth is on";
+    if (w->busy) return "the player is busy";
+    if (w->dark_ms < SL_SLEEP_AFTER_MS) return "not dark long enough";
+    return NULL;
+}
+/* how long to sleep: until Auto power off is due, at most SL_SLEEP_MAX_S;
+ * 0 when it is due now */
+static long sl_sleep_secs(int poweroff_min, long dark_s)
+{
+    if (poweroff_min <= 0) return SL_SLEEP_MAX_S;
+    long left = poweroff_min * 60L - dark_s;
+    return left <= 0 ? 0 : left < SL_SLEEP_MAX_S ? left : SL_SLEEP_MAX_S;
+}
+static bool sleep_test_put(const char *path, const char *v)
+{
+    FILE *fp = fopen(path, "w");
+    if (!fp) return false;
+    bool ok = fputs(v, fp) >= 0;
+    return fclose(fp) == 0 && ok;          /* sysfs refuses at the flush */
+}
+static int sleep_test_irqs(char *b, int n)
+{
+    FILE *fp = fopen("/proc/interrupts", "r");   /* not open(): Rockbox's maps the path onto the card */
+    int got = fp ? (int)fread(b, 1, n - 1, fp) : 0;
+    if (fp) fclose(fp);
+    b[got] = '\0';
+    return got;
+}
+/* the lines of /proc/interrupts whose counts changed: what woke it */
+static void sleep_test_woke_by(const char *was, const char *now)
+{
+    int told = 0;
+    for (const char *l = now; *l && told < 6; )
+    {
+        const char *e = strchr(l, '\n');
+        int len = e ? (int)(e - l) : (int)strlen(l);
+        const char *colon = memchr(l, ':', len);
+        if (colon)
+        {
+            int key = (int)(colon - l) + 1;   /* "  45:" */
+            const char *m = was;
+            bool same = false;
+            while (m && *m)
+            {
+                const char *me = strchr(m, '\n');
+                int mlen = me ? (int)(me - m) : (int)strlen(m);
+                if (mlen >= key && !strncmp(m, l, key)) { same = mlen == len && !strncmp(m, l, len); break; }
+                m = me ? me + 1 : NULL;
+            }
+            if (!same)
+            {
+                char line[120];
+                int k = len < (int)sizeof line - 1 ? len : (int)sizeof line - 1;
+                memcpy(line, l, k);
+                line[k] = '\0';
+                for (char *q = line; *q; q++) if (*q == ' ' && q[1] == ' ') { memmove(q, q + 1, strlen(q)); q--; }
+                sl_log("sleep: counted up: %s", line[0] == ' ' ? line + 1 : line);
+                told++;
+            }
+        }
+        l = e ? e + 1 : l + len;
+    }
+}
+#ifndef SL_SLEEP_SYSTEM
+#define SL_SLEEP_SYSTEM sl_sleep_system
+/* the alarm set, then the system asked to sleep: returns when it wakes,
+ * false (errno set) when it would not */
+static bool sl_sleep_system(long secs, long *slept)
+{
+    char at[24];
+    long rtc = devhud_read_long("/sys/class/rtc/rtc0/since_epoch");
+    snprintf(at, sizeof at, "%ld\n", rtc + secs);
+    sleep_test_put(SLEEP_TEST_ALARM, "0\n");
+    if (rtc <= 0 || !sleep_test_put(SLEEP_TEST_ALARM, at)) return false;
+    time_t t0 = time(NULL);
+    bool ok = sleep_test_put("/sys/power/state", "mem\n");
+    int err = errno;
+    *slept = (long)(time(NULL) - t0);
+    sleep_test_put(SLEEP_TEST_ALARM, "0\n");
+    errno = err;
+    return ok;
+}
+#endif
+static uint32_t sl_sleep_dark_ms;        /* the dark stretch that sl_sleep_slept_s belongs to */
+static long sl_sleep_slept_s;            /* asleep in it: the uptime clock missed this */
+static int sl_sleep_n;
+static int sl_sleep_pct0, sl_sleep_mv0;  /* the battery when this dark stretch first slept */
+static uint32_t sl_sleep_next_ms;        /* not before this */
+static void sl_sleep_tick(void)
+{
+    static uint32_t usb_check_ms;
+    static bool refused;
+    static const char *told;
+    static char irq_was[4096], irq_now[4096];
+    uint32_t now = sl_ms();
+#if defined(HIBY_R1) && !defined(SIMULATOR)
+    if (usb_check_ms && (int32_t)(now - usb_check_ms) >= 0)
+    {
+        usb_check_ms = 0;
+        const char *was = usb_after_sleep();   /* every wake: the port's side is asked for again */
+        if (usb_inserted() || charger_inserted() || strcmp(was, "not attached"))
+            sl_log("sleep: after waking, USB was %s; cable %d", was, usb_inserted() || charger_inserted());
+    }
+#endif
+    if (!wallpaper_screen_dark) { told = NULL; return; }
+    if (sl_sleep_dark_ms != (sl_power_dark_ms | 1)) { sl_sleep_dark_ms = sl_power_dark_ms | 1; sl_sleep_slept_s = 0; }
+    if (refused || (int32_t)(now - sl_sleep_next_ms) < 0) return;
+#if CONFIG_CHARGING
+    bool charger = charger_inserted();
+#else
+    bool charger = false;
+#endif
+    struct sl_sleep_why w = {
+        .dark_ms = now - sl_power_dark_ms,
+        .off = !global_settings.sloppy_deep_sleep,
+        .cable = charger || usb_inserted(),
+        .playing = is_playing() || sl_btrx_active || ap_active || st_active,
+        .wifi = global_settings.sloppy_wifi && !wf_resting,
+        .bt = sl_bt_state.enabled,
+        .busy = log_held || bat_empty_ms || sl_ota_busy() || db_update_state != DBU_IDLE || lib_state != SL_LIB_READY,
+    };
+    const char *why = sl_sleep_blocker(&w);
+    if (why)
+    {
+        /* said once a dark stretch, past the first minute (a cable in
+         * from the start is said then too) */
+        if (why != told && w.dark_ms >= SL_SLEEP_AFTER_MS && !w.off) { sl_log("sleep: not sleeping, %s", why); told = why; }
+        return;
+    }
+    told = NULL;
+    long dark_s = (long)(w.dark_ms / 1000) + sl_sleep_slept_s;
+    long secs = sl_sleep_secs(global_settings.poweroff, dark_s);
+    if (!secs)
+    {
+        sl_log("sleep: auto power off, dark and silent %ld min (%ld of them asleep)", dark_s / 60, sl_sleep_slept_s / 60);
+        sl_sleep_next_ms = now + 60000;           /* a refused power off is not asked for every second */
+        sl_poweroff();
+        return;
+    }
+    /* test builds say every sleep; a release its first of a dark stretch and what ended it */
+#ifdef SL_BATTERY_TRIAL
+    bool say = true;
+#else
+    bool say = !sl_sleep_slept_s;
+#endif
+    int pct = battery_level(), mv = battery_voltage();
+    long gauge = devhud_read_long("/sys/class/power_supply/battery/capacity");
+    if (say)
+        sl_log("sleep %d: sleeping up to %ld s, %d%% (gauge %ld) %d mV, audio %d, dark %ld s", sl_sleep_n + 1, secs, pct,
+               gauge, mv, audio_status(), dark_s);
+    if (!sl_sleep_slept_s) { sl_sleep_pct0 = pct; sl_sleep_mv0 = mv; }
+    radio_flush(); hist_flush(); notes_flush(); clicker_flush(); rd_flush();
+    int turn = sl_sleep_turn(sl_sleep_n);
+    bool closed = false, unbound = false;
+#if defined(HIBY_R1) && !defined(SIMULATOR)
+    extern bool pcm_alsa_sleep(bool sleeping);
+    if (turn != 3) lcd_sleep();          /* the panel and the touch controller off: woken, the backlight's way back unblanks them */
+    if (turn == 1 && audio_status() == 0) closed = pcm_alsa_sleep(true);
+    unbound = turn == 2 && usb_sleep_unbind(true);
+#endif
+#ifdef SL_BATTERY_TRIAL
+    sl_log("sleep %d: turn %d, panel %s, sound device %s, USB %s", sl_sleep_n + 1, turn, turn != 3 ? "off" : "left on",
+           closed ? "closed" : "left open", unbound ? "let go" : "left bound");
+#endif
+    if (!sleep_test_irqs(irq_was, sizeof irq_was)) sl_log("sleep: /proc/interrupts not read");
+    long slept = 0;
+    bool ok = SL_SLEEP_SYSTEM(secs, &slept);
+    int err = errno;
+#if defined(HIBY_R1) && !defined(SIMULATOR)
+    if (closed) pcm_alsa_sleep(false);   /* opened again before anything can play */
+    if (unbound) usb_sleep_unbind(false);
+#endif
+    sl_sleep_n++;
+    if (!ok)
+    {
+        sl_log("sleep: the system would not sleep (%s): staying awake this start", strerror(err));
+        refused = true;
+        return;
+    }
+    if (slept > 0) sl_sleep_slept_s += slept;
+    bool alarm = slept >= secs - 2;
+    if (say || !alarm)
+    {
+        sl_log("sleep %d: awake after %ld s (%s), %d%% (gauge %ld) %d mV; asleep %ld min of this dark stretch, from %d%% %d mV",
+               sl_sleep_n, slept, alarm ? "the clock" : "something else woke it", battery_level(),
+               devhud_read_long("/sys/class/power_supply/battery/capacity"), battery_voltage(), sl_sleep_slept_s / 60,
+               sl_sleep_pct0, sl_sleep_mv0);
+        sleep_test_irqs(irq_now, sizeof irq_now);
+        sleep_test_woke_by(irq_was, irq_now);
+    }
+    sl_sleep_next_ms = sl_ms() + SL_SLEEP_AGAIN_MS;
+    usb_check_ms = (sl_ms() + 3000) | 1;   /* a cable put in while it slept: USB looked at once it settled */
+    if (!alarm)
+    {
+        /* not the clock: a key, most likely, and the player never sees the
+         * press that woke it (our R1 took two presses): light it now */
+        sl_sleep_woke_ms = sl_ms() | 1;
+        sl_power_by = "waking from suspend";
+        sl_power_state_set(&sl_power, SL_POWER_LOCKED, sl_ms());
+        sl_power_apply();
+    }
+}
+
+/* Auto power off should have had the player off by now and has not: say
+ * once what could be holding it (three nights in a month of one R1's
+ * battery log, the cause not known). At twice its time, with no cable in
+ * and nothing streaming to it, the player turns off anyway: a player left
+ * dark and silent must not run flat by morning. */
+static void sl_poweroff_late(void)
+{
+    static uint32_t told_for;            /* the dark stretch already spoken of */
+    if (!wallpaper_screen_dark || is_playing() || global_settings.poweroff <= 0) return;
+    uint32_t dark = sl_ms() - sl_power_dark_ms, limit = (uint32_t)global_settings.poweroff * 60000u;
+    if (dark < limit + 120000u) return;
+#if CONFIG_CHARGING
+    int charger = charger_inserted();
+#else
+    int charger = 0;
+#endif
+    bool held = charger || usb_inserted() || sl_btrx_active || ap_active || st_active;   /* a cable, or music from elsewhere */
+    if (told_for != (sl_power_dark_ms | 1))
+    {
+        told_for = sl_power_dark_ms | 1;
+        sl_log("auto power off is late: set to %d min, dark and silent %u min, its timer last put back %ld s ago; "
+               "audio %d, charger %d, usb %d, bluetooth receive %d, airplay %d, radio %d, sleep timer %d",
+               global_settings.poweroff, dark / 60000u, poweroff_idle_ticks() / HZ, audio_status(), charger,
+               usb_inserted(), sl_btrx_active, ap_active, st_active, get_sleep_timer_active());
+    }
+    if (held || dark < 2 * limit) return;
+    sl_log("auto power off: turning off anyway, dark and silent %u min, twice the %d min set", dark / 60000u,
+           global_settings.poweroff);
+    sl_power_dark_ms = sl_ms();          /* once: a refused power off is not asked for every second */
+    sl_poweroff();
+}
+
+/* The battery is empty (0 %: about eight minutes left dark and idle, on
+ * the R1's own run-downs): say so for ten seconds and turn off cleanly,
+ * before the power just goes. A charger stops it. Rockbox's own cut at
+ * 3400 mV stays behind this. */
+#define BAT_EMPTY_S 10
+static void sl_battery_empty(int level, bool charging)
+{
+    if (charging || level != 0 || battery_voltage() < 3000)   /* < 3 V: not read yet */
+    {
+        if (bat_empty_ms) { bat_empty_ms = 0; bye_cancel(); sl_log("battery empty: a charger came, not turning off"); }
+        return;
+    }
+    if (!bat_empty_ms)
+    {
+        bat_empty_ms = sl_ms() | 1;
+        sl_log("battery empty: %d mV, turning off in %d s", battery_voltage(), BAT_EMPTY_S);
+        bye_light();
+        bye_show(2, true);
+        lv_obj_set_style_text_align(bye_note, LV_TEXT_ALIGN_CENTER, 0);
+        sfx_play(SFX_SYS_BATT_LOW);
+    }
+    int32_t gone = (int32_t)(sl_ms() - bat_empty_ms);   /* signed: the start's | 1 can be a ms ahead */
+    int left = BAT_EMPTY_S - (gone > 0 ? gone / 1000 : 0);
+    if (left > 0)
+    {
+        char b[96];
+        snprintf(b, sizeof b, "%s\n%s", sl_tr("Battery empty"), sl_tr("Turning off in %d s"));
+        lv_label_set_text_fmt(bye_note, b, left);
+        return;
+    }
+    radio_flush();
+    hist_flush();
+    notes_flush();
+    clicker_flush();
+    rd_flush();
+    sys_poweroff();                      /* its goodbye says "Battery empty" (sloppy_shutdown_screen) */
+    bat_empty_ms = 0;                    /* not off (the database was busy): count again */
 }
 
 static void periodic(lv_timer_t *t)
@@ -9411,24 +11056,51 @@ static void periodic(lv_timer_t *t)
     bl_tick();
     sl_kernel_misuse_note();       /* dark too: a screen-off freeze is where it was seen */
     sl_torture_poll();                   /* a run asked for on the card (sloppy_torture.inc) */
+    sl_sleep_tick();                     /* sleep when dark */
+    sl_poweroff_late();
+    if (sl_trouble_start && is_playing())   /* music the user started: car mode plays by itself again */
+    {
+        sl_trouble_start = false;
+        sl_log("trouble: music plays, so car mode may play by itself again");
+    }
+    home_music_poll();
 #if defined(HIBY_R1) && !defined(SIMULATOR)
     usb_trace_flush();                   /* a plug that did not become USB mode, say: onto the card */
 #endif
 #if CONFIG_CHARGING
     power_sounds(battery_level(), charger_inserted());
+    sl_battery_empty(battery_level(), charger_inserted());
+#if defined(HAVE_GENERAL_PURPOSE_LED) && defined(HIBY_R1) && !defined(SIMULATOR)
+    {   /* the charging light: red while it charges, blue when full or held at the limit */
+        static long led_next;
+        if (!led_next || TIME_AFTER(current_tick, led_next))
+        {
+            led_next = current_tick + 2 * HZ;
+            led_hw_power(charger_inserted());
+        }
+    }
+#endif
 #else
     power_sounds(battery_level(), false);
+    sl_battery_empty(battery_level(), false);
 #endif
     if (!wallpaper_screen_dark)
     {
         periodic_ui();
     }
+    /* dark, the panel is only looked at for taps: nothing redraws, so
+     * nothing is presented, and the main loop can let the CPU rest between
+     * its own passes instead of spinning at the refresh rate. The wait stays
+     * at the pass below this one, where a pass with a frame clears it. */
+    if (wallpaper_screen_dark) sl_idle_rest = 1;
     sl_mem_watch();                      /* dark too: the music plays on */
     q_poll();
     wv_poll();                           /* the waveform hears the song with the screen dark too */
+    np_ab_poll();                        /* an A-B loop whose song has gone */
     sl_paused_poll();
     sleep_end_poll(wallpaper_screen_dark ? 1000 : 250);
     sl_audio_watch();
+    sl_bad_track_watch();
     sl_hold_watch();
     if (db_update_state != DBU_IDLE) db_update_poll();
     pet_tick();
@@ -9635,6 +11307,12 @@ static void sl_log_sync(uint32_t now)
 static void sl_card_sync(uint32_t now)
 {
     static uint32_t synced_at;
+    /* Unconditional on purpose: log_unsynced is cleared by sl_log_sync(), which
+     * runs just before this in the watchdog, so gating on it (tried in 966ba27)
+     * would skip the sync almost always. It also covers the card writes that
+     * are not log lines at all — settings, thumbnails, history, playlists.
+     * A cheap own counter of writes would be the way to narrow it, not the log
+     * flag. */
     if (log_held || now - synced_at < 10000) return;
     synced_at = now;
     int fd = log_fd;
@@ -9813,7 +11491,19 @@ static void sloppy_run(void)
     }
 #endif
     static bool erase_checked;           /* first: an erase asked for happens before anything of ours is read */
-    if (!erase_checked) { erase_checked = true; er_boot(); sl_ota_boot(); sl_card_guards(); lag_load(); }   /* then a swap cut short is finished */
+    if (!erase_checked)
+    {
+        erase_checked = true;
+        sloppy_boot_trace("run: erase check");
+        er_boot();
+        sloppy_boot_trace("run: update check");
+        sl_ota_boot();          /* then a swap cut short is finished */
+        sloppy_boot_trace("run: card guards");
+        sl_card_guards();
+        sloppy_boot_trace("run: lag load");
+        lag_load();
+        sloppy_boot_trace("run: log");
+    }
     sl_log("GabagoolOS start, Rockbox up for %ld.%02lds", current_tick / HZ, current_tick % HZ);
 
     touchscreen_set_mode(TOUCHSCREEN_POINT);   /* we do our own gestures */
@@ -9850,6 +11540,7 @@ static void sloppy_run(void)
         sloppy_boot_mark("drawn");
         splash_fade_out();
         lv_timer_create(bootlogo_tick, 3000, NULL);   /* once the start has settled */
+        if (sl_trouble_start) lv_timer_set_repeat_count(lv_timer_create(trouble_note_tick, 3000, NULL), 1);
         sfx_play(SFX_SYS_BOOT);
         log_boot_times();
         log_start_facts();
@@ -9865,10 +11556,11 @@ static void sloppy_run(void)
          * verdict before deciding the card needs a first scan. */
         if (lib_state == SL_LIB_LOADING)
             banner_show();
-        lv_timer_create(periodic, 250, NULL);
-        lv_timer_create(wallpaper_tick, 33, NULL);   /* ~30 fps live wallpaper */
+        if (!sl_timer_off("periodic")) lv_timer_create(periodic, 250, NULL);
+        if (!sl_timer_off("wallpaper")) lv_timer_create(wallpaper_tick, 33, NULL);   /* ~30 fps live wallpaper */
+        snow_init();
         lv_timer_create(qp_warmup, 1200, NULL);
-        lv_timer_create(coin_warm, 100, NULL);       /* Flip a Coin's faces, while idle */
+        if (!sl_timer_off("coin")) lv_timer_create(coin_warm, 100, NULL);       /* Flip a Coin's faces, while idle */
         lv_timer_create(up_boot_scan, 8000, NULL);   /* an update at the card's top, once the start has settled */
     }
     else tone_apply_all();               /* back from Classic, whose menus set the EQ and tone their own way */
@@ -9897,8 +11589,12 @@ static void sloppy_run(void)
         if (bl_loops == 2 && !ui_drawn)
         {
             ui_drawn = 1;
-            static const char *const argv[] = { "/m6-ready-ui", NULL };
-            if (!fork()) { execv(argv[0], (char *const *)argv); _exit(127); }
+            /* The old /m6-ready-ui hook is gone: nothing creates that file, the
+             * exec always failed with _exit(127), and the player runs as PID 1
+             * of its own pid namespace, so the unreaped child could never be
+             * re-parented away and stayed a zombie for the whole session.
+             * Readiness is already reported by M6_DISPLAY_READY and
+             * M6_PRESENT, which the launcher and the logs actually use. */
         }
         uint32_t lap_us[5] = { 0 };
 #define LAP(i) do { uint64_t t_ = sl_perf_now_us(); lap_us[i] += (uint32_t)(t_ - lap_at); lap_at = t_; } while (0)
@@ -10084,29 +11780,49 @@ static void sloppy_run(void)
         bool deep = !busy && !wallpaper_screen_dark && lib_state == SL_LIB_READY && !art_pending &&
                     touch_idle(now);
         bl_loops++;
+        m6_last_wait = wait;
         if (wallpaper_screen_dark) touch_dark_poll();
         /* With the touch reader stopped, a timer still due within two
          * frames is a page drawing its own animation (a canvas, a ticker):
          * keep its frames on time rather than rounded up to whole ticks. */
         if (deep && wait != LV_NO_TIMER_READY && wait < 34) busy = true;
         long cap = deep ? HZ / 10 : HZ / 20;
+        m6_cmd_poll();                 /* the touched cmd file, from this loop: the
+                                        * classic one below is not the one running */
+        if (m6_remote_once) { m6_remote_once = false; rm_set(1); }
         if (probe_log_on() && !(++m6_cmd_ticks % 20))
             sl_log("probe: pass %u, g_state %d, wait %u, deep %d, anims %d, %s",
                    (unsigned)bl_loops, (int)g_state, (unsigned)wait, (int)deep,
                    (int)lv_anim_count_running(), sl_at_where);
-        if (wallpaper_screen_dark) cap = !global_settings.sloppy_tap_wake ? HZ / 10 : dark_tap_armed ? HZ / 50 : HZ / 20;  /* nothing is drawn; the panel is looked at, faster after a first tap, unless Double tap to wake is off */
+        if (wallpaper_screen_dark) cap = !global_settings.sloppy_tap_wake ? HZ / 4 : dark_tap_armed ? HZ / 50 : HZ / 20;  /* nothing is drawn; the panel is looked at, faster after a first tap, unless Double tap to wake is off */
         long ticks = wait == LV_NO_TIMER_READY ? cap :
                      busy ? (long)wait * HZ / 1000 : ((long)wait * HZ + 999) / 1000;
         if (ticks > cap) ticks = cap;
         if (wallpaper_screen_dark && ticks < cap) ticks = cap;   /* never busier than before */
+        /* A start or a skip waiting for its sound, or the music's buffer
+         * under a second: the decoder runs only while this loop waits, so
+         * sleep as long as this pass drew (20 to 100 ms), never only yield */
+        uint32_t drew_ms = (uint32_t)((lap_at - lap_start) / 1000);
+        if (heard_waiting() || (is_playing() && pcmbuf_is_lowdata()))
+        {
+            long need = (long)drew_ms * HZ / 1000;
+            if (need < 2) need = 2;
+            if (need > HZ / 10) need = HZ / 10;
+            if (ticks < need) ticks = need;
+        }
+        if (sl_idle_rest && ticks < 20) ticks = 20;
         if (ticks < 1)
+        {
             yield();
+            heard_pass(drew_ms, 0);
+        }
         else
         {
             lag_wait_begin();
             uint64_t wait_from = sl_perf_now_us();
             long btn = sl_flip_key(button_get_w_tmo((int)ticks));
             uint64_t waited = sl_perf_now_us() - wait_from;
+            heard_pass(drew_ms, (uint32_t)(waited / 1000));
             if (waited >= (uint64_t)ticks * 1000000u / HZ + 1000000u && stall_lines < 30)
             {
                 stall_lines++;
@@ -10114,6 +11830,7 @@ static void sloppy_run(void)
                        (unsigned)(waited / 1000));
             }
             else lag_wait((uint32_t)(ticks * 1000 / HZ), (uint32_t)(waited / 1000));
+            sl_cmd_tap_release();
             if (btn != BUTTON_NONE) { touch_wake_event(btn, button_get_data()); handle_button(btn); }
         }
     }

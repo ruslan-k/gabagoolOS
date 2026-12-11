@@ -302,6 +302,9 @@ static void rm_pair_tests(void)
     assert(!rm_pair_obj && !sl_net_remote_pair_code(wrong, sizeof wrong, &serial));
     snprintf(path, sizeof path, "/pair?code=%s", code);
     rmt_get_as(path, "", 410);
+    rmt_get_as("/pair", "", 429);        /* the phone turned away puts no new page up (audit, 3 Dec) */
+    assert(!sl_net_remote_pair_code(wrong, sizeof wrong, &serial));
+    sl_net_remote_forget();              /* until the owner starts over */
 
     rm_test_pair();                      /* paired again, for the rest */
     assert(sl_net_remote_paired() == 1);
@@ -431,11 +434,14 @@ static void rm_tests(void)
         assert(test_track.elapsed == 199500);   /* not past the end */
         n = rmt_get("/api/vol?v=40", &b);
         assert(volume_pct() == 40 && rmt_num(b, "vol") == 40);
-        int sh = global_settings.playlist_shuffle;
+        /* off, songs, albums, off: the JSON says on or off */
+        global_settings.playlist_shuffle = false; global_settings.sloppy_shuffle_albums = 0;
         rmt_get("/api/cmd?c=shuffle", &b);
-        assert(global_settings.playlist_shuffle == !sh && strstr(b, sh ? "\"shuffle\":false" : "\"shuffle\":true"));
+        assert(sl_shuffle_state() == 1 && strstr(b, "\"shuffle\":true"));
         rmt_get("/api/cmd?c=shuffle", &b);
-        assert(global_settings.playlist_shuffle == sh);
+        assert(sl_shuffle_state() == 2 && strstr(b, "\"shuffle\":true"));
+        rmt_get("/api/cmd?c=shuffle", &b);
+        assert(sl_shuffle_state() == 0 && strstr(b, "\"shuffle\":false"));
         global_settings.repeat_mode = REPEAT_OFF;
         rmt_get("/api/cmd?c=repeat", &b); assert(global_settings.repeat_mode == REPEAT_ALL && rmt_num(b, "repeat") == 1);
         rmt_get("/api/cmd?c=repeat", &b); assert(global_settings.repeat_mode == REPEAT_ONE && rmt_num(b, "repeat") == 2);

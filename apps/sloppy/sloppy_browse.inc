@@ -255,6 +255,7 @@ static void pls_page(const char *path)
     lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW);
     lv_obj_set_style_pad_column(row, 12, 0);
     lv_obj_set_style_pad_bottom(row, 8, 0);
+    if (sl_ui_rtl()) lv_obj_set_style_base_dir(row, LV_BASE_DIR_RTL, 0);   /* Hebrew and Arabic: Play, the first, on the right */
     lv_obj_t *go = mn_pill(row, LV_SYMBOL_PLAY "  Play", 10, 2 * SL_R_PILL, true, pls_play_cb, (void *)0);
     lv_obj_set_flex_grow(go, 1);
     lv_obj_set_style_transform_pivot_x(go, lv_pct(50), 0);
@@ -420,15 +421,25 @@ static void pls_all_free(void)
     pls_all = NULL;
     pls_all_n = 0;
 }
-static int pls_cmp_name(const void *a, const void *b) { return sl_natcmp(*(char *const *)a, *(char *const *)b); }
-/* the playlist folder's .m3u and .m3u8 files into a fresh list; the caller frees it */
+/* a listed name without its folder ("/playlist_data/x.m3u" -> "x.m3u") */
+static const char *pls_base(const char *name) { const char *s = strrchr(name, '/'); return s ? s + 1 : name; }
+static int pls_cmp_name(const void *a, const void *b) { return sl_natcmp(pls_base(*(char *const *)a), pls_base(*(char *const *)b)); }
+/* HiBy's own firmware keeps its playlists here (as "a:\\..." paths, which
+ * playlist.c already reads); someone coming from it finds them listed too.
+ * Their names are kept whole ("/playlist_data/x.m3u") so pls_full needs no
+ * second guess at the folder. */
+#define PLS_HIBY_DIR "/playlist_data"
+/* the playlist folders' .m3u and .m3u8 files into a fresh list; the caller frees it */
 static int pls_list_names(char ***out)
 {
     int n = 0, cap = 0;
     char **l = NULL;
-    DIR *dir = opendir(sl_playlist_dir());
-    if (dir)
+    for (int k = 0; k < 2; k++)
     {
+        const char *dpath = k ? PLS_HIBY_DIR : sl_playlist_dir();
+        if (k && !strcasecmp(dpath, sl_playlist_dir())) break;   /* the same folder twice */
+        DIR *dir = opendir(dpath);
+        if (!dir) continue;
         struct DIRENT *entry;
         while ((entry = readdir(dir)) != NULL)
         {
@@ -439,7 +450,9 @@ static int pls_list_names(char ***out)
                 if (!g) break;
                 l = g;
             }
-            if (!(l[n] = strdup(entry->d_name))) break;
+            char whole[MAX_PATH];
+            if (k && snprintf(whole, sizeof whole, PLS_HIBY_DIR "/%s", entry->d_name) >= (int)sizeof whole) continue;
+            if (!(l[n] = strdup(k ? whole : entry->d_name))) break;
             n++;
         }
         closedir(dir);
@@ -451,7 +464,8 @@ static int pls_list_names(char ***out)
 static bool pls_full(char *out, size_t n, const char *name)
 {
     const char *d = sl_playlist_dir();
-    int len = snprintf(out, n, "%s%s%s", d, d[strlen(d) - 1] == '/' ? "" : "/", name);
+    int len = name[0] == '/' ? snprintf(out, n, "%s", name)
+                             : snprintf(out, n, "%s%s%s", d, d[strlen(d) - 1] == '/' ? "" : "/", name);
     return len > 0 && len < (int)n;
 }
 
@@ -517,7 +531,7 @@ static void pls_del_page(void)
     {
         if (!sel_has(i)) continue;
         char nm[MAX_PATH];
-        strlcpy(nm, pls_all[i], sizeof nm);
+        strlcpy(nm, pls_base(pls_all[i]), sizeof nm);
         char *dot = strrchr(nm, '.');
         if (dot && dot != nm) *dot = '\0';
         lv_obj_t *r = set_info(g, LV_SYMBOL_LIST, 0x7357e0, "", NULL, false);
@@ -570,7 +584,7 @@ static void pls_long_cb(lv_event_t *e)
     pls_acts_k = k;
     acts_begin();
     char nm[MAX_PATH];
-    strlcpy(nm, pls_all[k], sizeof nm);
+    strlcpy(nm, pls_base(pls_all[k]), sizeof nm);
     char *dot = strrchr(nm, '.');
     if (dot && dot != nm) *dot = '\0';
     lv_obj_t *hd = text(acts, "", &ss_semibold_18, C_SUB);
@@ -630,7 +644,7 @@ static void sl_saved_playlists_page_at(int offset, bool replace)
         char full[MAX_PATH];
         if (!pls_full(full, sizeof full, name)) continue;
         char shown_name[MAX_PATH];           /* "mix", not "mix.m3u8" */
-        strlcpy(shown_name, name, sizeof shown_name);
+        strlcpy(shown_name, pls_base(name), sizeof shown_name);
         char *dot = strrchr(shown_name, '.');
         if (dot && dot != shown_name) *dot = '\0';
         lv_obj_t *r = sl_target_set_row(g, "", "Playlist", full, 0, false, sl_saved_row_cb);
@@ -683,7 +697,7 @@ static void sl_games_page(void)
     sl_app_row(body, "Chess", "Play the computer or a friend", ACT_CHESS, IC_CHESS, 0x8a6a4a);
     sl_app_row(body, "Clicker", "Count anything, one tap at a time", ACT_CLICKER, IC_CLICKER, 0x4e9e8f);
     sl_app_row(body, "Metronome", "Keep time, 30 to 250 beats a minute", ACT_METRONOME, IC_METRONOME, 0xc4794a);
-    sl_app_row(body, "Arcade", "Game Boy games from your card, and Doom", ACT_ARCADE, IC_CARTRIDGE, 0x7a5bd6);
+    sl_app_row(body, "Arcade", "Game Boy and NES games from your card, and Doom", ACT_ARCADE, IC_CARTRIDGE, 0x7a5bd6);
     sl_app_row(body, "Spectrum", "Full screen, sideways", ACT_SPECTRUM, IC_SPECTRUM, 0x8a4fc9);
     sl_app_row(body, "Visualizer", "Your music, painting the screen", ACT_VISUALIZER, IC_VISUALIZER, 0x4b6fd6);
     sl_app_row(body, "Spacey Lines", "Draw into a spinning tunnel", ACT_SPACEY, IC_SPACEY, 0xb5568a);

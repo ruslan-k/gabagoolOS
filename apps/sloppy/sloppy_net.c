@@ -23,20 +23,17 @@
 #include <strings.h>
 #include <sys/select.h>
 #include <sys/socket.h>
-#include <sys/un.h>
 #include <sys/stat.h>
 #include <sys/time.h>
 #include <sys/types.h>
 #include <sys/wait.h>
 #include <time.h>
+#include "config.h"
+#include "m6-card.h"
 #include <unistd.h>
 #include "sloppy_net.h"
 #include "sloppy_ota.h"
 #include "sloppy_png.h"
-#if defined(FIIO_M6_LINUX) && !defined(SIMULATOR)
-#include "config.h"
-#include "m6-card.h"
-#endif
 
 /* sloppy.c's log (sloppy.h, which this plain-POSIX file doesn't include):
  * the radio's HTTPS setup says there what it found */
@@ -309,9 +306,9 @@ bool sl_net_wifi_up(void);
 bool sl_net_wireless_unsupported(void)
 {
 #ifdef FIIO_M6_LINUX
-    /* an M6 whose supplicant answers is a Wi-Fi the page can drive; Bluetooth
-     * on the M6 has no HCI node, so only that side stays unsupported */
-    return !sl_net_wifi_up();
+    /* Never block the UI thread on broker IPC here; wlan0 presence is O(1) and
+     * actual supplicant state is fetched asynchronously on wf_worker. */
+    return access("/sys/class/net/wlan0", F_OK) != 0;
 #else
     return sl_net_wireless_aic() && sl_net_aic_state() != 1;
 #endif
@@ -319,7 +316,8 @@ bool sl_net_wireless_unsupported(void)
 void sl_net_wireless_probe(char *out, size_t n)
 {
 #ifdef FIIO_M6_LINUX
-    snprintf(out, n, "M6 SCSC wireless: Linux service only; player radio controls disabled");
+    snprintf(out, n, "M6 SCSC wireless: broker IPC (%s)",
+             access("/sys/class/net/wlan0", F_OK) == 0 ? "wlan0 present" : "wlan0 absent");
     return;
 #endif
     int id = sl_net_soc_id();
@@ -339,7 +337,7 @@ void sl_net_wireless_probe(char *out, size_t n)
     if (id >= 0) snprintf(sid, sizeof sid, "0x%04x", id);
     snprintf(out, n, "soc id %s (%s), %s chip; driver modules: %s", sid, sl_net_soc_name(id),
              !sl_net_wireless_aic() ? (id < 0 ? "an unknown" : "the Broadcom") :
-             sl_net_aic_state() == 1 ? "an AIC8800D40" :
+             sl_net_aic_state() == 1 ? "an AIC8800D40 (HiBy 2.0 drivers)" :
              sl_net_aic_state() == 0 ? "an AIC8800D40 (no driver: needs the 2.0 boot menu)" :
              "an AIC8800D40 (its driver failed to load)",
              drivers[0] ? drivers : "none loaded");
@@ -369,7 +367,7 @@ static const struct sl_wifi_ap demo_aps[] = {
 };
 bool sl_net_wifi_power(bool on)
 {
-    if (on && sl_net_wireless_unsupported()) { wifi_last_error = "M6 supplicant not answering"; return false; }
+    if (on && sl_net_wireless_unsupported()) { wifi_last_error = "this R1's AIC8800 wireless chip is not supported yet"; return false; }
     demo_on = on; if (!on) demo_connected = false; return true;
 }
 bool sl_net_wifi_radio_missing(void) { return false; }
@@ -441,65 +439,120 @@ int sl_net_get(const char *url, char *out, size_t cap)
 bool sl_net_share_start(void) { return true; }
 void sl_net_share_stop(void) {}
 #else
-/* The sandbox serves the player no exec: /usr/sbin/wpa_cli is not there and
- * even the in-tree binaries are unreachable, so the ctrl protocol is spoken
- * inline. The supplicant's socket is root:root in another namespace. */
-static int wpa_talk(const char *cmd, char *out, size_t cap)
-{
-    static const char *const socks[] = { "/run/ws/wlan0", "/run/wpa_supplicant/wlan0", NULL };
-    if (cap < 2) return -1;
-    out[0] = '\0';
-    int fd = -1;
-    for (int i = 0; socks[i] && fd < 0; i++)
-    {
-        if (access(socks[i], F_OK)) continue;
-        int s = socket(AF_UNIX, SOCK_DGRAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
-        if (s < 0) return -1;
-        /* wpa_supplicant replies to the sender's address; an unbound client hangs in recv. */
-        struct sockaddr_un local = { .sun_family = AF_UNIX };
-        if (bind(s, (struct sockaddr *)&local, sizeof(sa_family_t)) < 0) { close(s); return -1; }
-        struct sockaddr_un a;
-        memset(&a, 0, sizeof a);
-        a.sun_family = AF_UNIX;
-        snprintf(a.sun_path, sizeof a.sun_path, "%s", socks[i]);
-        if (!connect(s, (struct sockaddr *)&a, sizeof a)) fd = s; else close(s);
-    }
-    if (fd < 0) return -1;
-    if (send(fd, cmd, strlen(cmd), 0) < 0) { close(fd); return -1; }
-    struct pollfd p = { .fd = fd, .events = POLLIN };
-    if (poll(&p, 1, 500) <= 0 || !(p.revents & POLLIN)) { close(fd); return -1; }
-    ssize_t n = recv(fd, out, cap - 1, 0);
-    close(fd);
-    if (n < 0) return -1;
-    out[n] = '\0';
-    if (n > 3 && out[0] >= '0' && out[0] <= '9' && out[3] == ' ') memmove(out, out + 4, (size_t)n - 3);
-    return 0;
-}
-
+#ifdef FIIO_M6_LINUX
+/* The player only ever has the two bind-mounted directories below; it cannot
+ * run wpa_cli itself, because its client socket would land in the player's own
+ * /tmp where the supplicant (another mount namespace) can never answer. The
+ * broker outside the sandbox is the only wpa_cli caller; see
+ * utils/m6-native/m6-wifi-broker.sh. Args travel as files a2/a3/a4 inside the
+ * request dir, so quoted SSIDs/PSKs need no dir-name encoding. One request at
+ * a time: a single shared reply file cannot serve two callers. */
+#define WIFI_REQ "/run/wifi/req"
+#define WIFI_RES "/run/wifi/res/reply"
 
 static int wpa(char *out, size_t cap, const char *a1, const char *a2, const char *a3, const char *a4)
 {
-    /* the player has no exec in its sandbox, so the command goes to the socket */
-    char cmd[512], reply[8192];
-    int n = snprintf(cmd, sizeof cmd, "%s%s%s%s%s%s%s",
-                     a1, a2 ? " " : "", a2 ? a2 : "",
-                     a3 ? " " : "", a3 ? a3 : "",
-                     a4 ? " " : "", a4 ? a4 : "");
-    if (n < 0 || (size_t)n >= sizeof cmd) return -1;
-    for (char *p = cmd; *p && *p != ' '; p++) *p = (char)toupper((unsigned char)*p);
-    if (wpa_talk(cmd, reply, sizeof reply)) return -1;
-    if (out && cap) snprintf(out, cap, "%s", reply);
-    return !strncmp(reply, "FAIL", 4);
+    static unsigned seq;
+    static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
+    char tmpdir[64], dir[64], path[96], reply[4096];
+    unsigned id;
+    FILE *f;
+    int i, rc = -1;
+    const char *args[3] = { a2, a3, a4 };
+
+    if (!a1 || !out || !cap) return -1;
+    pthread_mutex_lock(&lock);
+    id = ((unsigned)getpid() << 16) ^ (++seq * 2654435761u >> 8);
+    if (!id) id = ++seq;
+    snprintf(tmpdir, sizeof tmpdir, WIFI_REQ "/.tmp.%u", id);
+    snprintf(dir, sizeof dir, WIFI_REQ "/%u.%s", id, a1);
+    if (mkdir(tmpdir, 0700) == 0)
+    {
+        bool wrote_ok = true;
+        for (i = 0; i < 3; i++)
+        {
+            if (!args[i]) continue;
+            snprintf(path, sizeof path, "%s/a%d", tmpdir, i + 2);
+            int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+            if (fd < 0) { wrote_ok = false; break; }
+            size_t len = strlen(args[i]);
+            ssize_t wr = write(fd, args[i], len);
+            close(fd);
+            if (wr != (ssize_t)len) { wrote_ok = false; break; }
+        }
+        if (wrote_ok && rename(tmpdir, dir) == 0)
+        {
+            /* Broker polls every 200 ms; 4 s bounds slow scans/joins without hanging. */
+            for (i = 0; i < 40 && rc != 0; i++)
+            {
+                size_t n = 0;
+                if ((f = fopen(WIFI_RES, "r")))
+                {
+                    n = fread(reply, 1, sizeof reply - 1, f);
+                    fclose(f);
+                }
+                reply[n] = '\0';
+                if (n && !strncmp(reply, "id=", 3) && (unsigned)strtoul(reply + 3, NULL, 10) == id)
+                {
+                    const char *body = strchr(reply, '\n');
+                    if (body)
+                    {
+                        snprintf(out, cap, "%s", body + 1);
+                        rc = 0;
+                    }
+                }
+                if (!rc) break;
+                usleep(100000);
+            }
+            /* Best-effort cleanup if the broker never claimed the request. */
+            for (i = 0; i < 3; i++)
+            {
+                if (!args[i]) continue;
+                snprintf(path, sizeof path, "%s/a%d", dir, i + 2);
+                unlink(path);
+            }
+            rmdir(dir);
+        }
+        else
+        {
+            for (i = 0; i < 3; i++)
+            {
+                if (!args[i]) continue;
+                snprintf(path, sizeof path, "%s/a%d", tmpdir, i + 2);
+                unlink(path);
+            }
+            rmdir(tmpdir);
+        }
+    }
+    pthread_mutex_unlock(&lock);
+    return rc;
 }
 
+static bool wpa_ready(void)
+{
+    char out[256];
+    return wpa(out, sizeof out, "status", NULL, NULL, NULL) == 0 &&
+           strstr(out, "wpa_state=") != NULL;
+}
+#else
+static int wpa(char *out, size_t cap, const char *a1, const char *a2, const char *a3, const char *a4)
+{
+    const char *argv[] = { "wpa_cli", "-i", "wlan0", a1, a2, a3, a4, NULL };
+    return net_run(out, cap, 8000, argv);
+}
 
 static bool wpa_ready(void)
 {
     char out[32];
-    return wpa_talk("PING", out, sizeof out) == 0 && !strncmp(out, "PONG", 4);
+    const char *argv[] = { "wpa_cli", "-i", "wlan0", "ping", NULL };
+    return net_run(out, sizeof out, 1500, argv) == 0 && !strncmp(out, "PONG", 4);
 }
+#endif
 
+#ifndef SIMULATOR
+/* The M6 page drives the Linux supplicant directly; uisimulator has its own. */
 bool sl_net_wifi_up(void) { return wpa_ready(); }
+#endif
 
 static bool wpa_ok(const char *a1, const char *a2, const char *a3, const char *a4)
 {
@@ -547,29 +600,18 @@ static void wpa_unescape(char *dst, size_t n, const char *src, size_t len)
     dst[o] = '\0';
 }
 
-/* the saved network with this name: its id, or -1 */
-/* list_networks with a double tab before the name (tabs=1): the plain form
- * puts the BSSID there, which is all "-" until wpa_supplicant has assigned one */
-static int wpa_networks(char *out, size_t cap)
+/* look up ssid in an already-fetched list_networks output: its id, or -1 */
+static int wpa_saved_id_in(const char *list, const char *ssid)
 {
-    return wpa_talk("LIST_NETWORKS", out, cap);
-}
-
-
-static int wpa_saved_id(const char *ssid)
-{
-    static char out[4096];
-    if (wpa_networks(out, sizeof out)) return -1;
-    char *line = strchr(out, '\n');           /* skip the header */
+    const char *line = strchr(list, '\n');           /* skip the header */
     while (line && *++line)
     {
-        char *end = strchr(line, '\n');
+        const char *end = strchr(line, '\n');
         size_t len = end ? (size_t)(end - line) : strlen(line);
-        char *tab = memchr(line, '\t', len);
-        tab = tab ? memchr(tab + 1, '\t', len - (size_t)(tab + 1 - line)) : NULL;
+        const char *tab = memchr(line, '\t', len);
         if (tab)
         {
-            char *tab2 = memchr(tab + 1, '\t', len - (size_t)(tab + 1 - line));
+            const char *tab2 = memchr(tab + 1, '\t', len - (size_t)(tab + 1 - line));
             char name[33];
             wpa_unescape(name, sizeof name, tab + 1, tab2 ? (size_t)(tab2 - tab - 1) : len - (size_t)(tab + 1 - line));
             if (!strcmp(name, ssid)) return atoi(line);
@@ -577,6 +619,14 @@ static int wpa_saved_id(const char *ssid)
         line = end;
     }
     return -1;
+}
+
+/* the saved network with this name: its id, or -1 */
+static int wpa_saved_id(const char *ssid)
+{
+    char out[4096];
+    if (wpa(out, sizeof out, "list_networks", NULL, NULL, NULL)) return -1;
+    return wpa_saved_id_in(out, ssid);
 }
 
 /* An AIC8800 unit on the 2.0 system: HiBy's own power gate. wifi_on.sh
@@ -623,10 +673,22 @@ static bool aic_wifi_power(bool on)
 bool sl_net_wifi_power(bool on)
 {
 #ifdef FIIO_M6_LINUX
-    /* the radio is always on under Linux, and the page reaches its list only
-     * through a scan job, which needs this job to succeed first */
-    (void)on;
     wifi_last_error = NULL;
+    if (!on) {
+        if (!wpa_ok("disconnect", NULL, NULL, NULL)) {
+            wifi_last_error = "Wi-Fi disconnect failed";
+            return false;
+        }
+        return true;
+    }
+    /* Re-enable saved networks and ask supplicant to reconnect if any exist;
+     * succeed whenever the supplicant answers so scan works even with 0 saved APs. */
+    (void)wpa_ok("enable_network", "all", NULL, NULL);
+    (void)wpa_ok("reconnect", NULL, NULL, NULL);
+    if (!wpa_ready()) {
+        wifi_last_error = "wpa_supplicant did not answer";
+        return false;
+    }
     return true;
 #endif
     wifi_last_error = NULL;
@@ -724,12 +786,26 @@ bool sl_net_wifi_radio_missing(void)
  * into state when it is not NULL; empty when the supplicant is not up. */
 static void wifi_status(struct sl_wifi_status *s, char *state, size_t n)
 {
-    char out[2048];
+    static char out[2048];
     memset(s, 0, sizeof *s);
     if (state) state[0] = '\0';
+#if defined(FIIO_M6_LINUX)
+    /* One line saying which early exit fired: "unavailable" on the page cannot
+     * tell a missing interface from a supplicant that never answered. */
+    {
+        int have_net = access("/sys/class/net/wlan0", F_OK) == 0;
+        int rc = have_net ? wpa(out, sizeof out, "status", NULL, NULL, NULL) : -1;
+        sl_log("wifi status: netsys=%d rc=%d state=%d", have_net, rc,
+               strstr(out, "wpa_state=") != NULL);
+        if (!have_net) return;
+        if (rc) return;
+        if (!strstr(out, "wpa_state=")) return;
+    }
+#else
     if (access("/sys/class/net/wlan0", F_OK)) return;
     if (wpa(out, sizeof out, "status", NULL, NULL, NULL)) return;
     if (!strstr(out, "wpa_state=")) return;
+#endif
     s->on = true;
     bool complete = false;
     for (char *line = out; line && *line; )
@@ -777,11 +853,9 @@ int sl_net_wifi_scan(struct sl_wifi_ap *aps, int max)
     net_start_error[0] = '\0';
     /* FAIL-BUSY: the supplicant is already scanning (it does right after
      * it starts) or joining; its results are as good as ours */
-    int rc = wpa(out, sizeof out, "scan", NULL, NULL, NULL);
-    if (rc < 0 ||
+    if (wpa(out, sizeof out, "scan", NULL, NULL, NULL) ||
         (strncmp(out, "OK", 2) && strncmp(out, "FAIL-BUSY", 9))) {
-        /* Fixed labels only: a scan must never log credentials or raw supplicant text. */
-        wifi_last_error = rc < 0 ? "SCAN transport failure" : "wpa_cli scan failed";
+        wifi_last_error = "wpa_cli scan failed";
         return -1;
     }
     for (int tries = 0; ; tries++)
@@ -822,7 +896,12 @@ int sl_net_wifi_scan(struct sl_wifi_ap *aps, int max)
         }
         line = end;
     }
-    for (int i = 0; i < n; i++) aps[i].saved = wpa_saved_id(aps[i].ssid) >= 0;
+    {
+        char saved_list[4096];
+        bool have_saved = wpa(saved_list, sizeof saved_list, "list_networks", NULL, NULL, NULL) == 0;
+        for (int i = 0; i < n; i++)
+            aps[i].saved = have_saved && wpa_saved_id_in(saved_list, aps[i].ssid) >= 0;
+    }
     qsort(aps, (size_t)n, sizeof *aps, ap_cmp);
     return n;
 }
@@ -833,11 +912,10 @@ static bool wpa_temp_disabled(const char *id)
 {
     static char out[4096];
     size_t n = strlen(id);
-    if (wpa_networks(out, sizeof out)) return false;
+    if (wpa(out, sizeof out, "list_networks", NULL, NULL, NULL)) return false;
     for (char *line = out; line; line = strchr(line, '\n'), line = line ? line + 1 : NULL)
     {
-        const char *tab = strchr(line, '\t');
-        if (strncmp(line, id, n) || !tab || (size_t)(tab - line) != n) continue;
+        if (strncmp(line, id, n) || line[n] != '\t') continue;
         char *end = strchr(line, '\n');
         if (end) *end = '\0';
         return strstr(line, "[TEMP-DISABLED]") != NULL;
@@ -867,16 +945,12 @@ bool sl_net_wifi_connect_ex(const char *ssid, const char *psk, bool hidden)
         if (hidden && !wpa_ok("set_network", id, "scan_ssid", "1")) goto failed;   /* ask for it by name */
         if (psk && *psk)
         {
-            if (!wpa_ok("set_network", id, "key_mgmt", "WPA-PSK")) goto failed;
             if (!wpa_quote(quoted, sizeof quoted, psk) ||
                 !wpa_ok("set_network", id, "psk", quoted)) goto failed;
         }
         else if (!wpa_ok("set_network", id, "key_mgmt", "NONE")) goto failed;
     }
     snprintf(id, sizeof id, "%d", nid);
-    /* set_network stores the network disabled; on M6 firmware select_network alone
-     * leaves it DISABLED and the join never starts. Exercise it, then select it. */
-    if (!wpa_ok("enable_network", id, NULL, NULL)) goto failed;
     if (!wpa_ok("select_network", id, NULL, NULL)) goto failed;
     /* What the supplicant got to says why a join failed. The udhcpc that
      * wifi_up.sh started may be resting up to 20 s between attempts, or
@@ -894,8 +968,12 @@ bool sl_net_wifi_connect_ex(const char *ssid, const char *psk, bool hidden)
         {
             if (!dhcp_asked)
             {
+#ifdef FIIO_M6_LINUX
+                (void)wpa_ok("dhcp", NULL, NULL, NULL);
+#else
                 net_sh(NULL, 0, 3000, "killall -USR2 udhcpc && killall -USR1 udhcpc ||"
                        " { udhcpc -i wlan0 >/dev/null 2>&1 & }");
+#endif
                 dhcp_asked = true;
                 wifi_last_error = "Joined, but the network gave no address";
                 continue;
@@ -920,10 +998,6 @@ bool sl_net_wifi_connect_ex(const char *ssid, const char *psk, bool hidden)
         }
     }
     bool ok = st.connected && !strcmp(st.ssid, ssid);
-    /* One line per join: the page shows the reason, the log shows the state it saw,
-     * which is the only way to tell a missing DHCP answer from a wrong password. */
-    sl_log("join: ssid=%s id=%d added=%d state=%s connected=%d reason=%s", ssid, nid, added,
-           state, (int)st.connected, wifi_last_error ? wifi_last_error : "-");
     if (!ok) goto failed;
     wifi_last_error = NULL;
     if (added && saved >= 0)
@@ -935,10 +1009,12 @@ bool sl_net_wifi_connect_ex(const char *ssid, const char *psk, bool hidden)
     wpa_ok("enable_network", "all", NULL, NULL);
     wpa_ok("set", "update_config", "1", NULL);
     wpa_ok("save_config", NULL, NULL, NULL);
+    memset(quoted, 0, sizeof quoted);
     return true;
 failed:
     if (added) wpa_ok("remove_network", id, NULL, NULL);
     wpa_ok("enable_network", "all", NULL, NULL);
+    memset(quoted, 0, sizeof quoted);
     return false;
 }
 
@@ -1257,9 +1333,10 @@ static bool dl_fetch(const char *url, const char *base, char *file, size_t filen
     char cur[1024];
     strncpy(cur, url, sizeof cur - 1);
     cur[sizeof cur - 1] = '\0';
-    for (int hop = 0; hop < 4; hop++)
+    for (int hop = 0; hop < 8; hop++)   /* GitHub alone takes three since the account was renamed (old name, latest, the file's store): four left none to spare */
     {
         if (strncasecmp(cur, "http://", 7)) return false;   /* https needs TLS; phones on a LAN use http */
+        for (const char *q = cur; *q; q++) if ((unsigned char)*q <= 0x20 || *q == 0x7f) return false;   /* no second line in our request */
         char host[256], port[8] = "80";
         const char *h = cur + 7, *slash = strchr(h, '/');
         size_t hl = slash ? (size_t)(slash - h) : strlen(h);
@@ -1272,6 +1349,12 @@ static bool dl_fetch(const char *url, const char *base, char *file, size_t filen
         memset(&hints, 0, sizeof hints);
         hints.ai_socktype = SOCK_STREAM;
         if (getaddrinfo(host, port, &hints, &ai)) return false;
+        /* a cast comes from a phone or server on the network, never from the
+         * player itself: its own services are not for a stranger to reach
+         * through us (audit, 3 Dec) */
+        bool self = ai->ai_family == AF_INET ? (ntohl(((struct sockaddr_in *)ai->ai_addr)->sin_addr.s_addr) >> 24) == 127
+                  : ai->ai_family == AF_INET6 && IN6_IS_ADDR_LOOPBACK(&((struct sockaddr_in6 *)ai->ai_addr)->sin6_addr);
+        if (self) { freeaddrinfo(ai); return false; }
         int s = socket(ai->ai_family, SOCK_STREAM, 0);
         struct timeval tv = { 15, 0 };
         setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
@@ -1509,7 +1592,7 @@ static size_t device_xml(char *o, size_t n)
         "<?xml version=\"1.0\"?><root xmlns=\"urn:schemas-upnp-org:device-1-0\" xmlns:dlna=\"urn:schemas-dlna-org:device-1-0\">"
         "<specVersion><major>1</major><minor>0</minor></specVersion><device>"
         "<deviceType>" RENDERER "</deviceType><friendlyName>%s</friendlyName>"
-        "<manufacturer>GabagoolOS</manufacturer><modelName>FiiO M6</modelName><modelNumber>1</modelNumber>"
+        "<manufacturer>GabagoolOS</manufacturer><modelName>HiBy R1</modelName><modelNumber>1</modelNumber>"
         "<dlna:X_DLNADOC>DMR-1.50</dlna:X_DLNADOC><UDN>%s</UDN><serviceList>"
         "<service><serviceType>" AVT "</serviceType><serviceId>urn:upnp-org:serviceId:AVTransport</serviceId>"
         "<SCPDURL>/avt.xml</SCPDURL><controlURL>/ctl/avt</controlURL><eventSubURL>/evt/avt</eventSubURL></service>"
@@ -1650,6 +1733,27 @@ static void http_send(int c, const char *status, const char *ctype, const char *
     if (len) send(c, body, len, 0);
 }
 
+/* Control points (phone apps, other players) name us by our address and
+ * send no Origin. A web page does: through a name that is really ours
+ * (DNS rebinding) or from another site, it must not drive the player. */
+static bool dl_trusted(const char *req, const char *body)
+{
+    for (const char *l = strstr(req, "\r\n"); l && l + 2 < body; l = strstr(l + 2, "\r\n"))
+    {
+        const char *v = l + 2;
+        if (!strncasecmp(v, "Origin:", 7)) return false;
+        if (!strncasecmp(v, "Host:", 5))
+        {
+            v += 5;
+            while (*v == ' ') v++;
+            size_t hl = strcspn(v, ":\r");
+            bool ip = hl > 0;
+            for (size_t i = 0; i < hl; i++) if (!isdigit((unsigned char)v[i]) && v[i] != '.') ip = false;
+            if (!ip && v[0] != '[' && !(hl == 9 && !strncasecmp(v, "localhost", 9))) return false;
+        }
+    }
+    return true;
+}
 static void http_client(int c)
 {
     static char req[32768], out[24576], args[8192];
@@ -1658,7 +1762,10 @@ static void http_client(int c)
     setsockopt(c, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
     char *body = NULL;
     size_t want = 0;
-    while (n < sizeof req - 1)
+    /* the whole request within 5 s: one slow sender held this thread, and
+     * with it discovery and turning DLNA off, for as long as it liked */
+    uint32_t until = net_ms() + 5000;
+    while (n < sizeof req - 1 && dl_run && (int32_t)(until - net_ms()) > 0)
     {
         ssize_t r = recv(c, req + n, sizeof req - 1 - n, 0);
         if (r <= 0) break;
@@ -1675,6 +1782,7 @@ static void http_client(int c)
     if (!body) return;
     char method[16], path[256];
     if (sscanf(req, "%15s %255s", method, path) != 2) return;
+    if (!dl_trusted(req, body)) { http_send(c, "403 Forbidden", "text/plain", "", 0, NULL); return; }
     if (!strcmp(method, "GET") || !strcmp(method, "HEAD"))
     {
         size_t len;
@@ -1946,10 +2054,17 @@ static int rd_open(const char *url)
 }
 #ifndef NET_DEMO
 #include <dlfcn.h>
-/* HTTPS for the radio through the OpenSSL the R1's own system carries
+/* HTTPS through the OpenSSL the R1's own system carries
  * (/usr/lib/libssl.so.1.1), loaded when first wanted: no build-time
- * dependency, and wget only when it is missing. Like wget's own TLS, the
- * server's certificate is not checked (the system has no CA bundle). */
+ * dependency, and wget only when it is missing. The system has no CA
+ * bundle, so ours comes on the card (.rockbox/certs/ca.pem). A request
+ * that carries a password or token (nr_http_req) goes ahead only when the
+ * server proves who it is: a certificate from that bundle for its name, or,
+ * for a server on the home network (often self-signed), the same
+ * certificate it showed the first time (.rockbox/sloppy/tls-pins). The
+ * radio streams carry no secrets and still take any certificate. Audit,
+ * 3 Dec: before this, anyone on a shared Wi-Fi could pose as the owner's
+ * music server and read the password. */
 static struct {
     bool tried, ok;
     void *(*method)(void);
@@ -1963,6 +2078,14 @@ static struct {
     void (*ssl_free)(void *);
     int (*get_error)(const void *, int);   /* optional: a read that timed out, not failed */
     void *ctx;
+    /* checking who the server is (all needed for any check at all) */
+    int (*set1_host)(void *, const char *);
+    long (*verify_result)(const void *);
+    void *(*peer_cert)(const void *);
+    int (*i2d)(void *, unsigned char **);
+    void (*x509_free)(void *);
+    unsigned char *(*sha256)(const unsigned char *, size_t, unsigned char *);
+    bool checks, ca;                     /* the functions are there; the bundle is loaded */
 } tls;
 static pthread_mutex_t tls_lock = PTHREAD_MUTEX_INITIALIZER;   /* the radio and the Audiobookshelf worker both load it */
 static bool tls_load_locked(void);
@@ -1993,8 +2116,80 @@ static bool tls_load_locked(void)
     *(void **)&tls.get_error = dlsym(s, "SSL_get_error");
     tls.ok = tls.method && tls.ctx_new && tls.ssl_new && tls.set_fd && tls.ctrl && tls.connect && tls.read &&
              tls.write && tls.ssl_free && (tls.ctx = tls.ctx_new(tls.method()));
-    sl_log("radio: %s", tls.ok ? "HTTPS through the system's OpenSSL" : "OpenSSL incomplete: HTTPS goes through wget");
+    *(void **)&tls.set1_host = dlsym(s, "SSL_set1_host");
+    *(void **)&tls.verify_result = dlsym(s, "SSL_get_verify_result");
+    *(void **)&tls.peer_cert = dlsym(s, "SSL_get_peer_certificate");
+    *(void **)&tls.i2d = dlsym(c, "i2d_X509");
+    *(void **)&tls.x509_free = dlsym(c, "X509_free");
+    *(void **)&tls.sha256 = dlsym(c, "SHA256");
+    int (*load_ca)(void *, const char *, const char *) = (int (*)(void *, const char *, const char *))dlsym(s, "SSL_CTX_load_verify_locations");
+    void *(*get0_param)(void *) = (void *(*)(void *))dlsym(s, "SSL_CTX_get0_param");
+    int (*set_flags)(void *, unsigned long) = (int (*)(void *, unsigned long))dlsym(c, "X509_VERIFY_PARAM_set_flags");
+    tls.checks = tls.ok && tls.set1_host && tls.verify_result && tls.peer_cert && tls.i2d && tls.x509_free && tls.sha256;
+    if (tls.checks && load_ca)
+    {
+        char ca[256];
+        snprintf(ca, sizeof ca, "%s/.rockbox/certs/ca.pem", net_root());
+        tls.ca = load_ca(tls.ctx, ca, NULL) == 1;
+        /* the player's clock can be years off until it hears the time: dates
+         * are not what proves a server here (X509_V_FLAG_NO_CHECK_TIME) */
+        if (tls.ca && get0_param && set_flags) set_flags(get0_param(tls.ctx), 0x200000);
+    }
+    sl_log("tls: %s; servers %s", tls.ok ? "HTTPS through the system's OpenSSL" : "OpenSSL incomplete: HTTPS goes through wget",
+           !tls.checks ? "cannot be checked" : tls.ca ? "checked against the card's bundle" : "on the home network only (no .rockbox/certs/ca.pem)");
     return tls.ok;
+}
+/* A name or address on the home network: there a server may well use a
+ * certificate it made itself, so it is held to the first one it showed. */
+static bool tls_home(const char *host)
+{
+    unsigned a, b, c2, d;
+    if (sscanf(host, "%u.%u.%u.%u", &a, &b, &c2, &d) == 4)
+        return a == 10 || a == 127 || (a == 172 && b >= 16 && b < 32) || (a == 192 && b == 168) ||
+               (a == 169 && b == 254) || (a == 100 && b >= 64 && b < 128);
+    if (host[0] == '[') return !strncasecmp(host, "[fd", 3) || !strncasecmp(host, "[fc", 3) || !strncasecmp(host, "[fe80", 5) || !strcmp(host, "[::1]");
+    size_t n = strlen(host);
+    static const char *const ends[] = { ".local", ".lan", ".home", ".internal", ".home.arpa" };
+    for (unsigned i = 0; i < sizeof ends / sizeof *ends; i++)
+    {
+        size_t e = strlen(ends[i]);
+        if (n > e && !strcasecmp(host + n - e, ends[i])) return true;
+    }
+    return !strchr(host, '.');           /* a bare name: the router's own naming */
+}
+/* After the handshake: may a secret go to this server? (under no lock:
+ * the pins file is read and appended whole each time, rarely) */
+static pthread_mutex_t tls_pin_lock = PTHREAD_MUTEX_INITIALIZER;
+static bool tls_peer_ok(void *ssl, const char *host)
+{
+    if (!tls.checks) return false;
+    if (tls.ca && tls.verify_result(ssl) == 0) return true;   /* X509_V_OK: a known authority vouches for this name */
+    if (!tls_home(host)) return false;
+    void *x = tls.peer_cert(ssl);
+    if (!x) return false;
+    unsigned char der[8192], *q = der, md[32];
+    int dn = tls.i2d(x, NULL);
+    bool fit = dn > 0 && dn <= (int)sizeof der && tls.i2d(x, &q) == dn;
+    tls.x509_free(x);
+    if (!fit) return false;
+    tls.sha256(der, (size_t)dn, md);
+    char hex[65];
+    for (int i = 0; i < 32; i++) snprintf(hex + 2 * i, 3, "%02x", md[i]);
+    char path[256], line[320];
+    snprintf(path, sizeof path, "%s/.rockbox/sloppy/tls-pins", net_root());
+    pthread_mutex_lock(&tls_pin_lock);
+    bool known = false, same = false;
+    FILE *f = fopen(path, "r");
+    while (f && fgets(line, sizeof line, f))
+    {
+        char h[256], p[80];
+        if (sscanf(line, "%255s %79s", h, p) == 2 && !strcasecmp(h, host)) { known = true; same = !strcmp(p, hex); break; }
+    }
+    if (f) fclose(f);
+    if (!known && (f = fopen(path, "a"))) { fprintf(f, "%s %s\n", host, hex); fclose(f); same = true; }
+    pthread_mutex_unlock(&tls_pin_lock);
+    if (!same) sl_log("tls: %s showed a different certificate than before: refused", host);
+    return same;
 }
 static void *rd_ssl;                     /* the stream's TLS, when it has one */
 static volatile int rd_sock = -1;        /* the socket being opened, so a stop can cut it short */
@@ -2668,27 +2863,32 @@ static void rd_flac(size_t have0)
     bool info = false;
     /* the metadata: STREAMINFO is the first block */
     size_t at = 4;
-    for (bool last = false; !last && rd_run; )
+    for (bool last = false; !last; )
     {
-        while (have < at + 4 && rd_run) if (!rd_more(buf, &have, RD_BIG)) goto end;
+        /* a header near the end of the buffer: what is left moves to the
+         * front first, so the wait below can always make progress (audit,
+         * 3 Dec: a stream could spin here, then read past the buffer) */
+        if (at + 4 + 34 > RD_BIG) { memmove(buf, buf + at, have - at); have -= at; at = 0; }
+        while (have < at + 4) if (!rd_run || !rd_more(buf, &have, RD_BIG)) goto end;
         last = buf[at] & 0x80;
         size_t len = (size_t)buf[at + 1] << 16 | (size_t)buf[at + 2] << 8 | buf[at + 3];
         if ((buf[at] & 0x7f) == 0)
         {
-            while (have < at + 4 + 34 && rd_run) if (!rd_more(buf, &have, RD_BIG)) goto end;
+            while (have < at + 4 + 34) if (!rd_run || !rd_more(buf, &have, RD_BIG)) goto end;
             if (!rd_flac_info(buf + at + 4)) goto end;
             info = true;
         }
         at += 4 + len;
         /* a picture or tags bigger than the buffer go by, a piece at a time */
-        while (at > have && rd_run)
+        while (at > have)
         {
+            if (!rd_run) goto end;
             at -= have;
             have = 0;
             if (!rd_more(buf, &have, RD_BIG)) goto end;
         }
     }
-    if (!info) { snprintf(rd_why, sizeof rd_why, "FLAC without its stream info"); goto end; }
+    if (!info || at > have) { snprintf(rd_why, sizeof rd_why, "FLAC without its stream info"); goto end; }
     memmove(buf, buf + at, have - at);
     have -= at;
     while (rd_run)
@@ -3270,7 +3470,7 @@ static const char rm_manifest[] =
     "{\"name\":\"GabagoolOS Remote\",\"short_name\":\"GabagoolOS\",\"id\":\"/\",\"start_url\":\"/?app\","
     "\"scope\":\"/\",\"display\":\"standalone\",\"orientation\":\"portrait\","
     "\"background_color\":\"#0d1219\",\"theme_color\":\"#0d1219\","
-    "\"description\":\"Play, pause, skip, search and queue on your FiiO M6 from your phone.\","
+    "\"description\":\"Play, pause, skip, search and queue on your HiBy R1 from your phone.\","
     "\"icons\":[{\"src\":\"/icon-192.png\",\"sizes\":\"192x192\",\"type\":\"image/png\",\"purpose\":\"any\"},"
     "{\"src\":\"/icon-512.png\",\"sizes\":\"512x512\",\"type\":\"image/png\",\"purpose\":\"any\"},"
     "{\"src\":\"/icon-512.png\",\"sizes\":\"512x512\",\"type\":\"image/png\",\"purpose\":\"maskable\"}]}";
@@ -3393,6 +3593,27 @@ static char rm_pcode[8];                     /* the code on screen; "" none */
 static uint32_t rm_pcode_until, rm_plock_until;
 static unsigned rm_pcode_serial;
 static int rm_pfails;
+/* The code belongs to the phone that asked for it: only that address may
+ * type it, and only its wrong guesses count, so another machine on the
+ * Wi-Fi can neither spend the owner's tries nor lock the owner out
+ * (audit, 3 Dec). A code dismissed on the player keeps that address from
+ * asking again until the remote is restarted or Forget. */
+#define RM_REFUSED 8
+static char rm_pcode_ip[64], rm_plock_ip[64], rm_refused[RM_REFUSED][64];
+static int rm_nrefused;
+static void rm_peer(int fd, char *ip, size_t n)
+{
+    struct sockaddr_storage a;
+    socklen_t al = sizeof a;
+    ip[0] = '\0';
+    if (!getpeername(fd, (struct sockaddr *)&a, &al))
+        getnameinfo((struct sockaddr *)&a, al, ip, (socklen_t)n, NULL, 0, NI_NUMERICHOST);
+}
+static bool rm_is_refused(const char *ip)
+{
+    for (int i = 0; i < rm_nrefused; i++) if (!strcmp(rm_refused[i], ip)) return true;
+    return false;
+}
 static void rm_random(unsigned char *b, size_t n)
 {
     int f = open("/dev/urandom", O_RDONLY);
@@ -3455,30 +3676,42 @@ static bool rm_paired(const char *req)
 }
 static void rm_pair(int fd, const char *query)
 {
-    char code[16], cookie[128], tok[RM_TOK + 1];
+    char code[16], cookie[128], tok[RM_TOK + 1], ip[64];
     bool has = query && sl_net_query_param(query, "code", code, sizeof code);
     uint32_t now = net_ms();
     int st;
+    rm_peer(fd, ip, sizeof ip);
     pthread_mutex_lock(&rm_pair_lock);
     if (rm_pcode[0] && (int32_t)(now - rm_pcode_until) >= 0) rm_pcode[0] = '\0';
-    if ((int32_t)(now - rm_plock_until) < 0) st = 429;
+    if ((!has && rm_is_refused(ip)) || ((int32_t)(now - rm_plock_until) < 0 && !strcmp(ip, rm_plock_ip))) st = 429;
     else if (!has)
     {
-        if (!rm_pcode[0])                    /* a code on the player's screen: a new one only when none waits */
+        if (rm_pcode[0] && strcmp(ip, rm_pcode_ip)) st = 409;   /* another phone's code is on the screen */
+        else if (!rm_pcode[0])               /* a code on the player's screen: a new one only when none waits */
         {
+            snprintf(rm_pcode_ip, sizeof rm_pcode_ip, "%s", ip);
+            rm_pfails = 0;
             unsigned char r[4];
             rm_random(r, sizeof r);
             snprintf(rm_pcode, sizeof rm_pcode, "%06lu", (unsigned long)(((uint32_t)r[0] << 24 | r[1] << 16 | r[2] << 8 | r[3]) % 1000000u));
             rm_pcode_serial++;
             rm_pcode_until = now + RM_CODE_MS;   /* asking again keeps neither it nor its tries going */
+            st = 202;
         }
-        st = 202;
+        else st = 202;
     }
     else if (!rm_pcode[0]) st = 410;
+    else if (strcmp(ip, rm_pcode_ip)) st = 403;  /* not the phone the code was shown for: counts for nothing */
     else if (strcmp(code, rm_pcode))
     {
         st = 403;
-        if (++rm_pfails >= RM_TRIES) { rm_pcode[0] = '\0'; rm_pfails = 0; rm_plock_until = now + RM_LOCK_MS; st = 429; }
+        if (++rm_pfails >= RM_TRIES)
+        {
+            rm_pcode[0] = '\0'; rm_pfails = 0;
+            rm_plock_until = now + RM_LOCK_MS;
+            snprintf(rm_plock_ip, sizeof rm_plock_ip, "%s", ip);
+            st = 429;
+        }
     }
     else
     {
@@ -3498,6 +3731,7 @@ static void rm_pair(int fd, const char *query)
         { 200, "200 OK", "{\"ok\":true}" },
         { 202, "202 Accepted", "{\"code\":6}" },   /* the player shows it */
         { 403, "403 Forbidden", "{\"error\":\"code\"}" },
+        { 409, "409 Conflict", "{\"error\":\"busy\"}" },   /* another phone is pairing right now */
         { 410, "410 Gone", "{\"error\":\"expired\"}" },
         { 429, "429 Too Many Requests", "{\"error\":\"wait\"}" },
     };
@@ -3524,6 +3758,12 @@ bool sl_net_remote_pair_code(char *code, size_t n, unsigned *serial)
 void sl_net_remote_pair_cancel(void)
 {
     pthread_mutex_lock(&rm_pair_lock);
+    if (rm_pcode[0] && (int32_t)(net_ms() - rm_pcode_until) >= 0) rm_pcode[0] = '\0';   /* run out: nobody refused it */
+    if (rm_pcode[0] && rm_pcode_ip[0] && !rm_is_refused(rm_pcode_ip))   /* dismissed while it waited: that address asks no more */
+    {
+        if (rm_nrefused == RM_REFUSED) memmove(rm_refused[0], rm_refused[1], sizeof rm_refused[0] * (RM_REFUSED - 1)), rm_nrefused--;
+        snprintf(rm_refused[rm_nrefused++], sizeof rm_refused[0], "%s", rm_pcode_ip);
+    }
     rm_pcode[0] = '\0';
     pthread_mutex_unlock(&rm_pair_lock);
 }
@@ -3545,6 +3785,7 @@ void sl_net_remote_forget(void)
     rm_pcode[0] = '\0';
     rm_pfails = 0;
     rm_plock_until = net_ms();               /* a fresh start: whoever holds the player may pair at once */
+    rm_nrefused = 0;
     pthread_mutex_unlock(&rm_pair_lock);
 }
 /* A question for the UI thread (rm_tick answers it): false when it gave
@@ -3769,6 +4010,7 @@ static void *rm_loop(void *unused)
 bool sl_net_remote_start(void)
 {
     if (rm_up) return true;
+    rm_nrefused = 0;                         /* a new session: earlier "Don't pair" answers are forgotten */
     int one = 1;
     rm_sock = socket(AF_INET, SOCK_STREAM, 0);
     if (rm_sock < 0) return false;
@@ -4097,45 +4339,54 @@ static int scr_http_as(const char *url, const char *body, char *out, size_t cap,
         status = 200;
     }
 #else
-    /* -S prints the server's status line, -q hides the progress bar */
-    const char *argv[] = { "/bin/sh", "-c", body && auth[0] ?
-        "exec /usr/bin/wget -q -S -T 20 -U GabagoolOS -O - --header \"$1\" --post-data \"$2\" \"$3\" 2>&1" : body ?
-        "exec /usr/bin/wget -q -S -T 20 -U GabagoolOS -O - --post-data \"$2\" \"$3\" 2>&1" :
-        "exec /usr/bin/wget -q -S -T 20 -U GabagoolOS -O - --header \"$1\" \"$3\" 2>&1",
-        "wget", auth, body ? body : "", url, NULL };
-    uint32_t t0 = net_ms();
-    net_run(out, cap, 30000, argv);
-    status = scr_status(out);
-    if (!status)
+    /* The system's OpenSSL first: it checks who the server is (tls_peer_ok)
+     * before the token or password goes out. busybox wget's TLS checks
+     * nothing, so it is used only when OpenSSL is missing altogether, never
+     * when a server failed to prove itself (audit, 3 Dec). */
+    char hdr[112] = "";
+    if (auth[0]) snprintf(hdr, sizeof hdr, "%s\r\n", auth);
+    struct scr_buf sb = { out, cap, 0 };
+    struct sl_net_req r;
+    memset(&r, 0, sizeof r);
+    r.method = body ? "POST" : "GET"; r.url = url; r.ua = "GabagoolOS"; r.headers = hdr;
+    r.body = body; r.ctype = listenbrainz ? "application/json" : "application/x-www-form-urlencoded";
+    r.timeout_ms = 20000; r.sink = scr_buf_add; r.ctx = &sb;
+    out[0] = '\0';
+    uint32_t t1 = net_ms();
+    status = sl_net_http_req(&r);
+    memset(hdr, 0, sizeof hdr);
+    if (status > 0)
     {
-        /* wget's own TLS got no answer: once more through the system's
-         * OpenSSL, as the radio and updates go, and say which answered */
-        char why[96], hdr[112] = "";
-        scr_reason(out, why, sizeof why);
-        if (auth[0]) snprintf(hdr, sizeof hdr, "%s\r\n", auth);
-        struct scr_buf sb = { out, cap, 0 };
-        struct sl_net_req r;
-        memset(&r, 0, sizeof r);
-        r.method = body ? "POST" : "GET"; r.url = url; r.ua = "GabagoolOS"; r.headers = hdr;
-        r.body = body; r.ctype = listenbrainz ? "application/json" : "application/x-www-form-urlencoded";
-        r.timeout_ms = 20000; r.sink = scr_buf_add; r.ctx = &sb;
-        out[0] = '\0';
-        uint32_t t1 = net_ms();
-        status = sl_net_http_req(&r);
-        memset(hdr, 0, sizeof hdr);
-        scr_say("net: wget gave no answer in %u ms (%s); OpenSSL: %s%d in %u ms", (unsigned)(t1 - t0), why,
-                r.https_failed ? "TLS failed, " : "", status, (unsigned)(net_ms() - t1));
-        if (status > 0)
-        {
-            /* scr_status reads the status line, as wget's -S printed it */
-            char line[24];
-            int n = snprintf(line, sizeof line, "  HTTP/1.1 %d\n", status);
-            size_t keep = sb.len + (size_t)n < cap ? sb.len : cap - 1 - (size_t)n;
-            memmove(out + n, out, keep);
-            memcpy(out, line, (size_t)n);
-            out[n + keep] = '\0';
-        }
-        else status = -1;
+        /* scr_status reads the status line, as wget's -S printed it */
+        char line[24];
+        int n = snprintf(line, sizeof line, "  HTTP/1.1 %d\n", status);
+        size_t keep = sb.len + (size_t)n < cap ? sb.len : cap - 1 - (size_t)n;
+        memmove(out + n, out, keep);
+        memcpy(out, line, (size_t)n);
+        out[n + keep] = '\0';
+    }
+    else if (r.cert_bad)
+    {
+        scr_say("net: the server could not prove who it is: nothing sent");
+        status = -1;
+    }
+    else if (r.https_failed)
+    {
+        /* no OpenSSL on this player at all: wget, as before */
+        const char *argv[] = { "/bin/sh", "-c", body && auth[0] ?
+            "exec /usr/bin/wget -q -S -T 20 -U GabagoolOS -O - --header \"$1\" --post-data \"$2\" \"$3\" 2>&1" : body ?
+            "exec /usr/bin/wget -q -S -T 20 -U GabagoolOS -O - --post-data \"$2\" \"$3\" 2>&1" :
+            "exec /usr/bin/wget -q -S -T 20 -U GabagoolOS -O - --header \"$1\" \"$3\" 2>&1",
+            "wget", auth, body ? body : "", url, NULL };
+        net_run(out, cap, 30000, argv);
+        status = scr_status(out);
+        if (!status) status = -1;
+        scr_say("net: no OpenSSL; wget: %d", status);
+    }
+    else
+    {
+        scr_say("net: no answer in %u ms", (unsigned)(net_ms() - t1));
+        status = -1;
     }
 #endif
     /* whatever came back, the token is not in it (a Last.fm answer is
@@ -4194,6 +4445,33 @@ int sl_net_http_get(const char *url, const char *ua, char *out, size_t cap, cons
  * to another. sink returning false, *stop set or timeout_ms with nothing
  * coming ends it. Returns the HTTP status, -1 with no answer. Blocking:
  * a worker thread's. */
+/* The same for a request that carries a password or token in its address
+ * (Subsonic): over HTTPS through the system's OpenSSL, which makes the
+ * server prove who it is first (tls_peer_ok); wget only on a player with
+ * no OpenSSL at all, never after a server failed to prove itself. */
+int sl_net_http_stream_checked(const char *url, const char *ua, int timeout_ms, bool (*sink)(void *ctx, const char *data, size_t n),
+                               void *ctx, volatile bool *stop)
+{
+#ifndef NET_DEMO
+    if (!strncasecmp(url, "https://", 8))
+    {
+        struct sl_net_req r;
+        memset(&r, 0, sizeof r);
+        r.method = "GET"; r.url = url; r.ua = ua; r.timeout_ms = timeout_ms; r.stop = stop; r.sink = sink; r.ctx = ctx;
+        int status = sl_net_http_req(&r);
+        if (status > 0 || r.cert_bad || !r.https_failed) return status > 0 ? status : -1;
+    }
+#endif
+    return sl_net_http_stream(url, ua, timeout_ms, sink, ctx, stop);
+}
+bool sl_net_tls_checked(void)
+{
+#ifdef NET_DEMO
+    return true;
+#else
+    return tls_load() && tls.checks;
+#endif
+}
 int sl_net_http_stream(const char *url, const char *ua, int timeout_ms, bool (*sink)(void *ctx, const char *data, size_t n),
                        void *ctx, volatile bool *stop)
 {
@@ -4320,9 +4598,105 @@ bool sl_net_dl_start(struct sl_net_dl *d, const char *url, const char *ua, const
     return true;
 #endif
 }
+/* sl_net_dl_start_checked's own download: one thread, one request, the
+ * part on the card continued with a Range when it has bytes already. */
+struct dlc_job {
+    pthread_t th;
+    volatile bool stop, done;
+    int status;
+    int fd;                               /* the part, open for writing */
+    long long have;                       /* bytes it had before */
+    bool started, write_err, cert_bad;
+    struct sl_net_req r;
+    char url[2048], ua[96], range[48];
+};
+/* what comes: written after the part (206), over it (200 to a Range), or not at all (an error's words) */
+static bool dlc_sink(void *ctx, const char *data, size_t n)
+{
+    struct dlc_job *j = ctx;
+    if (!j->started)
+    {
+        j->started = true;
+        if (j->r.status == 206 && j->have) lseek(j->fd, 0, SEEK_END);
+        else if (j->r.status == 200) { if (ftruncate(j->fd, 0) == 0) lseek(j->fd, 0, SEEK_SET); else { j->write_err = true; return false; } }
+    }
+    if (j->r.status != 200 && j->r.status != 206) return true;   /* read to the end, kept nowhere */
+    while (n)
+    {
+        ssize_t w = write(j->fd, data, n);
+        if (w <= 0) { j->write_err = true; return false; }
+        data += w;
+        n -= (size_t)w;
+    }
+    return true;
+}
+static void *dlc_run(void *arg)
+{
+    struct dlc_job *j = arg;
+    memset(&j->r, 0, sizeof j->r);
+    j->r.method = "GET"; j->r.url = j->url; j->r.ua = j->ua; j->r.timeout_ms = 30000;
+    j->r.stop = &j->stop; j->r.sink = dlc_sink; j->r.ctx = j;
+    j->r.headers = j->have ? j->range : NULL;
+    int status = sl_net_http_req(&j->r);
+    j->cert_bad = j->r.cert_bad;
+    if (j->cert_bad) sl_log("download: the server could not prove who it is; nothing was asked of it");
+    if (status == 416 && j->have) status = 200;             /* the part was whole already */
+    if (j->write_err || (status == 206 && !j->have)) status = -1;
+    close(j->fd);
+    j->fd = -1;
+    memset(j->url, 0, sizeof j->url);   /* it held the token */
+    j->status = status > 0 ? status : -1;
+    j->done = true;
+    return NULL;
+}
+bool sl_net_dl_start_checked(struct sl_net_dl *d, const char *url, const char *ua, const char *path)
+{
+    bool own = !strncasecmp(url, "https://", 8);
+#ifdef NET_DEMO
+    own = own && sl_net_req_fake;         /* the tests' fake server; else the fake download */
+#else
+    own = own && tls_load();
+#endif
+    if (!own) return sl_net_dl_start(d, url, ua, path);
+    memset(d, 0, sizeof *d);
+    d->fd = -1;
+    snprintf(d->path, sizeof d->path, "%s", path);
+    struct dlc_job *j = calloc(1, sizeof *j);
+    if (!j) return false;
+    if (snprintf(j->url, sizeof j->url, "%s", url) >= (int)sizeof j->url) { free(j); return false; }
+    snprintf(j->ua, sizeof j->ua, "%s", ua ? ua : "GabagoolOS");
+    j->fd = open(path, O_WRONLY | O_CREAT | O_CLOEXEC, 0644);
+    struct stat st;
+    if (j->fd < 0 || fstat(j->fd, &st)) { if (j->fd >= 0) close(j->fd); free(j); return false; }
+    j->have = st.st_size;
+    snprintf(j->range, sizeof j->range, "Range: bytes=%lld-\r\n", j->have);
+    pthread_attr_t a;
+    pthread_attr_init(&a);
+    pthread_attr_setstacksize(&a, 256 * 1024);   /* the TLS handshake's own */
+    bool up = pthread_create(&j->th, &a, dlc_run, j) == 0;
+    pthread_attr_destroy(&a);
+    if (!up) { close(j->fd); free(j); return false; }
+    d->job = j;
+    d->pid = 1;                           /* "running", as for wget */
+    return true;
+}
+static int dlc_end(struct sl_net_dl *d, bool stop)
+{
+    struct dlc_job *j = d->job;
+    if (stop) j->stop = true;
+    else if (!j->done) return 0;
+    pthread_join(j->th, NULL);            /* stopping: up to a second, a receive's wait */
+    int status = stop ? -1 : j->status;
+    free(j);
+    d->job = NULL;
+    d->pid = 0;
+    d->status = status;
+    return status;
+}
 /* 0 still coming, else the HTTP status of the end (200 or 206 whole, -1 none) */
 int sl_net_dl_poll(struct sl_net_dl *d)
 {
+    if (d->job) return dlc_end(d, false);
     if (d->pid <= 0) return d->status ? d->status : -1;
 #ifdef NET_DEMO
     struct stat st;
@@ -4362,6 +4736,7 @@ int sl_net_dl_poll(struct sl_net_dl *d)
 }
 void sl_net_dl_stop(struct sl_net_dl *d)
 {
+    if (d->job) { dlc_end(d, true); return; }
 #ifdef NET_DEMO
     d->pid = 0;
 #else
@@ -4524,14 +4899,16 @@ static int nr_connect(const char *host, const char *port, struct sl_net_req *r)
 static int nr_http_req(struct sl_net_req *r, char *hd, size_t hd_cap)
 {
     r->date = 0;
+    r->status = 0;
     r->https_failed = false;
+    r->cert_bad = false;
 #if defined(SIMULATOR) || defined(SLOPPY_NET_TEST)
     if (sl_net_req_fake) return sl_net_req_fake(r);
 #endif
     char at[2048];
     if (snprintf(at, sizeof at, "%s", r->url) >= (int)sizeof at) return -1;
     char first_host[200] = "";
-    for (int hop = 0; hop < 4; hop++)
+    for (int hop = 0; hop < 8; hop++)   /* GitHub alone takes three since the account was renamed (old name, latest, the file's store): four left none to spare */
     {
         if (r->stop && *r->stop) return -1;
         bool secure = !strncasecmp(at, "https://", 8);
@@ -4570,14 +4947,19 @@ static int nr_http_req(struct sl_net_req *r, char *hd, size_t hd_cap)
             if (ssl && tls.set_fd(ssl, c.s) == 1)
             {
                 tls.ctrl(ssl, 55, 0, host);   /* SSL_set_tlsext_host_name */
+                if (tls.set1_host) tls.set1_host(ssl, host);   /* the certificate must be for this name */
                 struct timeval tv = { 20, 0 };
                 setsockopt(c.s, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
-                if (tls.connect(ssl) == 1) c.ssl = ssl;
+                if (tls.connect(ssl) == 1)
+                {
+                    if (r->any_cert || tls_peer_ok(ssl, host)) c.ssl = ssl;
+                    else { r->cert_bad = true; if (r->trace) sl_log("%s: %s could not prove who it is", r->trace, host); }
+                }
                 struct timeval t1 = { 1, 0 };
                 setsockopt(c.s, SOL_SOCKET, SO_RCVTIMEO, &t1, sizeof t1);
             }
             if (r->trace) sl_log("%s: TLS %s after %u ms", r->trace, c.ssl ? "up" : "did not start", (unsigned)(net_ms() - t0));
-            if (!c.ssl) { if (ssl) tls.ssl_free(ssl); nr_close(&c); r->https_failed = true; return -1; }
+            if (!c.ssl) { if (ssl) tls.ssl_free(ssl); nr_close(&c); r->https_failed = !r->cert_bad; return -1; }
         }
 #endif
         size_t blen = r->body ? strlen(r->body) : 0;
@@ -4614,6 +4996,7 @@ static int nr_http_req(struct sl_net_req *r, char *hd, size_t hd_cap)
         *end = '\0';
         size_t body_at = (size_t)(end + 4 - hd);
         status = !strncmp(hd, "HTTP/1.", 7) ? atoi(hd + 9) : 0;
+        r->status = status;
         struct nr_body b;
         memset(&b, 0, sizeof b);
         b.want = -1;

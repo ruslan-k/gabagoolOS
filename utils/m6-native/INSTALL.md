@@ -77,9 +77,11 @@ adb -s "$SERIAL" shell 'su -c "set -e; test ! -e /cache/compasos/root/etc/m6-gab
 adb -s "$SERIAL" reboot
 ```
 
-Confirm BusyBox PID 1, visible GabagoolOS, a real headphone track, and automatic Android return after about 180 seconds with the one-shot flag absent. If any of those fail, restore the V3 preimage or use the rollback ZIP; do not enable the persistent marker.
+Confirm BusyBox PID 1, visible GabagoolOS, a real headphone track, and automatic Android return after about 180 seconds with the one-shot flag absent. If a step fails, first identify whether the selector handed off and the gate held: a missing committed triple is **not** a reason to restore p28. Do not enable the persistent marker. Restore p28 only after an independently verified p28 defect and separate authorization; the recovery ZIP is the last-resort physical fallback, not a response to a gate hold.
 
-Only after that test, while in Android rescue with no one-shot flag, enable the default marker atomically. The commands below affect **only the selector's file inside the prepared internal root**, not p3 or user SD content:
+**Preflight on this revision:** the selector checks `boot-once` *twice*. Exact content alone passes the first read, but the second requires root-owned mode `0600`; `0644` falls back to Android without consuming the flag or appending a persistent selector log. Read back the final flag mode before reboot. A Linux boot may still fail closed if `/data/m6-deploy/prod` lacks a committed triple; that is not a selector failure and must not be bypassed with a fake session. See [current progress](../../docs/m6/PROGRESS.md).
+
+**NO-GO in the present configuration:** the gate has no persistent committed triple and the one-shot did not launch a player. Do not run the following historical default-marker commands until a trusted triple, real playback and rollback are verified. After those gates pass, while in Android rescue with no one-shot flag, the marker can be enabled atomically. These commands affect **only the selector's file inside the prepared internal root**, not p3 or user SD content:
 
 ```sh
 adb -s "$SERIAL" shell 'su -c "set -e; R=/cache/compasos/root; test ! -e /cache/compasos/boot-once; test ! -e \$R/etc/m6-gabagool-default; printf \"M6_GABAGOOL_DEFAULT_V1\\n\" > \$R/etc/m6-gabagool-default.new; chown 0:0 \$R/etc/m6-gabagool-default.new; chmod 0600 \$R/etc/m6-gabagool-default.new; sync; mv \$R/etc/m6-gabagool-default.new \$R/etc/m6-gabagool-default; sync; stat -c \"%a %u %g %s\" \$R/etc/m6-gabagool-default; cat \$R/etc/m6-gabagool-default"'

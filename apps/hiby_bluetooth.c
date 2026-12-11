@@ -84,6 +84,11 @@ static bool bt_is_enabled(void);
 #ifndef BT_SCRIPT_DIR
 #define BT_SCRIPT_DIR "/usr/bin/"   /* HiBy's bt_suspend and bt_resume (the tests' own fakes) */
 #endif
+/* a failed connect that took this long was never answered: BlueZ's page
+ * timeout is 5.12 s, a refusal comes back at once */
+#ifndef BT_NO_ANSWER_MS
+#define BT_NO_ANSWER_MS 4000
+#endif
 
 const int BT_REMOTE_INPUT_IDX = 4;
 
@@ -117,6 +122,7 @@ static char bt_active_codec[16];
 static bool bt_wait_for_bluealsa_pcm(const char *mac, int timeout_ticks);
 static void bt_diag(const char *why);
 static void bt_log_pcm_list(void);
+static void bt_log_info(const char *why, const char *mac, const char *const *keys);
 static bool bt_alsa_opens(const char *dev);
 static void bt_set_active_codec(const char *mac);
 static bool bt_bluealsa_pcm_ready(const char *mac);
@@ -126,6 +132,7 @@ static void bt_connect_device(const struct bt_device *device);
 static void bt_disconnect(void);
 static bool is_busy = false;
 static int bt_last_err;                 /* HIBY_BT_ERR_*: why the last connect or pairing failed */
+static char bt_last_why[96];            /* the same in a few words, for sloppy.log (no names) */
 static bool bt_pair_session(const char *mac, const char *name);
 static void bt_apply_names(void);
 static void bt_local_names(struct bt_device *devices, int count);
@@ -133,6 +140,7 @@ static void bt_cfg_set_last(const char *mac);
 static void bt_cfg_forget(const char *mac);
 static const char *bt_source_daemon(void);
 static bool bt_source_matches(void);
+static const char *bt_source_missing(void);
 static bool bt_source_restart(void);
 static int btrx_bluealsa(const char *daemon);
 static void bt_aap_maybe_start(const char *mac);
@@ -224,7 +232,14 @@ static pid_t bt_child_pid[256];         /* by the parent's pipe fd */
  * a while after boot, while bt_init reconnects headphones - froze the
  * whole player until a reboot. Every child now has a deadline; past it,
  * its process group is killed. */
+#ifndef BT_READ_TIMEOUT_MS
 #define BT_READ_TIMEOUT_MS   5000
+#endif
+/* Commands in a row that never answered: bluetoothd itself has stopped
+ * (GitHub #5: after a search on a Broadcom R1, every bluetoothctl hung for
+ * minutes). Power-on then restarts the stack instead of waiting on it. */
+#define BT_STUCK_HANGS 3
+static volatile int bt_hung_in_a_row;
 #define BT_SYSTEM_TIMEOUT_MS 20000
 
 static long bt_ms(void)
@@ -317,6 +332,8 @@ static FILE *bt_popen(const char *cmd, const char *mode)
         }
         close(ours);
         int status = bt_wait_child_for(pid, timed_out ? 0 : BT_READ_TIMEOUT_MS);
+        if (!strncmp(cmd, "bluetoothctl", 12))   /* bluetoothd's own answers; other tools say nothing of it */
+            bt_hung_in_a_row = timed_out ? bt_hung_in_a_row + 1 : 0;
         if (timed_out)
         {
             hiby_debug_log("spawn: '%s' gave no answer in %d ms", cmd, BT_READ_TIMEOUT_MS);
@@ -825,6 +842,43 @@ static bool bt_ctl_run_for(const char *arg1, const char *arg2, const char *succe
     return WIFEXITED(status) && WEXITSTATUS(status) == 0 && matched;
 }
 
+/* Why a connect failed, in a few words for sloppy.log: BlueZ's error from
+ * bluetoothctl's last answer and how long that try took, never a name.
+ * Its first line is always "Attempting to connect to <MAC>"; the reason
+ * is on the last. Headphones that never answer the page (off, in their
+ * case, out of range, busy with a phone) fail after the page timeout. */
+static void bt_reply_why(const char *reply, long took_ms)
+{
+    char err[41] = "";
+    const char *e = NULL;
+    for (const char *p = reply; (p = strstr(p, "org.bluez.Error.")) != NULL; p++)
+        e = p + 16;
+    for (int n = 0; e && n < (int)sizeof(err) - 1 && isalnum((unsigned char)e[n]); n++)
+        err[n] = e[n], err[n + 1] = '\0';
+    bool page = strstr(reply, "page-timeout") || strstr(reply, "Host is down");
+    bool failed = page || !strcmp(err, "Failed") || !strcmp(err, "ConnectionAttemptFailed") ||
+                  !strcmp(err, "HostDown") || (!err[0] && strstr(reply, "Failed to connect"));
+    if (!strcmp(reply, "timed out"))
+        snprintf(bt_last_why, sizeof(bt_last_why), "no answer from bluetoothctl in %ld s", took_ms / 1000);
+    else if (strstr(reply, "not available"))
+        snprintf(bt_last_why, sizeof(bt_last_why), "not known to BlueZ");
+    else if (!strcmp(err, "NotReady"))
+        snprintf(bt_last_why, sizeof(bt_last_why), "controller not ready; powered on again");
+    else if (!strcmp(err, "InProgress"))
+        snprintf(bt_last_why, sizeof(bt_last_why), "they were already calling in");
+    else if (failed && (page || took_ms >= BT_NO_ANSWER_MS))
+        snprintf(bt_last_why, sizeof(bt_last_why),
+                 "no answer in %ld.%ld s (off, in the case, out of range or on another device)",
+                 took_ms / 1000, took_ms % 1000 / 100);
+    else if (failed)
+        snprintf(bt_last_why, sizeof(bt_last_why), "turned down after %ld ms (BlueZ: %s)",
+                 took_ms, err[0] ? err : "no reason given");
+    else if (err[0])
+        snprintf(bt_last_why, sizeof(bt_last_why), "BlueZ: %s after %ld ms", err, took_ms);
+    else
+        snprintf(bt_last_why, sizeof(bt_last_why), "no reason given after %ld ms", took_ms);
+}
+
 /* Parse "Device XX:XX:XX:XX:XX:XX Name" lines from a bluetoothctl command. */
 static int  bt_parse_ctl_devices(const char *ctl_cmd, struct bt_device *devices,
                                  int count, int max_devices, bool paired)
@@ -1046,6 +1100,7 @@ void bt_route_to_local(void)
         bt_kick_audio_if_playing();
 }
 
+static long bt_source_restarted_at;      /* the route's last BlueALSA restart (GitHub #5) */
 static bool bt_route_to_bluetooth(const char *mac, const char* codec)
 {
     int rc;
@@ -1059,17 +1114,44 @@ static bool bt_route_to_bluetooth(const char *mac, const char* codec)
 
     if (!bt_wait_for_bluealsa_pcm(mac, HZ * 6))
     {
+        static const char *const profile_keys[] = { "Connected:", "UUID:", NULL };
+        bool found = false;
+        bt_log_pcm_list();
+        bt_log_info("route", mac, profile_keys);   /* was A2DP offered at all? */
+        /* GitHub #5: every connect "successful", never an A2DP PCM, until a
+         * reboot. With no BlueALSA running, or one left receiving (a
+         * restore that failed), headphones have nothing to play through:
+         * start it as a source and connect again. Only on a worker (6 s
+         * and a 12 s connect), with nothing on Bluetooth and receive mode
+         * off, at most once a minute. */
+        const char *source = !bt_kernel_ok() && !hiby_pcm_get_bt_mac() ? bt_source_missing() : NULL;
+        bool tried = source && (!bt_source_restarted_at || bt_ms() - bt_source_restarted_at >= 60000);
+        if (tried)
+        {
+            bt_source_restarted_at = bt_ms();
+            hiby_debug_log("route: BlueALSA %s: starting it as a source and connecting again", source);
+            found = btrx_bluealsa(bt_source_daemon()) >= 0 &&
+                    bt_ctl_run_for("connect", mac, "Connection successful", 12000) &&
+                    bt_wait_for_bluealsa_pcm(mac, HZ * 6);
+        }
         /* An older system (HiBy 1.6) may have no bluealsa-cli, or one that
          * lists its PCMs another way: ask ALSA itself before giving up. */
-        bt_log_pcm_list();
-        if (!bt_alsa_opens(bt_playback_dev))
+        if (!found && !bt_alsa_opens(bt_playback_dev))
         {
             hiby_debug_log("route: no BlueALSA A2DP PCM for %s", mac);
+            if (!source)
+                snprintf(bt_last_why, sizeof(bt_last_why), "linked, but BlueALSA gave no A2DP audio");
+            else
+                snprintf(bt_last_why, sizeof(bt_last_why), "linked, but BlueALSA %s%s", source,
+                         tried ? "; restarted, still no A2DP audio" : "");
             bt_route_to_local();
             return false;
         }
-        hiby_debug_log("route: %s opens though bluealsa-cli does not list it", bt_playback_dev);
-        codec = codec ? codec : "";     /* bt_set_active_codec asks bluealsa-cli too */
+        if (!found)
+        {
+            hiby_debug_log("route: %s opens though bluealsa-cli does not list it", bt_playback_dev);
+            codec = codec ? codec : "";     /* bt_set_active_codec asks bluealsa-cli too */
+        }
     }
 
     if (!codec)
@@ -1180,6 +1262,30 @@ static void bt_get_device_name(const char *mac, char *name_out, size_t name_len)
     /* An unmodified Alias often equals the MAC address. */
     const char *best = !bt_name_is_address(alias) ? alias : actual_name;
     if (!bt_name_is_address(best)) snprintf(name_out, name_len, "%s", best);
+}
+
+/* what BlueZ knows of a device, for the log: the lines that start with
+ * one of keys (never its name), at most 8 */
+static void bt_log_info(const char *why, const char *mac, const char *const *keys)
+{
+    char cmd[64], line[160];
+    int n = 0;
+    snprintf(cmd, sizeof(cmd), "bluetoothctl info %s 2>/dev/null", mac);
+    FILE *fp = bt_popen(cmd, "r");
+    if (!fp) return;
+    while (n < 8 && fgets(line, sizeof(line), fp))
+    {
+        char *p = line + strspn(line, " \t");
+        for (const char *const *k = keys; *k; k++)
+            if (!strncmp(p, *k, strlen(*k)))
+            {
+                bt_trim(p);
+                hiby_debug_log("%s: %s %s", why, mac, p);
+                n++;
+                break;
+            }
+    }
+    bt_pclose(fp);
 }
 
 static bool bt_get_active_mac(char *mac_out, size_t mac_out_len)
@@ -1426,7 +1532,8 @@ static bool bt_aic_start(void)
 }
 
 /* once per power-on: the names kept here back to BlueZ, and BlueALSA
- * with the SBC quality asked for (while nothing plays through it) */
+ * with the SBC quality asked for (while nothing plays through it); one
+ * that is gone, or was left receiving, is started as a source */
 static bool bt_ready_done;
 static void bt_stack_ready(void)
 {
@@ -1434,7 +1541,9 @@ static void bt_stack_ready(void)
     bt_ready_done = true;
     bt_apply_names();
     char active[18];
-    if (!bt_source_matches() && !hiby_pcm_get_bt_mac() && !bt_get_active_mac(active, sizeof(active)))
+    const char *missing = bt_source_missing();
+    if (missing) hiby_debug_log("stack: BlueALSA %s", missing);
+    if ((missing || !bt_source_matches()) && !hiby_pcm_get_bt_mac() && !bt_get_active_mac(active, sizeof(active)))
         bt_source_restart();
 }
 
@@ -1454,6 +1563,8 @@ static bool bt_wait_controller(void)
 {
     for (int attempt = 0; attempt < 30; attempt++)   /* about 15 s: firmware load */
     {
+        if (bt_hung_in_a_row >= BT_STUCK_HANGS)
+            return false;                /* nobody to wait for: bluetoothd stopped answering */
         if (bt_enable())
         {
             hiby_debug_log("stack: controller ready after %d retries", attempt);
@@ -1486,15 +1597,22 @@ static bool bt_prepare_stack(void)
     }
 
     if (!bt_embedded_ui) splash(0, ID2P(LANG_BT_SUSPENDED_RESUMING));
-    if (bt_aic_gate())
-        bt_aic_start();   /* synchronous: firmware download, UART attach, adapter on */
+    bool aic = bt_aic_gate();
+    bool stuck = !aic && bt_hung_in_a_row >= BT_STUCK_HANGS;
+    if (stuck)
+        hiby_debug_log("stack: bluetoothd stopped answering (%d commands in a row)", bt_hung_in_a_row);
     else
-        bt_resume_script();
-    if (bt_wait_controller())
-        return true;
-    hiby_debug_log("stack: controller not ready after resume");
-    if (bt_aic_gate())
-        return false;
+    {
+        if (aic)
+            bt_aic_start();   /* synchronous: firmware download, UART attach, adapter on */
+        else
+            bt_resume_script();
+        if (bt_wait_controller())
+            return true;
+        hiby_debug_log("stack: controller not ready after resume");
+        if (aic)
+            return false;
+    }
 
     /* Still refused, with the old stack up (a power-off that hung, then a
      * forced reset: a test R1, 5 Nov, still refused after the next boot).
@@ -1518,6 +1636,7 @@ static bool bt_prepare_stack(void)
     }
     hiby_debug_log("stack: still refused with the old stack up: bt_suspend, then bt_resume");
     bt_suspend();
+    bt_hung_in_a_row = 0;                /* that bluetoothd is gone */
     bt_ready_done = false;               /* a new bluetoothd: names and BlueALSA again */
     bt_resume_script();
     if (bt_wait_controller())
@@ -1601,6 +1720,7 @@ static void bt_connect_device(const struct bt_device *device)
     if (!bt_embedded_ui) splash(0, ID2P(LANG_BT_CONNECTING));
 
     bt_last_err = HIBY_BT_ERR_NONE;
+    bt_last_why[0] = '\0';
     if (!bt_prepare_stack())
     {
         bt_last_err = HIBY_BT_ERR_RADIO;
@@ -1650,13 +1770,14 @@ static void bt_connect_device(const struct bt_device *device)
     if (!linked)
     {
         char active_mac[18];
+        bt_reply_why(bt_ctl_reply, bt_ms() - connect_from);   /* the last try's answer and time */
         // Make sure it's not a race with firmware auto-connection
         bt_sleep(HZ/2);
         bt_get_active_mac(active_mac, sizeof(active_mac));
         if (strcmp(active_mac, mac) != 0)
         {
             bt_last_err = HIBY_BT_ERR_NOT_FOUND;
-            hiby_debug_log("connect: connection failed for %s: %.100s", mac, bt_ctl_reply);
+            hiby_debug_log("connect: connection failed for %s: %s", mac, bt_last_why);
             if (!bt_embedded_ui) splash(HZ * 2, ID2P(LANG_BT_CONNECT_FAILED));
             is_busy = false;
             return;
@@ -3366,6 +3487,7 @@ bool hiby_bt_last_device(char mac[18])
 }
 
 int hiby_bt_last_error(void) { return bt_last_err; }
+void hiby_bt_last_why(char *out, int size) { snprintf(out, size, "%s", bt_last_why); }
 
 /* ------------------------------------------------------------ pairing */
 /* Pairing used to be "bluetoothctl pair" on its own: its agent asked a
@@ -3636,6 +3758,19 @@ static bool bt_pair_session(const char *mac, const char *name)
 }
 
 /* ---------------------------------------------------------- reconnect */
+/* BlueZ's flags for headphones that missed, for the log: at most once
+ * every 10 minutes for the same ones */
+static void bt_log_info_flags(const char *mac)
+{
+    static const char *const keys[] = { "Paired:", "Bonded:", "Trusted:", "Blocked:", "Connected:", NULL };
+    static char said_mac[18];
+    static long said_at;
+    if (!strcmp(said_mac, mac) && bt_ms() - said_at < 10 * 60 * 1000) return;
+    snprintf(said_mac, sizeof(said_mac), "%s", mac);
+    said_at = bt_ms();
+    bt_log_info("reconnect", mac, keys);
+}
+
 int hiby_bt_reconnect(void)
 {
     char mac[18], active[18];
@@ -3644,6 +3779,7 @@ int hiby_bt_reconnect(void)
     if (!bt_is_enabled()) return -1;
     if (is_busy) return 0;
     bt_embedded_ui = true;
+    bt_last_why[0] = '\0';
     int result;
     if (bt_get_active_mac(active, sizeof(active)))
     {
@@ -3654,6 +3790,7 @@ int hiby_bt_reconnect(void)
     else
     {
         is_busy = true;
+        long from = bt_ms();
         bool linked = bt_ctl_run_for("connect", mac, "Connection successful", 12000);
         if (linked)
         {
@@ -3668,11 +3805,30 @@ int hiby_bt_reconnect(void)
         {
             result = 0;
             bt_last_err = HIBY_BT_ERR_NOT_FOUND;
+            bt_reply_why(bt_ctl_reply, bt_ms() - from);
+            /* "NotReady": on, but not up yet; another power on, as a
+             * connect does, so the next try finds the radio up */
+            if (strstr(bt_ctl_reply, "NotReady"))
+                bt_ctl_run("power", "on", "power on succeeded");
+            bt_log_info_flags(mac);
+            /* headphones that called in meanwhile, these or another pair
+             * (2 Dec: one pair linked while the other was paged; the
+             * route waited for the next system event) */
+            bt_sleep(HZ / 2);
+            is_busy = false;
+            if (bt_get_active_mac(active, sizeof(active)))
+            {
+                hiby_debug_log("reconnect: %s linked meanwhile", active);
+                bt_autoconnection_route_to_bluetooth(active, true);
+                result = hiby_pcm_get_bt_mac() ? 1 : 0;
+                if (result) bt_last_err = HIBY_BT_ERR_NONE;
+            }
         }
         is_busy = false;
     }
     bt_embedded_ui = false;
-    hiby_debug_log("reconnect: %s %s", mac, result ? "routed" : "not there");
+    hiby_debug_log("reconnect: %s %s%s%s", mac, result ? "routed" : "not there",
+                   bt_last_why[0] ? ": " : "", bt_last_why);
     return result;
 }
 
@@ -3714,6 +3870,23 @@ static bool bt_source_matches(void)
     if (!want) return !strstr(line, "--sbc-quality=");
     const char *at = strstr(line, want);
     return at && (at[strlen(want)] == ' ' || at[strlen(want)] == '\0' || at[strlen(want)] == '\n');
+}
+
+/* "not running", or "left receiving" with receive mode off: no BlueALSA
+ * for headphones to play through. NULL when there is one, or when this
+ * is not ours to touch (receive mode). */
+static const char *bt_source_missing(void)
+{
+    if (btrx_on) return NULL;
+    if (bt_system("pgrep -x bluealsa > /dev/null 2>&1") != 0) return "not running";
+    char line[256] = "";
+    FILE *fp = bt_popen("pgrep -a -x bluealsa 2>/dev/null", "r");
+    if (fp)
+    {
+        if (!fgets(line, sizeof(line), fp)) line[0] = '\0';
+        bt_pclose(fp);
+    }
+    return strstr(line, "a2dp-sink") ? "left receiving" : NULL;
 }
 
 static bool bt_source_restart(void)

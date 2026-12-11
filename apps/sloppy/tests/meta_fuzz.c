@@ -1,7 +1,8 @@
 /* Mutation fuzz of Rockbox's tag readers (get_metadata), as the library scan and
  * a song's start read them; run-meta-fuzz.sh builds it with ASan and UBSan.
  * Each seed is mutated N times (the same mutants every run), written to the
- * card dir and read; a hang past 5 s is a failure. N < 0: each file as it is. */
+ * card dir and read; a hang past 5 s is a failure. N < 0: each file as it is.
+ * N = 0: each file as it is, its year and original release year printed. */
 #include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -42,11 +43,11 @@ int main(int argc, char **argv)
         const char *ext = strrchr(argv[a], '.');
         snprintf(cur, sizeof cur, "fz%s", ext ? ext : "");
         unsigned char *m = malloc(n + 64);
-        for (int it = 0; it < (iters < 0 ? 1 : iters); it++)
+        for (int it = 0; it < (iters <= 0 ? 1 : iters); it++)
         {
             rs = (unsigned)(a * 1000003 + it); cur_seed = it;
             size_t len = n; memcpy(m, seed, n);
-            int k = iters < 0 ? 0 : 1 + rnd() % 8;   /* < 0: the file as it is, once */
+            int k = iters <= 0 ? 0 : 1 + rnd() % 8;   /* <= 0: the file as it is, once */
             for (int j = 0; j < k; j++)
             {
                 size_t at = rnd() % len;
@@ -72,6 +73,7 @@ int main(int argc, char **argv)
             get_metadata(&id3, fd, path);
             alarm(0);
             close(fd);
+            if (!iters) printf("%s: year %d original %d\n", argv[a], id3.year, id3.original_year);
         }
         printf("%s: %d mutants read\n", argv[a], iters);
         free(m); free(seed);

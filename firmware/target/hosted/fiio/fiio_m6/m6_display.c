@@ -13,6 +13,7 @@
 #include <linux/fb.h>
 #include <linux/input.h>
 #include <poll.h>
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -26,14 +27,61 @@
 #define BYTES (W*H*4)
 struct surface { int fd, handle, fence; uint8_t *pixels; struct m6_dirty dirty; };
 struct m6_display {
-    int ion, fb, active, failed;
+    pthread_mutex_t lock;
+    int ion, fb, active, failed, blanked;
     unsigned frames, retired;
     uint8_t *shadow;
     struct surface s[2];
+    /* frame pacing, 1 ms buckets to 64: what the panel actually got */
+    unsigned hist[64];
+    unsigned long long worst_us, last_us;
+    /* Where the slow frames go. Wall time inside retire() is the fence wait:
+     * if slow frames hold long polls, the display is the one not freeing the
+     * buffer; if the polls are short, the stall is somewhere else. */
+    unsigned long long retire_us, retire_worst;
+    unsigned retire_n, retire_long;      /* long = 2 ms or more */
 };
 
-static int retire(struct surface *s) {
+/* The vendor ioctl returns 0 to mean "no fence", not -1, and 0 is a live
+ * descriptor in this process (inherited /dev/null). Treat both as "nothing to
+ * wait on", and never hand 0 to close(): that would close stdin. A positive
+ * descriptor the driver has already reaped is also nothing to wait for. */
+static int fence_take(int fd) {
+    if (fd <= 0) return -1;
+    if (fcntl(fd,F_GETFD)<0) return -1;
+    return fd;
+}
+
+static int retire_locked(struct surface *s);
+
+/* The timers exist to answer "is the fence wait the frame time?", which it was.
+ * Keep them behind a switch so a release build does not pay two clock reads
+ * per frame for a question that is already answered. */
+static int perf_stats(void) {
+    static int on = -1;
+    if (on < 0) { const char *e = getenv("M6_PERF_STATS"); on = (e && *e == '1'); }
+    return on;
+}
+
+static int retire(struct m6_display *d, struct surface *s) {
     if (s->fence < 0) return 0;
+    if (!perf_stats()) return retire_locked(s);
+    struct timespec t0, t1;
+    clock_gettime(CLOCK_MONOTONIC, &t0);
+    int rc = retire_locked(s);
+    clock_gettime(CLOCK_MONOTONIC, &t1);
+    /* Signed: tv_nsec alone goes negative when the second rolls over. */
+    long long dt = (long long)(t1.tv_sec - t0.tv_sec) * 1000000ll
+                 + (long long)(t1.tv_nsec - t0.tv_nsec) / 1000ll;
+    if (dt < 0) dt = 0;
+    d->retire_us += (unsigned long long)dt;
+    d->retire_n++;
+    if ((unsigned long long)dt > d->retire_worst) d->retire_worst = (unsigned long long)dt;
+    if (dt >= 2000) d->retire_long++;
+    return rc;
+}
+
+static int retire_locked(struct surface *s) {
     char path[64], name[128];
     snprintf(path,sizeof path,"/proc/self/fd/%d",s->fence);
     ssize_t n=readlink(path,name,sizeof name-1);
@@ -59,14 +107,17 @@ static int retire(struct surface *s) {
 
 int m6_display_close(struct m6_display *d) {
     if(!d)return 0;
+    pthread_mutex_lock(&d->lock);
     if(d->frames) {
         struct m6_win_config_data off;memset(&off,0,sizeof off);off.fence=off.fd_odma=-1;
         if(ioctl(d->fb,M6_IOCTL_WIN_CONFIG,&off)<0) {perror("M6 disable");d->failed=1;}
-        if(off.fence>=0) {struct surface tmp={.fence=off.fence};if(retire(&tmp)<0){close(off.fence);d->failed=1;}}
+        off.fence=fence_take(off.fence);
+        if(off.fence>0) {struct surface tmp={.fence=off.fence};{static struct m6_display sink;if(retire(&sink,&tmp)<0){close(off.fence);d->failed=1;}}}
     }
     for(int i=0;i<2;i++) {
         int pending=d->s[i].fence>=0;
-        if(retire(&d->s[i])<0 && d->s[i].fence>=0) {close(d->s[i].fence);d->failed=1;}
+        static struct m6_display sink2;
+        if(retire(&sink2,&d->s[i])<0 && d->s[i].fence>=0) {close(d->s[i].fence);d->failed=1;}
         else if(pending)++d->retired;
         if(d->s[i].pixels!=MAP_FAILED && munmap(d->s[i].pixels,BYTES)<0)d->failed=1;
         if(d->s[i].fd>=0)close(d->s[i].fd);
@@ -79,13 +130,22 @@ int m6_display_close(struct m6_display *d) {
     if(d->ion>=0)close(d->ion);
     fprintf(stderr,"M6_DISPLAY_CLOSED frames=%u retired=%u failed=%d\n",d->frames,d->retired,d->failed);
     int result=d->failed?-1:0;
+    pthread_mutex_unlock(&d->lock);
+    pthread_mutex_destroy(&d->lock);
     free(d->shadow);free(d);
     return result;
 }
 static int present(struct m6_display *d) {
     int index=d->active<0?0:1-d->active;
     struct surface *s=&d->s[index];
-    if(s->fence>=0) {errno=EBUSY;return -1;}
+    /* Wait for the buffer we are about to write into, not for the one we
+     * just stopped displaying. With two surfaces `index` is the buffer
+     * submitted on the previous frame, so its fence is the only one that
+     * matters; blocking on the other one after the submit serialised the
+     * wait with the render and cost a measured 9.6 ms every frame.
+     * Refusing with EBUSY here also ended the player, which a busy back
+     * buffer never deserved. */
+    if(s->fence>=0) {if(retire(d,s)<0) return -1;}
     struct m6_dirty *r=&s->dirty;
     if(r->x2>=0) for(int y=r->y1;y<=r->y2;y++) {
         size_t offset=(y*W+r->x1)*4;
@@ -105,19 +165,74 @@ static int present(struct m6_display *d) {
        fcntl(d->s[d->active].fence,F_GETFD)<0) {
         close(d->s[d->active].fence);d->s[d->active].fence=-1;
     }
-    if(ioctl(d->fb,M6_IOCTL_WIN_CONFIG,&config)<0){perror("M6 WIN_CONFIG");return -1;}
+    if(ioctl(d->fb,M6_IOCTL_WIN_CONFIG,&config)<0){
+        perror("M6 WIN_CONFIG");
+        /* The DECON stops answering when Android's framework is taken down
+           around it (m6-hosted-run.sh stops the framework, 2026-12-07:
+           "M6 WIN_CONFIG: Bad file descriptor" at frame 191, and EBADF is not
+           a fence problem — our fb0 fd was never closed by us). Retrying a
+           dead transport every frame only fills the log. Mark the display
+           failed and return 0: lcd-m6.c exits the player on any negative
+           return, and a dead panel must not take playback with it. The open
+           failure still exits, so a missing DECON is reported as before. */
+        d->failed=1;
+        return 0;   /* the caller treats <0 as "stop the player": frames are all we lose */
+    }
     ++d->frames;
-    if(config.fence<0){errno=EIO;return -1;}
-    /* A fence that is already dead only means this frame is done; it must not
-       take the player down (seen every ~600 frames on the M6 driver). */
-    s->fence = fcntl(config.fence,F_GETFD)<0 ? -1 : config.fence;
-    if(s->fence<0) close(config.fence);
+    /* A present with no fence returns -1 and cost the player its life once
+       (M6, 2026-12-05: "M6 display present: No such file or directory" then
+       exit). WIN_CONFIG already succeeded, so the frame is on its way; a
+       missing fence only means there is nothing to wait on. Neither case is
+       fatal — the same rule the dead-fence path below follows. */
+    config.fence=fence_take(config.fence);
+    s->fence=config.fence;
     if(d->active>=0) {
-        retire(&d->s[d->active]);   /* best effort: a dead fence is not fatal */
+        /* The previous surface keeps its fence until it is reused above; no
+         * wait here. Only a fence the driver already reaped is closed. */
+        if(d->s[d->active].fence>=0 && fcntl(d->s[d->active].fence,F_GETFD)<0) {
+            close(d->s[d->active].fence);d->s[d->active].fence=-1;
+        }
         ++d->retired;
     }
     d->active=index;
-    if(d->frames==1 || d->frames%100==0)fprintf(stderr,"M6_PRESENT frames=%u\n",d->frames);
+    /* Frame interval histogram, 1 ms buckets up to 64.  Sampled on *every*
+     * present: measuring only on the printed frames measured 100-frame gaps,
+     * which pinned the whole histogram into the last bucket.  The first
+     * interval is dropped because there is no previous present to subtract.
+     * Behind M6_PERF_STATS: two clock reads per frame is not a cost a release
+     * should carry for a measurement that has already been taken. */
+    if(perf_stats())
+    {
+        struct timespec ts;
+        if(clock_gettime(CLOCK_MONOTONIC, &ts) == 0)
+        {
+            unsigned long long now = (unsigned long long)ts.tv_sec * 1000000ull +
+                                     (unsigned long long)ts.tv_nsec / 1000ull;
+            if(d->last_us != 0)
+            {
+                unsigned long long dt = now - d->last_us;
+                unsigned b = (unsigned)(dt / 1000u);
+                if(b > 63u) b = 63u;
+                ++d->hist[b];
+                if(dt > d->worst_us) d->worst_us = dt;
+            }
+            d->last_us = now;
+        }
+    }
+    if(d->frames==1 || d->frames%100==0)
+    {
+        if (!perf_stats())
+            fprintf(stderr,"M6_PRESENT frames=%u\n", d->frames);
+        else
+            fprintf(stderr,"M6_PRESENT frames=%u h<16=%lu h16=%lu h17=%lu h33=%lu h50=%lu worst_us=%llu retire_avg=%llu retire_worst=%llu retire_long=%u/%u\n",
+                d->frames,
+                d->hist[1]+d->hist[2]+d->hist[3]+d->hist[5]+d->hist[6]+d->hist[7]+d->hist[8]+
+                d->hist[9]+d->hist[10]+d->hist[11]+d->hist[12]+d->hist[13]+d->hist[14]+d->hist[15],
+                d->hist[16], d->hist[17], d->hist[33], d->hist[50],
+                (unsigned long long)d->worst_us,
+                d->retire_n ? d->retire_us / d->retire_n : 0ull,
+                d->retire_worst, d->retire_long, d->retire_n);
+    }
     return 0;
 }
 #define M6_CAPTURE "/run/m6-lcd"
@@ -174,6 +289,7 @@ static int capture_write(const uint8_t *p, size_t n) {
 
 struct m6_display *m6_display_open(void) {
     struct m6_display *d=calloc(1,sizeof *d);if(!d)return NULL;
+    pthread_mutex_init(&d->lock,NULL);
     d->ion=d->fb=d->active=-1;
     for(int i=0;i<2;i++) {d->s[i].fd=d->s[i].fence=-1;d->s[i].pixels=MAP_FAILED;d->s[i].dirty=(struct m6_dirty){0,0,W-1,H-1};}
     d->shadow=calloc(1,BYTES);
@@ -206,20 +322,60 @@ int m6_display_update(struct m6_display *d, unsigned x, unsigned y,
        (height>1 && stride_pixels>(SIZE_MAX/sizeof(uint16_t)-width)/(height-1))) {
         errno=EINVAL;return -1;
     }
-    if(d->failed){errno=EIO;return -1;}
+    pthread_mutex_lock(&d->lock);
+    if(d->failed){pthread_mutex_unlock(&d->lock);errno=EIO;return -1;}
     for(unsigned row=0;row<height;row++)
         for(unsigned col=0;col<width;col++)
             m6_rgb565_rgba(pixels[row*stride_pixels+col],
                            d->shadow+((y+row)*W+x+col)*4);
     for(int i=0;i<2;i++)
         m6_dirty_add(&d->s[i].dirty,x,y,x+width-1,y+height-1);
+    pthread_mutex_unlock(&d->lock);
     return 0;
+}
+
+int m6_display_blank(struct m6_display *d, int blank) {
+    if (!d) { errno = EINVAL; return -1; }
+    int rc = 0, saved_errno = 0;
+    pthread_mutex_lock(&d->lock);
+    if (d->failed) { saved_errno = EIO; rc = -1; goto out; }
+    int want = blank ? 1 : 0;
+    if (want == d->blanked) goto out;
+    if (want) {
+        /* Active surface's release fence only signals once replaced or blanked,
+         * so blank DECON first instead of stalling 2 s in retire(). */
+        if (ioctl(d->fb, FBIOBLANK, FB_BLANK_POWERDOWN) < 0) {
+            saved_errno = errno; rc = -1; goto out;
+        }
+        for (int i = 0; i < 2; i++) {
+            if (d->s[i].fence >= 0) {
+                close(d->s[i].fence);
+                d->s[i].fence = -1;
+                ++d->retired;
+            }
+        }
+        d->blanked = 1;
+        goto out;
+    }
+    if (ioctl(d->fb, FBIOBLANK, FB_BLANK_UNBLANK) < 0) {
+        saved_errno = errno; rc = -1; goto out;
+    }
+    d->blanked = 0;
+    for (int i = 0; i < 2; i++)
+        m6_dirty_add(&d->s[i].dirty, 0, 0, W - 1, H - 1);
+    if (d->frames && present(d) < 0) { d->failed = 1; saved_errno = errno; rc = -1; }
+out:
+    pthread_mutex_unlock(&d->lock);
+    if (rc < 0) errno = saved_errno;
+    return rc;
 }
 
 int m6_display_present(struct m6_display *d) {
     if(!d){errno=EINVAL;return -1;}
-    if(d->failed){errno=EIO;return -1;}
-    if(present(d)<0){d->failed=1;return -1;}
+    pthread_mutex_lock(&d->lock);
+    if(d->failed){pthread_mutex_unlock(&d->lock);errno=EIO;return -1;}
+    if(d->blanked){pthread_mutex_unlock(&d->lock);return 0;}
+    if(present(d)<0){int e=errno;d->failed=1;pthread_mutex_unlock(&d->lock);errno=e;return -1;}
     /* A frame the driver refused (EBUSY during a surface swap) must not
        swallow a command the host already left on the pipe. */
     int pending_shot = m6_shot == 2;
@@ -227,5 +383,6 @@ int m6_display_present(struct m6_display *d) {
         if (!pending_shot) m6_shot = 0;
         capture_write(d->shadow, BYTES);
     }
+    pthread_mutex_unlock(&d->lock);
     return 0;
 }

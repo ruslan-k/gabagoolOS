@@ -377,6 +377,10 @@ static bool lv_bidi_letter_is_neutral(uint32_t letter)
         neutrals = custom_neutrals;
     }
 
+    /*GabagoolOS: the middle dot between counts ("3 albums · 12 songs") and the no-break space are
+     *neutral, as Unicode has them: read as left-to-right they put a Hebrew line's numbers by the wrong words*/
+    if(letter == 0xB7 || letter == 0xA0) return true;
+
     for(i = 0; neutrals[i] != '\0'; i++) {
         if(letter == (uint32_t)neutrals[i]) return true;
     }

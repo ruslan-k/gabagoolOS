@@ -26,6 +26,11 @@
 /* Set the tri-pdf dithered output */
 void dsp_dither_enable(bool enable); /* in dsp_sample_output.c */
 
+#ifdef HAVE_SLOPPY_UI
+/* Untouched: hold back every effect on the music, or let them run again */
+void dsp_set_untouched(bool on); /* in dsp_core.c */
+#endif
+
 enum replaygain_types
 {
     REPLAYGAIN_TRACK = 0,

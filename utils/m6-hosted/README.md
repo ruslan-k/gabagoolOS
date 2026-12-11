@@ -7,7 +7,7 @@ This is a Linux player under stock Android, **not** a replacement kernel. Androi
 Build the static ARM launcher with the existing Buildroot compiler:
 
 ```sh
-/home/ruslan/m6-build/output/host/bin/arm-buildroot-linux-musleabihf-gcc -O2 -static -marm -mcpu=cortex-a53 -mfloat-abi=hard -o m6-gaba-launch m6_gaba_launch.c
+<buildroot>/output/host/bin/arm-buildroot-linux-musleabihf-gcc -O2 -static -marm -mcpu=cortex-a53 -mfloat-abi=hard -o m6-gaba-launch m6_gaba_launch.c
 ```
 
 The launcher is installed at `/data/local/br/m6-gaba-launch`; `supervisor.sh` and `start-player.sh` at `/data/local/gabagool/`; the Rockbox build at `/data/local/br/opt/gabagool/rockbox.m6`. The launcher opens only the brightness and backlight-power nodes as root, passes fds 70/71 to the capless player, and keeps `/sys` read-only. This avoids granting the player broad `system` group or DAC privileges. Run `utils/m6-hosted/test-backlight.c` with the target build's `autoconf.h` on the host to exercise both fds.

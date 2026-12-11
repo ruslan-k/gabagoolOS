@@ -4,12 +4,12 @@ M6 versions use a stable `v<upstream>-m6` name; only a fully verified build is
 published. The alpha sections below are historical evidence of withdrawn
 pre-releases, not download links.
 
-## Unreleased (`sync/1.5-m6` — prepared rooted M6 candidate)
+## v1.5-m6 (2026-12-11 package refresh on `main` — prepared rooted M6)
 
-Candidate build for prepared rooted FiiO M6 units (not a stock-device stable
-release while `M6-I1` remains blocked; see `docs/m6/RELEASE.md`). See
-`MANIFEST.txt` in candidate archives for exact commit and player sha256;
-`SHA256SUMS` verifies the artifact.
+Prepared rooted FiiO M6 package refresh (`rockbox.m6` sha256 `8263f254…`; stock
+unrooted installer `M6-I1` remains blocked, see `docs/m6/RELEASE.md`). See
+`MANIFEST.txt` in the package for exact commit and player sha256; `SHA256SUMS`
+verifies the artifact.
 
 Changed:
 - Power optimizations verified on unplugged FiiO M6 (`sec-fuelgauge` mid-SOC

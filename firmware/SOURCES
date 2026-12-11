@@ -251,6 +251,7 @@ target/hosted/fiio/debug-fiio.c
 #if !defined(BOOTLOADER)
 target/hosted/fiio/fiio_m6/audiohw-m6.c
 target/hosted/fiio/fiio_m6/pcm_m6_mixer.c
+target/hosted/fiio/fiio_m6/m6_bt.c
 #endif
 #endif
 

@@ -23,6 +23,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <pthread.h>
+#include <signal.h>
 #include <time.h>
 #include <stdint.h>
 #include <sys/mman.h>
@@ -33,6 +34,13 @@
 #include "debug.h"
 #include "kernel.h"
 #include "panic.h"
+#include "audio.h"
+#include "metadata.h"
+#include "m6_bt.h"
+
+#ifndef SYS_clock_gettime
+#define SYS_clock_gettime 263   /* arm EABI time32; some musl headers hide it */
+#endif
 
 /* This kernel logs an entire register dump for each unsupported time64 syscall.
  * shortcut: ARM time32 ends in 2038; use a time64-capable kernel before then. */
@@ -166,6 +174,167 @@ static pthread_mutex_t pcm_mtx;
 static pthread_cond_t pcm_cond = PTHREAD_COND_INITIALIZER;
 static unsigned int xruns;
 static unsigned long frames_written;
+/* What actually leaves us, not what we asked ALSA to play: the peak of the
+ * samples copied into the ring, sampled every 16th frame so the cost stays
+ * invisible, with the time it was last updated so a stale value cannot be
+ * mistaken for current audio. */
+static volatile int pcm_peak;
+static volatile long long pcm_peak_ms;
+static long long mono_ms(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (long long)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+}
+int m6_pcm_peak_get(int *age_ms)
+{
+    int peak = pcm_peak;
+    long long t = pcm_peak_ms;
+    if (age_ms) *age_ms = t ? (int)(mono_ms() - t) : -1;
+    return peak;
+}
+/* The last chunk as it was handed to the ring, for a dump that can be read
+ * on the host: "is the tone in the bytes we write" has to be answerable
+ * without guessing from registers. */
+static uint8_t dump_buf[16384];
+static size_t dump_len;
+/* Bluetooth audio tap: the writer thread hands the finished chunk here on its
+ * way to the card, so an A2DP source can play the same samples the DAC gets.
+ * Non-blocking by construction -- the audio thread must never wait on a reader,
+ * so a missing reader or a full pipe drops the chunk instead of stalling.
+ * Cached so the common case is one atomic load, not an open() per period.
+ *
+ * A reader that disappears kills the process with SIGPIPE by default; this
+ * player died that way once. Block the signal for the duration of the write
+ * instead of blocking it process-wide, so nothing else here is affected. */
+#define M6_BT_TAP_FIFO "/usr/data/m6-bt-pcm"
+#define M6_BT_TAP_RETRY_MS 1000   /* a missing reader, not a per-period syscall */
+static int bt_tap_fd = -1;
+static int bt_tap_tried;
+static long bt_tap_retry_at;
+/* Observability: there is no gdb on this device, so the only way to see what
+ * this function does is to let it leave a trace behind. Updated on the audio
+ * thread, read by anyone through /usr/data/m6-tap-state. */
+extern void sl_log(const char *fmt, ...);
+static void m6_tap_state(const char *what, long a, long b)
+{
+    static int told;
+    bool milestone = strcmp(what, "opened") == 0 || strcmp(what, "lost-reader") == 0;
+    if (!milestone && told >= 3) return;   /* once it works, say so once */
+    told++;
+    sl_log("bt-tap: %s calls=%ld fd=%d errno=%ld bytes=%ld", what, a, bt_tap_fd, b, (long)0);
+}
+
+static void m6_pcm_bt_tap(const void *p, size_t len)
+{
+    /* Zero syscalls when Bluetooth is off or failed: never probe or open the
+     * FIFO during wired-only playback, and close any lingering descriptor as
+     * soon as Bluetooth shuts down. */
+    enum m6_bt_state bt = m6_bt_get();
+    if (bt == M6_BT_OFF || bt == M6_BT_FAILED)
+    {
+        if (bt_tap_fd >= 0)
+        {
+            close(bt_tap_fd);
+            bt_tap_fd = -1;
+        }
+        bt_tap_tried = 0;
+        bt_tap_retry_at = 0;
+        return;
+    }
+
+    static long calls;
+    calls++;
+    if (!bt_tap_tried)
+    {
+        long now = mono_ms();
+        if (now < bt_tap_retry_at) return;
+        bt_tap_fd = openat(AT_FDCWD, M6_BT_TAP_FIFO, O_WRONLY | O_NONBLOCK | O_CLOEXEC);
+        int open_errno = errno;
+        /* ENXIO: the FIFO exists but the stack is not reading yet. Retry on a
+         * wall-clock interval, not once per period: a closed tap used to cost
+         * an openat() 40+ times a second for the whole session. */
+        bt_tap_tried = (bt_tap_fd >= 0);
+        if (!bt_tap_tried) bt_tap_retry_at = now + M6_BT_TAP_RETRY_MS;
+        m6_tap_state(bt_tap_fd >= 0 ? "opened" : "open-failed", calls, (long)open_errno);
+    }
+    if (bt_tap_fd < 0) return;
+
+    sigset_t pipe_set, old_set;
+    sigemptyset(&pipe_set);
+    sigaddset(&pipe_set, SIGPIPE);
+    pthread_sigmask(SIG_BLOCK, &pipe_set, &old_set);
+
+    /* Write in atomic PIPE_BUF-bounded, frame-aligned chunks (<= 4096 bytes,
+     * multiple of M6_FRAME_BYTES=4) so a partial write can never split an
+     * S16 stereo frame across the FIFO.  On EAGAIN (pipe full), drop the rest
+     * of this period immediately so the audio thread never stalls. */
+    const uint8_t *src = (const uint8_t *)p;
+    size_t rem = len - (len % M6_FRAME_BYTES);
+    int lost = 0;
+    int w_errno = 0;
+    ssize_t last_w = 0;
+    while (rem > 0)
+    {
+        size_t chunk = rem > 4096 ? 4096 : rem;
+        ssize_t w = write(bt_tap_fd, src, chunk);
+        w_errno = errno;
+        last_w = w;
+        if (w < 0)
+        {
+            if (w_errno == EPIPE || w_errno == ENXIO)
+                lost = 1;
+            break;
+        }
+        if ((size_t)w < chunk)
+            break;
+        src += chunk;
+        rem -= chunk;
+    }
+
+    m6_tap_state(last_w < 0 ? (w_errno == EAGAIN ? "overrun" : "write-failed") : "wrote",
+                 calls, last_w < 0 ? (long)w_errno : (long)len);
+
+    if (lost)
+    {
+        close(bt_tap_fd);
+        bt_tap_fd = -1;
+        bt_tap_tried = 0;      /* a reader that comes back re-arms the tap */
+        bt_tap_retry_at = mono_ms() + M6_BT_TAP_RETRY_MS;
+        m6_tap_state("lost-reader", calls, (long)w_errno);
+    }
+
+    sigpending(&pipe_set);
+    if (sigismember(&pipe_set, SIGPIPE) == 1)
+        sigwaitinfo(&pipe_set, NULL);   /* consume it; it must not fire on unblock */
+    pthread_sigmask(SIG_SETMASK, &old_set, NULL);
+}
+
+int m6_pcm_dump(const char *path)
+{
+    size_t n = dump_len;
+    if (!n) return -1;
+    FILE *f = fopen(path, "wb");
+    if (!f) return -2;
+    size_t w = fwrite(dump_buf, 1, n, f);
+    fclose(f);
+    return (int)w;
+}
+
+static void pcm_peak_scan(const uint8_t *p, unsigned int frames)
+{
+    const int16_t *s = (const int16_t *)p;
+    int peak = pcm_peak;
+    for (unsigned int i = 0; i < frames; i++)
+        for (int c = 0; c < 2; c++)
+        {
+            int v = s[i * 2 + c];
+            if (v < 0) v = -v;
+            if (v > peak) peak = v;
+        }
+    pcm_peak = peak;
+    pcm_peak_ms = mono_ms();
+}
 static const char *playback_dev = M6_PCM_DEVICE;
 
 static void sleep_ms(long ms)
@@ -176,7 +345,9 @@ static void sleep_ms(long ms)
 
 static int m6_open(const char *path)
 {
-    int fd = open(path, O_RDWR | O_NONBLOCK | O_CLOEXEC);
+    /* Rockbox's open() rewrites /dev/... to the card root; the PCM node is
+       outside it, so go straight to the kernel with openat(). */
+    int fd = openat(AT_FDCWD, path, O_RDWR | O_NONBLOCK | O_CLOEXEC);
     if (fd < 0)
         return -1;
 
@@ -200,14 +371,6 @@ static int m6_open(const char *path)
         fprintf(stderr, "M6 pcm: HW_REFINE failed: %d\n", errno);
         goto fail;
     }
-    fprintf(stderr, "M6 pcm: refine fmt=%08x acc=%08x ch=%u-%u rate=%u-%u psize=%u-%u\n",
-            p.masks[M6_MASK_FORMAT].bits[0], p.masks[M6_MASK_ACCESS].bits[0],
-            p.intervals[M6_MASK_CHANNELS - M6_FIRST_INTERVAL].min,
-            p.intervals[M6_MASK_CHANNELS - M6_FIRST_INTERVAL].max,
-            p.intervals[M6_MASK_RATE - M6_FIRST_INTERVAL].min,
-            p.intervals[M6_MASK_RATE - M6_FIRST_INTERVAL].max,
-            p.intervals[M6_MASK_PERIOD_SIZE - M6_FIRST_INTERVAL].min,
-            p.intervals[M6_MASK_PERIOD_SIZE - M6_FIRST_INTERVAL].max);
 
     /* Keep only what the writer thread emits; everything else stays open. */
     memset(p.masks[M6_MASK_FORMAT].bits, 0, sizeof p.masks[M6_MASK_FORMAT].bits);
@@ -277,8 +440,6 @@ static int m6_open(const char *path)
         goto fail;
     }
 
-    fprintf(stderr, "M6 pcm: mmap ready rate=%u period=%u buffer=%u boundary=%u\n",
-            stream_rate, period_frames, buffer_frames, boundary);
     return fd;
 fail:
     if (ring != MAP_FAILED)
@@ -296,6 +457,13 @@ static int m6_sync(struct m6_sync_ptr *s, unsigned int flags)
     return ioctl(dsp_fd, M6_IOCTL_SYNC_PTR, s);
 }
 
+/* Why the last DMA stop came in: Rockbox stops the stream itself when the
+ * track ends, and that stop must not be logged as a stream fault. */
+#define M6_DMSTOP_NONE          0
+#define M6_DMSTOP_SOURCE_ENDED  1
+#define M6_DMSTOP_OTHER         2
+static int dma_stop_reason = M6_DMSTOP_NONE;
+
 static int m6_queued(const struct m6_sync_ptr *s, unsigned int *queued)
 {
     uint32_t hw = s->s.status.hw_ptr, appl = s->c.control.appl_ptr;
@@ -308,25 +476,98 @@ static int m6_queued(const struct m6_sync_ptr *s, unsigned int *queued)
     return 0;
 }
 
+/* Hardware ran past the application pointer.  Only a deficit inside the
+ * last two seconds is a normal underrun; anything else is a dead stream. */
+static int m6_underrun(const struct m6_sync_ptr *s)
+{
+    uint32_t hw = s->s.status.hw_ptr, appl = s->c.control.appl_ptr;
+    if (!boundary || !stream_rate || hw >= boundary || appl >= boundary ||
+        s->s.status.state != M6_STATE_RUNNING)
+        return 0;
+    uint64_t behind = ((uint64_t)hw + boundary - appl) % boundary;
+    return behind > 0 && behind <= (uint64_t)stream_rate * 2;
+}
+
+/* Two rearms without five seconds of fresh audio is a storm, not a stall. */
+static unsigned rearm_streak;
+static unsigned long rearm_frames;
+static unsigned long drain_ms;
+
+static void m6_release_audio_locked(void)
+{
+    if (dsp_fd < 0)
+        return;
+    ioctl(dsp_fd, M6_IOCTL_DROP, 0);
+    if (ring != MAP_FAILED && ring_length)
+        munmap(ring, ring_length);
+    ring = MAP_FAILED;
+    ring_length = 0;
+    ioctl(dsp_fd, M6_IOCTL_HW_FREE, 0);
+    close(dsp_fd);
+    dsp_fd = -1;
+    started = false;
+    fprintf(stderr, "M6 pcm: idle release (ES9018 shutdown)\n");
+}
+
 static void *writer_thread(void *arg)
 {
+    pthread_setname_np(pthread_self(), "m6pcm");   /* /proc/<tid>/comm, for attribution */
     (void)arg;
     for (;;)
     {
         pcm_play_lock();
         while (!active && !draining)
+        {
+            if (dsp_fd >= 0)
+            {
+                struct timespec ts;
+                if (clock_gettime(CLOCK_REALTIME, &ts) == 0)
+                {
+                    ts.tv_sec += 3;
+                    int rc = pthread_cond_timedwait(&pcm_cond, &pcm_mtx, &ts);
+                    if (rc == ETIMEDOUT && !active && !draining && dsp_fd >= 0)
+                        m6_release_audio_locked();
+                    continue;
+                }
+            }
             pthread_cond_wait(&pcm_cond, &pcm_mtx);
+        }
 
         struct m6_sync_ptr s = {0};
         unsigned int queued = 0;
-        if (m6_sync(&s, M6_SYNC_HWSYNC | M6_SYNC_READ_APPL | M6_SYNC_READ_AVAIL) < 0 ||
+        int sync_rc = m6_sync(&s, M6_SYNC_HWSYNC | M6_SYNC_READ_APPL | M6_SYNC_READ_AVAIL);
+        if (sync_rc < 0 ||
             m6_queued(&s, &queued) < 0 ||
             (s.s.status.state != M6_STATE_PREPARED &&
              s.s.status.state != M6_STATE_RUNNING))
         {
+            /* Ending a track costs one idle ioctl that fails on a stopped
+             * stream; nothing was dropped, so this is not an XRUN. */
             if (!draining) xruns++;
-            fprintf(stderr, "M6 pcm: stream error state=%d errno=%d draining=%d active=%d pending=%zu frames=%lu\n",
-                    s.s.status.state, errno, draining, active, pending_size, frames_written);
+            /* The application pointer fell behind a still-running hardware
+             * pointer: an underrun, not a dead stream.  Re-arm the same fd
+             * and let the writer refill; ending the track here is what made
+             * a 0.6 s scheduling stall silence the rest of the song. */
+            if (!draining && sync_rc == 0 && active && m6_underrun(&s) &&
+                rearm_streak < 2 &&
+                ioctl(dsp_fd, M6_IOCTL_DROP, 0) == 0 &&
+                ioctl(dsp_fd, M6_IOCTL_PREPARE, 0) == 0)
+            {
+                if (frames_written - rearm_frames > (unsigned long)stream_rate * 5)
+                    rearm_streak = 0;
+                rearm_streak++;
+                rearm_frames = frames_written;
+                started = false;
+                fprintf(stderr, "M6 pcm: underrun rearm state=%d hw=%u appl=%u frames=%lu streak=%u\n",
+                        s.s.status.state, s.s.status.hw_ptr,
+                        s.c.control.appl_ptr, frames_written, rearm_streak);
+                pcm_play_unlock();
+                continue;
+            }
+            if (!draining && dma_stop_reason != M6_DMSTOP_SOURCE_ENDED)
+                fprintf(stderr, "M6 pcm: stream error state=%d errno=%d draining=%d active=%d pending=%zu frames=%lu hw=%u appl=%u boundary=%u\n",
+                        s.s.status.state, errno, draining, active, pending_size, frames_written,
+                        s.s.status.hw_ptr, s.c.control.appl_ptr, boundary);
             if (active) pcm_play_stop_int();
             draining = false;
             ioctl(dsp_fd, M6_IOCTL_DROP, 0);
@@ -339,6 +580,28 @@ static void *writer_thread(void *arg)
             /* let the device play out what is already queued, then drop */
             if (!queued)
             {
+                draining = false;
+                started = false;
+                drain_ms = 0;
+                ioctl(dsp_fd, M6_IOCTL_DROP, 0);
+            }
+            else if (!started)
+            {
+                /* A source shorter than the start threshold would otherwise
+                 * sit in PREPARED and never be heard. */
+                if (ioctl(dsp_fd, M6_IOCTL_START, 0) == 0)
+                    started = true;
+                else
+                {
+                    fprintf(stderr, "M6 pcm: drain START failed errno=%d\n", errno);
+                    draining = false;
+                    started = false;
+                    ioctl(dsp_fd, M6_IOCTL_DROP, 0);
+                }
+            }
+            else if (drain_ms && mono_ms() - drain_ms > 1000)
+            {
+                fprintf(stderr, "M6 pcm: drain watchdog\n");
                 draining = false;
                 started = false;
                 ioctl(dsp_fd, M6_IOCTL_DROP, 0);
@@ -360,8 +623,11 @@ static void *writer_thread(void *arg)
                 bool more = pcm_play_dma_complete_callback(PCM_DMAST_OK, &addr, &size);
                 in_callback = false;
                 if (!more)
-                    fprintf(stderr, "M6 pcm: source ended queued=%u started=%d draining=%d errno=%d\n",
-                            queued, started, draining, errno);
+                {
+                    dma_stop_reason = M6_DMSTOP_SOURCE_ENDED;
+                }
+                else
+                    dma_stop_reason = M6_DMSTOP_NONE;
                 if (more && active && addr && size && !(size % M6_FRAME_BYTES))
                 {
                     pending_addr = addr;
@@ -378,8 +644,24 @@ static void *writer_thread(void *arg)
                 unsigned int pos = s.c.control.appl_ptr % buffer_frames;
                 if (n > buffer_frames - pos)
                     n = buffer_frames - pos;
-                memcpy((uint8_t *)ring + (size_t)pos * M6_FRAME_BYTES,
-                       pending_addr, (size_t)n * M6_FRAME_BYTES);
+                /* Mute wired DAC output while an A2DP stream is open so audio
+                 * routes exclusively to Bluetooth, while keeping the ALSA DMA
+                 * clock running at 44.1 kHz.  Disconnecting restores wired
+                 * output on the very next period with no stream restart. */
+                if (m6_bt_get() == M6_BT_STREAMING)
+                    memset((uint8_t *)ring + (size_t)pos * M6_FRAME_BYTES,
+                           0, (size_t)n * M6_FRAME_BYTES);
+                else
+                    memcpy((uint8_t *)ring + (size_t)pos * M6_FRAME_BYTES,
+                           pending_addr, (size_t)n * M6_FRAME_BYTES);
+                pcm_peak_scan(pending_addr, n);
+                {
+                    size_t bytes = (size_t)n * M6_FRAME_BYTES;
+                    if (bytes > sizeof(dump_buf)) bytes = sizeof(dump_buf);
+                    memcpy(dump_buf, pending_addr, bytes);
+                    dump_len = bytes;
+                }
+                m6_pcm_bt_tap(pending_addr, (size_t)n * M6_FRAME_BYTES);
                 __atomic_thread_fence(__ATOMIC_RELEASE);
                 s.c.control.appl_ptr = ((uint64_t)s.c.control.appl_ptr + n) % boundary;
                 if (m6_sync(&s, M6_SYNC_READ_AVAIL) < 0)
@@ -404,21 +686,46 @@ static void *writer_thread(void *arg)
                 }
             }
         }
-        if (active && !started && frames_written >= 3 * period_frames)
+        if (active && !started && queued >= 3 * period_frames)
         {
             if (ioctl(dsp_fd, M6_IOCTL_START, 0) == 0)
             {
                 started = true;
-                fprintf(stderr, "M6 pcm: START queued=%u\n", queued);
             }
             else
             {
                 fprintf(stderr, "M6 pcm: START failed: %d\n", errno);
-                started = true;   /* stop retrying; the stream reports its error */
+                pcm_play_stop_int();
+                draining = false;
+                started = false;
+                drain_ms = 0;
+                pcm_play_unlock();
+                continue;
             }
         }
         pcm_play_unlock();
-        if (!copied || queued >= target) sleep_ms(1);
+#ifdef M6_TEST_XRUN
+        {
+            static bool injected;
+            if (!injected && frames_written >= 441000)
+            {
+                injected = true;
+                fprintf(stderr, "M6 pcm: TEST injecting 850ms starvation\n");
+                sleep_ms(850);
+            }
+        }
+#endif
+        if (queued >= target && stream_rate)
+        {
+            /* Keep >2 periods (~185 ms at 44.1 kHz) of hardware headroom while
+             * avoiding the 1 kHz sleep_ms(1) busy-poll that pins cpufreq. */
+            unsigned int margin = queued > 2 * period_frames ? queued - 2 * period_frames : 0;
+            long ms = (long)((uint64_t)margin * 1000u / stream_rate);
+            if (ms > 20) ms = 20;
+            sleep_ms(ms >= 2 ? ms : 1);
+        }
+        else if (!copied)
+            sleep_ms(1);
     }
     return NULL;
 }
@@ -426,6 +733,42 @@ static void *writer_thread(void *arg)
 void pcm_alsa_set_playback_device(const char *device)
 {
     playback_dev = device;
+}
+
+static int writer_started;
+
+/* The card is not always openable when the supervisor starts the player at
+ * boot.  Keep the first open attempt in init, but try again when playback
+ * actually begins instead of staying silent for the whole session. */
+static int m6_start_audio(void)
+{
+    const char *dev = playback_dev;
+    if (!dev || dev[0] != '/')
+        dev = M6_PCM_DEVICE;
+
+    dsp_fd = m6_open(dev);
+    int open_errno = errno;
+    if (dsp_fd < 0)
+    {
+        fprintf(stderr, "M6 pcm: open \"%s\" -> fd=%d errno=%d\n", dev, dsp_fd, open_errno);
+        return -1;
+    }
+    if (writer_started)
+        return 0;
+
+    pthread_t th;
+    if (pthread_create(&th, NULL, writer_thread, NULL) == 0)
+    {
+        pthread_detach(th);
+        writer_started = 1;
+        return 0;
+    }
+
+    logf("M6 pcm: writer thread failed");
+    ioctl(dsp_fd, M6_IOCTL_HW_FREE, 0);
+    close(dsp_fd);
+    dsp_fd = -1;
+    return -1;
 }
 
 void pcm_play_dma_init(void)
@@ -440,30 +783,7 @@ void pcm_play_dma_init(void)
     pthread_mutex_init(&pcm_mtx, &attr);
     pthread_mutexattr_destroy(&attr);
 
-    /* pcm-alsa used to take ALSA names here ("hw:0,0"); this path speaks to
-     * a device node only, so anything else falls back to the default. */
-    const char *dev = playback_dev;
-    if (!dev || dev[0] != '/')
-        dev = M6_PCM_DEVICE;
-
-    dsp_fd = m6_open(dev);
-    fprintf(stderr, "M6 pcm: open \"%s\" -> fd=%d errno=%d\n", dev, dsp_fd, errno);
-    if (dsp_fd < 0)
-    {
-        logf("M6 pcm: cannot open %s: %s", dev, strerror(errno));
-        return; /* the player runs, just silent */
-    }
-
-    pthread_t th;
-    if (pthread_create(&th, NULL, writer_thread, NULL) == 0)
-        pthread_detach(th);
-    else
-    {
-        logf("M6 pcm: writer thread failed");
-        ioctl(dsp_fd, M6_IOCTL_HW_FREE, 0);
-        close(dsp_fd);
-        dsp_fd = -1;
-    }
+    m6_start_audio(); /* the player runs without audio if this fails */
 }
 
 void pcm_play_lock(void) { pthread_mutex_lock(&pcm_mtx); }
@@ -474,8 +794,9 @@ void pcm_dma_apply_settings(void) { }
 void pcm_play_dma_start(const void *addr, size_t size)
 {
     pcm_play_lock();
-    fprintf(stderr, "M6 pcm: dma_start addr=%p size=%zu rate=%lu fd=%d dev=%s\n",
-            addr, size, pcm_sampr, dsp_fd, playback_dev);
+    if (dsp_fd < 0 && addr && size)
+        m6_start_audio(); /* boot may have raced the card; playback is the retry */
+    struct mp3entry *id3 = audio_current_track();
     if (dsp_fd < 0 || !addr || !size || (size % M6_FRAME_BYTES))
     {
         pcm_play_unlock();
@@ -492,6 +813,8 @@ void pcm_play_dma_start(const void *addr, size_t size)
     pending_size = size;
     active = first_chunk = true;
     draining = started = false;
+    drain_ms = 0;
+    dma_stop_reason = M6_DMSTOP_NONE;
     pthread_cond_signal(&pcm_cond);
     pcm_play_unlock();
 }
@@ -505,7 +828,10 @@ void pcm_play_dma_stop(void)
     pending_addr = NULL;
     pending_size = 0;
     if (in_callback)
+    {
         draining = true;
+        drain_ms = mono_ms();
+    }
     else
     {
         draining = started = false;

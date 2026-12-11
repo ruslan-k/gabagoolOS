@@ -382,6 +382,7 @@ static void tracks_page(const char *title, const char *blurb, int icon, const ch
     lv_obj_set_flex_flow(pills, LV_FLEX_FLOW_ROW);
     lv_obj_set_flex_align(pills, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
     lv_obj_set_style_pad_column(pills, 12, 0);
+    if (sl_ui_rtl()) lv_obj_set_style_base_dir(pills, LV_BASE_DIR_RTL, 0);   /* Hebrew and Arabic: Play, the first, on the right */
     lv_obj_t *play = pill(pills, LV_SYMBOL_PLAY "  Play", true, 0);
     lv_obj_t *shuf = pill(pills, LV_SYMBOL_SHUFFLE "  Shuffle", false, 0);
     section(body, heading);
@@ -407,16 +408,19 @@ static void smart_list_page(int kind)
     uint32_t since = v->first_when;
     hist_view_free(v);
     sl_log("smart list %d: %d songs", kind, n);
-    char b[80];
+    char b[160];
     if (kind != SMART_ADDED && since)
     {
         int y, m, d;
         static const char *const months[] = { "Jan", "Feb", "Mar", "Apr", "May", "Jun",
                                               "Jul", "Aug", "Sep", "Oct", "Nov", "Dec" };
         sl_hist_date(since, &y, &m, &d, NULL);
-        snprintf(b, sizeof b, "%d SONGS · COUNTING SINCE %d %s %d", n, d, months[m - 1], y);
+        char c[48], when[48];
+        sl_count(c, sizeof c, n, "%s SONG", "%s SONGS");
+        snprintf(when, sizeof when, "%d %s %d", d, sl_tr(months[m - 1]), y);
+        snprintf(b, sizeof b, sl_tr("%s · COUNTING SINCE %s"), c, when);
     }
-    else snprintf(b, sizeof b, "%d SONGS", n);
+    else sl_count(b, sizeof b, n, "%s SONG", "%s SONGS");
     tracks_page(smart_titles[kind], smart_blurbs[kind], smart_empty_icon[kind], smart_empty_what[kind], smart_empty_how[kind], list, n, b);
 }
 
@@ -775,7 +779,7 @@ static void fy_row(lv_obj_t *body, const char *sym_s, uint32_t color, const char
     lv_obj_set_style_radius(ic, SL_R_ICON(64), 0);
     lv_obj_set_style_bg_color(ic, lv_color_hex(color), 0);
     lv_obj_set_style_bg_opa(ic, LV_OPA_COVER, 0);
-    lv_obj_t *sym = text(ic, sym_s, &sl_sym_28, 0xffffff);
+    lv_obj_t *sym = sym_s ? text(ic, sym_s, &sl_sym_28, 0xffffff) : sl_icon(ic, IC_STAR, 34, 0xffffff, color);   /* none: a drawn star */
     lv_obj_set_style_text_color(sym, lv_color_white(), 0);
     lv_obj_center(sym);
     lv_obj_t *t1 = text(r, title, &ss_semibold_26, 0xffffff);
@@ -799,6 +803,7 @@ static void fy_row(lv_obj_t *body, const char *sym_s, uint32_t color, const char
     on_click(r, cb, (void *)(intptr_t)ud);
 }
 static void picks_page(void);           /* sloppy_taste.inc */
+static void top_rated_page(void);
 static void taste_reset_page(void);
 static void foryou_open_cb(lv_event_t *e)
 {
@@ -807,6 +812,7 @@ static void foryou_open_cb(lv_event_t *e)
         case 0: loved_page(); break;
         case 1: taste_page(false); break;
         case 3: picks_page(); break;
+        case 5: top_rated_page(); break;
         case 4: taste_reset_page(); break;
         default: hidden_page(); break;
     }
@@ -835,13 +841,13 @@ static void foryou_page(void)
     hist_view_free(v);
 
     lv_obj_t *p, *body = page_new("For you", &p);
-    char b[80];
+    char b[160];   /* a count and a blurb in Russian or Hebrew run past 80 bytes */
     lv_obj_t *hero = wrapped_card(body, 0x6a3de8, 0xe8408a, 150);
-    snprintf(b, sizeof b, "Your %d Wrapped", year);
+    snprintf(b, sizeof b, sl_tr("Your %d Wrapped"), year);
     wrapped_line(hero, b, &ss_bold_28, 4, 0xffffff);
     unsigned minutes = (unsigned)(ms / 60000u);
-    if (minutes >= 120) snprintf(b, sizeof b, "%u hours of music so far", minutes / 60);
-    else if (minutes) snprintf(b, sizeof b, "%u minutes of music so far", minutes);
+    if (minutes >= 120) snprintf(b, sizeof b, sl_tr("%u hours of music so far"), minutes / 60);
+    else if (minutes) snprintf(b, sizeof b, sl_tr("%u minutes of music so far"), minutes);
     else snprintf(b, sizeof b, "Starts counting with your next song");
     wrapped_line(hero, b, &ss_semibold_21, 52, 0xf2eefc);
     wrapped_line(hero, "Tap to see your top artists and songs", &ss_regular_18, 84, 0xf2eefc);
@@ -852,13 +858,14 @@ static void foryou_page(void)
     static const char *const icons[SMART_COUNT] = {
         LV_SYMBOL_DOWNLOAD, LV_SYMBOL_UP, LV_SYMBOL_LOOP, LV_SYMBOL_EYE_CLOSE, LV_SYMBOL_REFRESH };
     fy_row(body, LV_SYMBOL_AUDIO, 0xd6336c, "Loved", "Spotify likes, your swipes, favourites", foryou_open_cb, 0);
+    fy_row(body, NULL, 0xe0a020, "Top rated", "Your four and five star songs", foryou_open_cb, 5);
     for (int k = 0; k < SMART_COUNT; k++)
     {
-        if (totals[k] > counts[k])
-            snprintf(b, sizeof b, "Top %d · %s", counts[k], smart_blurbs[k]);
-        else if (counts[k])
-            snprintf(b, sizeof b, "%d song%s · %s", counts[k], counts[k] == 1 ? "" : "s", smart_blurbs[k]);
-        else snprintf(b, sizeof b, "Empty for now · %s", smart_blurbs[k]);
+        char c[40];   /* the count and the blurb each in the language in use */
+        if (totals[k] > counts[k]) snprintf(c, sizeof c, sl_tr("Top %d"), counts[k]);
+        else if (counts[k]) sl_count(c, sizeof c, counts[k], "%s song", "%s songs");
+        else snprintf(c, sizeof c, "%s", sl_tr("Empty for now"));
+        snprintf(b, sizeof b, "%s \xc2\xb7 %s", c, sl_tr(smart_blurbs[k]));
         fy_row(body, icons[k], smart_colors[k], smart_titles[k], b, smart_row_cb, k);
     }
     lv_obj_t *mt = wrapped_card(body, 0xe24e3b, 0x9c2f5a, 110);

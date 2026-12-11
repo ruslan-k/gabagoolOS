@@ -9,7 +9,8 @@ frames, so the tag database reads it as it would on the card. Ten songs
 an album, four albums an artist, folders Artist/Album/NN Title.mp3. One
 album in ten has a guest on some songs ("feat."), one in twenty is two
 discs, one in fifty a compilation (Various Artists, each song its own
-artist). With --unicode, a set of names that break naive code is added
+artist). A few albums carry an original release year (Music/Original).
+With --unicode, a set of names that break naive code is added
 on top: emoji, accents, Hebrew, Arabic, Chinese and Japanese, quotes, #,
 %, &, ;, brackets, leading dots and spaces, and names as long as the card
 allows. Prints how many files it wrote."""
@@ -20,15 +21,20 @@ FRAME = b'\xff\xfb\x90\x64' + bytes(417 - 4)       # 128 kbit/s, 44.1 kHz, silen
 def synchsafe(n):
     return bytes([(n >> 21) & 127, (n >> 14) & 127, (n >> 7) & 127, n & 127])
 
-def text_frame(fid, s):
+def text_frame(fid, s, v23=False):
+    if v23:                                          # ID3v2.3: Latin-1, a plain size
+        body = b'\x00' + s.encode('latin-1')
+        return fid.encode() + struct.pack('>I', len(body)) + b'\x00\x00' + body
     body = b'\x03' + s.encode('utf-8')               # 3: UTF-8 (ID3v2.4)
     return fid.encode() + synchsafe(len(body)) + b'\x00\x00' + body
 
-def song(path, title, artist, album, albumartist, track, disc, year, genre):
-    frames = b''.join(text_frame(f, v) for f, v in (
+# extra: more (frame, text) pairs; a TXXX's text is its description, a NUL, its value
+def song(path, title, artist, album, albumartist, track, disc, year, genre, extra=(), v23=False):
+    frames = b''.join(text_frame(f, v, v23) for f, v in (
         ('TIT2', title), ('TPE1', artist), ('TALB', album), ('TPE2', albumartist),
-        ('TRCK', str(track)), ('TPOS', str(disc)), ('TDRC', str(year)), ('TCON', genre)) if v)
-    tag = b'ID3\x04\x00\x00' + synchsafe(len(frames)) + frames
+        ('TRCK', str(track)), ('TPOS', str(disc)), ('TYER' if v23 else 'TDRC', str(year)), ('TCON', genre))
+        + tuple(extra) if v)
+    tag = (b'ID3\x03' if v23 else b'ID3\x04') + b'\x00\x00' + synchsafe(len(frames)) + frames
     with open(path, 'wb') as f:
         f.write(tag + FRAME * 3)
 
@@ -68,6 +74,7 @@ def main():
             written += 1
         a += 1
     written += cue_images(card)
+    written += original_years(card)
     if unicode_set:
         written += unicode_names(card)
     print(written)
@@ -99,6 +106,33 @@ def cue_images(card):
     with open(os.path.join(d, 'Beside.cue'), 'w', encoding='utf-8') as f:
         f.write(SHEET % ('Sheet beside', 'Beside.flac'))
     return 2
+
+# Albums with an original release year, as Picard writes it, each with 2011
+# as its year: scan_test.c checks the year each album comes out with
+ORIGINAL = [   # album, the year it should show, (extra frames or comments) a song
+    ('TDOR', 1969, [[('TDOR', '1969-02-28')]] * 3),
+    ('TORY', 1970, [[], [('TORY', '1970')], []]),     # ID3v2.3, on the second song only
+    ('TXXX', 1971, [[('TXXX', 'originalyear\x001971')]] * 3),
+    ('FLAC date', 1972, [['ORIGINALDATE=1972-05-01']] * 2),
+    ('FLAC year', 1973, [['ORIGINALYEAR=1973']] * 2),
+    ('None', 2011, [[]] * 3),
+]
+
+def original_years(card):
+    n = 0
+    for name, _, songs in ORIGINAL:
+        d = os.path.join(card, 'Music', 'Original', name)
+        os.makedirs(d, exist_ok=True)
+        for k, extra in enumerate(songs):
+            title = '%s %d' % (name, k + 1)
+            if name.startswith('FLAC'):
+                flac(os.path.join(d, '%02d %s.flac' % (k + 1, title)), ['TITLE=' + title, 'ARTIST=Original Artist',
+                     'ALBUMARTIST=Original Artist', 'ALBUM=Original ' + name, 'TRACKNUMBER=%d' % (k + 1), 'DATE=2011'] + extra)
+            else:
+                song(os.path.join(d, '%02d %s.mp3' % (k + 1, title)), title, 'Original Artist', 'Original ' + name,
+                     'Original Artist', k + 1, 1, 2011, 'Rock', extra, v23=name == 'TORY')
+            n += 1
+    return n
 
 # Names that trip up paths, playlists, cue sheets and URLs, each a song
 UNICODE = [

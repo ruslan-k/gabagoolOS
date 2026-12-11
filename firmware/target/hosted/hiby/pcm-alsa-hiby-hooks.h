@@ -312,6 +312,39 @@ void pcm_alsa_close_device(const char *device)
         close_hwdev();
 }
 
+/* Sleep when dark (test builds): the device closed while the system
+ * sleeps, so the DAC and its headphone amplifier may power down, and
+ * opened again on waking. Only the player's own output, and only with
+ * nothing queued. True when it closed (sleeping) or opened (waking). */
+static bool hiby_pcm_slept;
+bool pcm_alsa_sleep(bool sleeping)
+{
+    bool done = false;
+    hiby_pcm_mutex_init_once();
+    pthread_mutex_lock(&pcm_mtx);
+    if (sleeping)
+    {
+        if (handle && !hiby_pcm_bt_active() && !hiby_pcm_streaming(snd_pcm_state(handle)))
+        {
+            close_hwdev();
+            hiby_pcm_slept = done = true;
+        }
+    }
+    else if (hiby_pcm_slept)
+    {
+        hiby_pcm_slept = false;
+        if (!handle)
+        {
+            open_hwdev(playback_dev, SND_PCM_STREAM_PLAYBACK);
+            done = true;
+        }
+    }
+    pthread_mutex_unlock(&pcm_mtx);
+    if (done && !sleeping)
+        hiby_pcm_poll_kick();
+    return done;
+}
+
 static bool hiby_pcm_keep_hwdev(const char *device, snd_pcm_stream_t mode)
 {
     if (!(handle && device == current_alsa_device

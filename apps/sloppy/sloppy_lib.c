@@ -34,7 +34,8 @@ bool sl_lib_keep_apart;
 
 #define CACHE_DIR   ROCKBOX_DIR "/sloppy"
 #define CACHE_FILE  CACHE_DIR "/library.bin"
-#define CACHE_MAGIC 0x534c4f42   /* "SLOB": the list orders kept too (SLOA: folders once; SLO9: whole paths) */
+#define CACHE_MAGIC 0x534c4f43   /* "SLOC": an album's year is its original release year when a song has one
+                                    (SLOB: the list orders kept too; SLOA: folders once; SLO9: whole paths) */
 #define CACHE_HDR   7            /* magic, songs, albums, string bytes, checksum, options, folders */
 #define MAX_TRACKS 500000        /* and folders: sl_track's dir has 24 bits */
 #define MAX_ALBUMS 200000
@@ -111,7 +112,9 @@ static int32_t *rd;           static int n_rd, cap_rd;
 static int *dhash;            static int dhash_cap, dlast = -1;
 /* during a scan: albums named by their songs' own artist, for want of an
  * album artist tag (a compilation tagged that way splits into one album
- * per artist until join_compilations puts it back together) */
+ * per artist until join_compilations puts it back together), and albums
+ * whose year is a song's original release year, a bit each */
+enum { RA_LOOSE = 1, RA_ORIG = 2 };
 static unsigned char *ra_loose; static int cap_loose;
 static bool scan_loose;
 
@@ -143,7 +146,10 @@ static bool grow_album_hash(void)
     return true;
 }
 
-static int album_find_or_add(const char *artist, const char *album, int year, const char *genre)
+/* year: the song's original release year when orig, else its own year.
+ * An album takes the earliest original year of its songs, and without
+ * one the first year it meets. */
+static int album_find_or_add(const char *artist, const char *album, int year, bool orig, const char *genre)
 {
     if (n_ra >= ahash_cap / 2 && !grow_album_hash()) return -1;
     unsigned h = album_hash(artist, album);
@@ -176,13 +182,15 @@ static int album_find_or_add(const char *artist, const char *album, int year, co
                 ra_loose = nl;
                 cap_loose = nc;
             }
-            ra_loose[n_ra] = scan_loose;
+            ra_loose[n_ra] = (scan_loose ? RA_LOOSE : 0) | (orig && year ? RA_ORIG : 0);
             ahash[slot] = n_ra;
             return n_ra++;
         }
         if (!strcmp(STR(ra[a].artist), artist) && !strcmp(STR(ra[a].title), album))
         {
-            if (!ra[a].year && year) ra[a].year = year;
+            bool had = ra_loose[a] & RA_ORIG;
+            if (year && (orig ? !had || year < ra[a].year : !ra[a].year)) ra[a].year = year;
+            if (orig && year) ra_loose[a] |= RA_ORIG;
             if (ra[a].genre < 0 && genre[0]) ra[a].genre = arena_add(genre);
             return a;
         }
@@ -309,29 +317,73 @@ static int cmp_artist(const void *a, const void *b)
  * become a single album by Various Artists, every song keeping its own
  * artist. Where one album of that title in that folder does have the tag,
  * the untagged ones join it instead, under its name. The emptied albums
- * are removed and the rest renumbered. */
+ * are removed and the rest renumbered. An album's discs in folders of
+ * their own beside each other (CD1, Disc 2, disk_03) count as one folder
+ * (a user's compilation stayed an album a disc). */
 static int jc_n;
 static const int *jc_first;              /* an album's first song, for its folder */
+static int *jc_home;                     /* a folder's album folder: itself, or the first of its discs' */
+/* the folder's name without a last part that only names a disc: its length */
+static size_t jc_album_len(const char *s)
+{
+    size_t n = strlen(s), e = n;
+    if (n < 2 || s[n - 1] != '/') return n;
+    size_t b = n - 1;
+    while (b > 0 && s[b - 1] != '/') b--;            /* the last part is s[b .. n-2] */
+    size_t i = b;
+    if (!strncasecmp(s + i, "cd", 2)) i += 2;
+    else if (!strncasecmp(s + i, "disc", 4) || !strncasecmp(s + i, "disk", 4)) i += 4;
+    else return n;
+    while (i < n - 1 && (s[i] == ' ' || s[i] == '-' || s[i] == '_' || s[i] == '.')) i++;
+    size_t d = i;
+    while (i < n - 1 && s[i] >= '0' && s[i] <= '9') i++;
+    if (i == d || i != n - 1 || b == 0) return n;    /* no number, more after it, or nothing above it */
+    e = b;
+    return e;
+}
+static int jc_home_cmp(const void *a, const void *b)
+{
+    int x = *(const int *)a, y = *(const int *)b;
+    const char *sx = STR(rd[x]), *sy = STR(rd[y]);
+    size_t nx = jc_album_len(sx), ny = jc_album_len(sy);
+    int c = memcmp(sx, sy, nx < ny ? nx : ny);
+    if (c) return c;
+    if (nx != ny) return nx < ny ? -1 : 1;
+    return (x > y) - (x < y);
+}
 static int jc_cmp(const void *a, const void *b)
 {
     int x = *(const int *)a, y = *(const int *)b;
     int c = strcasecmp(STR(ra[x].title), STR(ra[y].title));
     if (c) return c;
-    int dx = rt[jc_first[x]].dir, dy = rt[jc_first[y]].dir;   /* a folder is there once: its index says which */
+    int dx = jc_home[rt[jc_first[x]].dir], dy = jc_home[rt[jc_first[y]].dir];   /* a folder is there once: its index says which */
     if (dx != dy) return dx < dy ? -1 : 1;
     return (x > y) - (x < y);
 }
 static bool jc_same(int x, int y)
 {
     if (strcasecmp(STR(ra[x].title), STR(ra[y].title))) return false;
-    return rt[jc_first[x]].dir == rt[jc_first[y]].dir;
+    return jc_home[rt[jc_first[x]].dir] == jc_home[rt[jc_first[y]].dir];
 }
 static bool join_compilations(void)
 {
     if (!ra_loose || !n_ra || sl_lib_keep_apart) return true;
     int *first = malloc((size_t)n_ra * sizeof *first), *loose = malloc((size_t)n_ra * sizeof *loose);
     int *map = malloc((size_t)n_ra * sizeof *map), *count = calloc((size_t)n_ra, sizeof *count);
-    if (!first || !loose || !map || !count) { free(first); free(loose); free(map); free(count); return false; }
+    int *home = malloc((size_t)(n_rd ? n_rd : 1) * sizeof *home), *byname = malloc((size_t)(n_rd ? n_rd : 1) * sizeof *byname);
+    if (!first || !loose || !map || !count || !home || !byname)
+    { free(first); free(loose); free(map); free(count); free(home); free(byname); return false; }
+    /* folders that are one album's: the same name once a disc's part is off */
+    for (int d = 0; d < n_rd; d++) byname[d] = d;
+    if (n_rd > 1) qsort(byname, n_rd, sizeof *byname, jc_home_cmp);
+    for (int k = 0; k < n_rd; k++)
+    {
+        int d = byname[k], p = k ? byname[k - 1] : -1;
+        size_t n = jc_album_len(STR(rd[d]));
+        home[d] = p >= 0 && jc_album_len(STR(rd[p])) == n && !memcmp(STR(rd[p]), STR(rd[d]), n) ? home[p] : d;
+    }
+    free(byname);
+    jc_home = home;
     for (int a = 0; a < n_ra; a++) first[a] = -1;
     for (int i = 0; i < n_rt; i++)
         if (rt[i].album >= 0 && rt[i].album < n_ra && first[rt[i].album] < 0) first[rt[i].album] = i;
@@ -356,7 +408,7 @@ static bool join_compilations(void)
         for (int k = i; k < j; k++)
         {
             int a = loose[k];
-            if (a < cap_loose && ra_loose[a]) { nl++; if (to < 0) to = a; }
+            if (a < cap_loose && (ra_loose[a] & RA_LOOSE)) { nl++; if (to < 0) to = a; }
             else { nt++; tagged = a; }
         }
         /* one tagged album takes the untagged rest under its own name; two
@@ -366,9 +418,9 @@ static bool join_compilations(void)
         if (to >= 0)
         {
             if (to != tagged && various < 0) various = arena_add("Various Artists");
-            if (to != tagged && various < 0) { free(first); free(loose); free(map); free(count); return false; }
+            if (to != tagged && various < 0) { free(first); free(loose); free(map); free(count); free(home); jc_home = NULL; return false; }
             for (int k = i; k < j; k++)
-                if (loose[k] < cap_loose && ra_loose[loose[k]]) map[loose[k]] = to;
+                if (loose[k] < cap_loose && (ra_loose[loose[k]] & RA_LOOSE)) map[loose[k]] = to;
             for (int t = 0; t < n_rt; t++)
             {
                 int a = rt[t].album;
@@ -394,7 +446,8 @@ static bool join_compilations(void)
         for (int t = 0; t < n_rt; t++) rt[t].album = map[rt[t].album];
         n_ra = m;
     }
-    free(first); free(loose); free(map); free(count);
+    free(first); free(loose); free(map); free(count); free(home);
+    jc_home = NULL;
     return true;
 }
 
@@ -1048,6 +1101,9 @@ int sl_lib_step(int budget)
         if (!tagcache_retrieve(&tcs, idx, tag_genre, genre, sizeof(genre)) || !strcmp(genre, "<Untagged>"))
             genre[0] = '\0';
         int year = tagcache_get_numeric(&tcs, tag_year);
+        int orig = tagcache_get_numeric(&tcs, tag_origyear);   /* the original release year, when tagged */
+        bool original = orig > 0 && orig < 3000;
+        if (original) year = orig;
         struct rec_track *t = &rt[n_rt];
         t->num = tagcache_get_numeric(&tcs, tag_tracknumber);
         t->disc = tagcache_get_numeric(&tcs, tag_discnumber);
@@ -1068,7 +1124,7 @@ int sl_lib_step(int budget)
             struct rec_track base = *t;
             const char *by = cue_sheet.perf[0] ? cue_sheet.perf : artist, *name = cue_sheet.title[0] ? cue_sheet.title : album;
             scan_loose = scan_loose && !cue_sheet.perf[0];
-            int a = album_find_or_add(by, name, year > 0 && year < 3000 ? year : 0, genre);
+            int a = album_find_or_add(by, name, year > 0 && year < 3000 ? year : 0, original, genre);
             int32_t dir, shared;                    /* one copy of the file's name for all its tracks */
             if (a < 0 || !path_add(path, &dir, &shared)) goto fail;
             for (int i = 0; i < cue_sheet.n; i++)
@@ -1102,7 +1158,7 @@ int sl_lib_step(int budget)
             sl_lib.scan_done++;
             continue;
         }
-        t->album = album_find_or_add(artist, album, year > 0 && year < 3000 ? year : 0, genre);
+        t->album = album_find_or_add(artist, album, year > 0 && year < 3000 ? year : 0, original, genre);
         bool placed = path_add(path, &t->dir, &t->file);
         t->title = arena_add(buf);
         t->artist = own[0] ? arena_add(own) : -1;

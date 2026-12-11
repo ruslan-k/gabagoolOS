@@ -110,6 +110,8 @@ enum { HIBY_BT_ERR_NONE, HIBY_BT_ERR_RADIO, HIBY_BT_ERR_NOT_FOUND, HIBY_BT_ERR_P
        HIBY_BT_ERR_PAIR_FAILED, HIBY_BT_ERR_PAIR_TIMEOUT, HIBY_BT_ERR_CANCELED, HIBY_BT_ERR_NO_AUDIO,
        HIBY_BT_ERR_HUNG };
 int hiby_bt_last_error(void);
+/* the same in a few words for the field log (no names), "" if none */
+void hiby_bt_last_why(char *out, int size);
 
 /* ---- reconnecting to the last headphones (R9) ---- */
 bool hiby_bt_last_device(char mac[18]);

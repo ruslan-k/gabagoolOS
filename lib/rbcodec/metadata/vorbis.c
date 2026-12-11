@@ -31,6 +31,21 @@
 /*#define LOGF_ENABLE*/
 #include "logf.h"
 
+/* True when count more bytes can be skipped or read from the current position
+ * without leaving the file. A malformed page or comment length must not make
+ * the reader walk past EOF and report success on bytes that do not exist. */
+static bool within_file(struct ogg_file* file, off_t count)
+{
+    off_t pos = lseek(file->fd, 0, SEEK_CUR);
+
+    /* a long is 32-bit on this target, so a negative length reads as huge:
+     * both the count and the position have to be sane before subtracting */
+    if (count < 0 || pos < 0 || file->file_size < pos)
+        return false;
+    return count <= file->file_size - pos;
+}
+
+
 /* Read an Ogg page header. file->packet_remaining is set to the size of the
  * first packet on the page; file->packet_ended is set to true if the packet
  * ended on the current page. Returns true if the page header was
@@ -47,9 +62,9 @@ static bool file_read_page_header(struct ogg_file* file)
         return false;
     }
         
-    if (memcmp("OggS", buffer, 4))
+    if (memcmp("OggS", buffer, 4) || buffer[4] != 0)
     {
-        return false;
+        return false;               /* not Ogg, or a stream version this parser does not know */
     }
 
     /* Skip pattern (4), version (1), flags (1), granule position (8),
@@ -80,7 +95,8 @@ static bool file_read_page_header(struct ogg_file* file)
                 file->packet_ended = true;
                 
                 /* Skip remainder of the table */
-                if (lseek(file->fd, table_left, SEEK_CUR) < 0)
+                if (table_left < 0 || !within_file(file, table_left)
+                    || lseek(file->fd, table_left, SEEK_CUR) < 0)
                 {
                     return false;
                 }
@@ -92,6 +108,24 @@ static bool file_read_page_header(struct ogg_file* file)
     }
     while (table_left > 0);
     
+    return true;
+}
+
+
+/* Skip exactly count bytes, or fail. A short read is legal for the streaming
+ * JPEG decoder, so callers that need an exact skip check here instead. */
+static bool ogg_file_skip(struct ogg_file* file, size_t count)
+{
+    ssize_t done = 0;
+
+    while ((size_t)done < count)
+    {
+        ssize_t n = ogg_file_read(file, NULL, count - done);
+
+        if (n <= 0)
+            return false;
+        done += n;
+    }
     return true;
 }
 
@@ -130,7 +164,7 @@ ssize_t ogg_file_read(struct ogg_file* file, void* buffer, size_t buffer_size)
         }
         else
         {
-            if (lseek(file->fd, count, SEEK_CUR) < 0)
+            if (!within_file(file, count) || lseek(file->fd, count, SEEK_CUR) < 0)
             {
                 count = -1;
             }
@@ -151,6 +185,10 @@ ssize_t ogg_file_read(struct ogg_file* file, void* buffer, size_t buffer_size)
         file->packet_remaining -= count;
     }
     while (buffer_size > 0);
+
+    /* A short read is legal: the JPEG decoder streams a picture through this
+     * function and needs the bytes that exist. Callers that need an exact
+     * count check the return value themselves. */
 
     return (count < 0 ? count : done);
 }
@@ -211,16 +249,13 @@ static long file_read_string(struct ogg_file* file, char* buffer,
         }
         else if (eos == -1)
         {
-            /* No point in reading any more, skip remaining data */
-            if (ogg_file_read(file, NULL, size) < 0)
+            /* No point in reading any more, skip the rest exactly */
+            if (!ogg_file_skip(file, size))
             {
                 read_bytes = -1;
+                break;
             }
-            else
-            {
-                read_bytes += size;
-            }
-            
+            read_bytes += size;
             break;
         }
     }
@@ -239,6 +274,7 @@ bool ogg_file_init(struct ogg_file* file, int fd, int type, int remaining)
 {
     memset(file, 0, sizeof(*file));
     file->fd = fd;
+    file->file_size = filesize(fd);
     
     if (type == AFMT_OGG_VORBIS || type == AFMT_SPEEX || type == AFMT_OPUS)
     {
@@ -293,7 +329,8 @@ bool ogg_file_init(struct ogg_file* file, int fd, int type, int remaining)
 
 #define B64_START_CHAR '+'
 /* maps char codes to BASE64 codes ('A': 0, 'B': 1,... '+': 62, '-': 63 */
-const char b64_codes[] =
+/* signed: an entry of -1 means the byte is not base64 at all */
+static const signed char b64_codes[] =
 {   /* Starts from first valid base 64 char '+' with char code 43 (B64_START_CHAR)
      * For valid base64 chars: index in 0..63; for invalid: -1, for =: -2 */
     62, -1, -1, -1, 63, /* 43-47 (+ /) */
@@ -307,7 +344,7 @@ const char b64_codes[] =
 size_t base64_decode(const char *in, size_t in_len, unsigned char *out)
 {
     size_t i = 0;
-    int val = 0;
+    unsigned int val = 0;   /* four sextets: a signed shift here is undefined */
     size_t len = 0;
 
     while (i < in_len)
@@ -326,14 +363,14 @@ size_t base64_decode(const char *in, size_t in_len, unsigned char *out)
             }
             break;
         }
-        int index = in[i] - B64_START_CHAR;
-#ifdef SIMULATOR
+        /* Every target needs the bounds check, not just the simulator: a
+         * code below '+' wraps unsigned and would index past the table. */
+        int index = (unsigned char)in[i] - B64_START_CHAR;
         if (index < 0 || index >= (int)ARRAYLEN(b64_codes) || b64_codes[index] < 0)
         {
             DEBUGF("Invalid base64 char: '%c', char code: %i.\n", in[i], in[i]);
             break;
         }
-#endif
         val = (val << 6) | b64_codes[index];
 
         if ((++i & 3) == 0)
@@ -341,6 +378,7 @@ size_t base64_decode(const char *in, size_t in_len, unsigned char *out)
             out[len++] = (val >> 16) & 0xFF;
             out[len++] = (val >> 8) & 0xFF;
             out[len++] = val & 0xFF;
+            val = 0;
         }
     }
     return len;
@@ -369,7 +407,7 @@ long read_vorbis_tags(int fd, struct mp3entry *id3,
     char *buf = id3->id3v2buf;
     int32_t comment_count;
     int32_t len;
-    long comment_size = 0;
+    int64_t comment_size = 0;
     int buf_remaining = sizeof(id3->id3v2buf) + sizeof(id3->id3v1buf);
     int i;
     
@@ -380,19 +418,30 @@ long read_vorbis_tags(int fd, struct mp3entry *id3,
     
     /* Skip vendor string */
 
-    if (!file_read_int32(&file, &len) || (ogg_file_read(&file, NULL, len) < 0))
+    if (!file_read_int32(&file, &len) || len < 0
+        || !ogg_file_skip(&file, len))
     {
-        return 0;
+        return 0;   /* the vendor string may span pages too */
     }
 
     if (!file_read_int32(&file, &comment_count))
     {
         return 0;
     }
-    
-    comment_size += 4 + len + 4;
 
-    for (i = 0; i < comment_count && file.packet_remaining > 0; i++)
+    /* Each comment costs at least its 4-byte length, so a count the file
+     * cannot hold is a rejection rather than a long loop. */
+    if (comment_count < 0 || !within_file(&file, (off_t)comment_count * 4))
+    {
+        return 0;
+    }
+    
+    comment_size += (int64_t)4 + len + 4;   /* a file-supplied len: widen to add */
+
+    /* The loop runs over the declared count: packet_remaining hitting zero
+     * only means the next page holds the rest of the packet, and stopping
+     * there dropped every tag after one that ended on a page boundary. */
+    for (i = 0; i < comment_count && comment_count > 0; i++)
     {
         char name[TAG_NAME_LENGTH];
         int32_t read_len;
@@ -402,7 +451,14 @@ long read_vorbis_tags(int fd, struct mp3entry *id3,
             return 0;
         }
         
-        comment_size += 4 + len;
+        /* A comment may span Ogg pages and ogg_file_read() continues into the
+         * next page by itself, so the length is bound by the file, not by this
+         * page. */
+        if (!within_file(&file, len))
+        {
+            return 0;
+        }
+        comment_size += (int64_t)4 + len;
         read_len = file_read_string(&file, name, sizeof(name), '=', len);
         
         if (read_len < 0)
@@ -432,8 +488,18 @@ long read_vorbis_tags(int fd, struct mp3entry *id3,
             size_t outlen = base64_decode(buf, MIN(read_len, (int32_t) sizeof(id3->path) - 1), buf);
 
             int picframe_pos;
-            parse_flac_album_art(buf, outlen, &id3->albumart.type, &picframe_pos);
-            if(id3->albumart.type != AA_TYPE_UNKNOWN)
+            int32_t pic_size = -1;
+            if(parse_flac_album_art(buf, outlen, &id3->albumart.type, &picframe_pos)
+               && id3->albumart.type != AA_TYPE_UNKNOWN
+               && (size_t)(picframe_pos + 4) <= outlen)
+                pic_size = (int32_t)get_long_be(buf + picframe_pos);
+            /* A block that declares nothing, or a length that would run past
+             * the comment it sits in, is not a cover.  `len` is now the
+             * value's length without the tag name; the block, base64'd, is
+             * four thirds of its size plus the header. */
+            if (pic_size > 0
+                && 4 * (((uint64_t)picframe_pos + 4 + (uint64_t)pic_size + 2) / 3)
+                   <= (uint64_t)len)
             {
                 //NOTE: This is not exact location due to padding in base64 (up to 3 chars)!!
                 // But it's OK with our jpeg decoder if we add or miss few bytes in jpeg header
@@ -442,6 +508,9 @@ long read_vorbis_tags(int fd, struct mp3entry *id3,
                 id3->has_embedded_albumart = true;
                 id3->albumart.type |= AA_FLAG_VORBIS_BASE64;
                 id3->albumart.pos = picframe_pos_b64 + before_block_pos;
+                /* Bytes from the picture's start to the end of the comment:
+                 * the consumer reads this many from the file, page headers
+                 * included, then lifts the picture out. */
                 id3->albumart.size = after_block_pos - id3->albumart.pos;
             }
             continue;
@@ -472,5 +541,5 @@ long read_vorbis_tags(int fd, struct mp3entry *id3,
         }
     }
 
-    return comment_size;
+    return (long)comment_size;   /* bounded by the packet sizes added above */
 }

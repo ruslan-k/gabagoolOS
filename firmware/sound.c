@@ -316,6 +316,14 @@ void sound_set_volume(int value)
     if (!audio_is_initialized)
         return;
 
+    {
+        const int mn = sound_min(SOUND_VOLUME), mx = sound_max(SOUND_VOLUME);
+        if (value < mn)
+            value = mn;
+        if (value > mx)
+            value = mx;
+    }
+
 #ifndef BOOTLOADER
     global_status.volume = value;
 #endif

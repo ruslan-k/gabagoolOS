@@ -1,0 +1,74 @@
+name: host-tests
+
+on:
+  push:
+    # docs-only pushes do not need an eight-minute simulator run
+    paths-ignore: ['docs/**', '**/*.md']
+  pull_request:
+
+# A newer push to the same branch makes the older run stale. Cancel it instead
+# of paying for both; this does not shorten a single run.
+concurrency:
+  group: host-tests-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  host:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Simulator dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libsdl2-dev build-essential perl python3 ffmpeg
+      - name: Simulator build
+        # A sibling of the checkout, which is where the suite and the art test
+        # flags look for sim-build.
+        run: |
+          mkdir -p ../sim-build
+          cd ../sim-build
+          "$GITHUB_WORKSPACE/tools/configure" --target=fiiom6linux --type=s
+          make -j"$(nproc)"
+      - name: Regression suite
+        # With the simulator built, a skipped suite is a failure: every suite
+        # has what it needs here.
+        run: bash tests/run-all-host-tests.sh
+      - name: Documentation links
+        run: python3 tools/check-doc-links.py
+
+  cross:
+    # The ARM player, from a clean checkout and a toolchain the repository does
+    # not carry. Bootlin's musl build is the same GCC 12.3 the M6 build uses.
+    runs-on: ubuntu-22.04
+    env:
+      TOOLCHAIN: armv7-eabihf--musl--stable-2024.02-1
+      TOOLCHAIN_URL: https://toolchains.bootlin.com/downloads/releases/toolchains/armv7-eabihf/tarballs/armv7-eabihf--musl--stable-2024.02-1.tar.bz2
+    steps:
+      - uses: actions/checkout@v4
+      - name: Cross toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential perl python3 bzip2
+          curl -L --fail -o "$RUNNER_TEMP/toolchain.tar.bz2" "$TOOLCHAIN_URL"
+          tar -xjf "$RUNNER_TEMP/toolchain.tar.bz2" -C "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/$TOOLCHAIN/bin" >> "$GITHUB_PATH"
+      - name: M6 cross build
+        run: |
+          mkdir -p "$RUNNER_TEMP/m6-cross"
+          cd "$RUNNER_TEMP/m6-cross"
+          "$GITHUB_WORKSPACE/tools/configure" --target=fiiom6linux --type=n \
+            --compiler-prefix=arm-buildroot-linux-musleabihf- --no-ccache
+          make -j"$(nproc)"
+          test -s rockbox.m6
+          file rockbox.m6 | grep -q "ARM"
+          if strings rockbox.m6 | grep -Eq "rockbox\.r1|PLAN %s|\.rockbox/update/"; then
+            echo "FAIL: the R1 updater is linked into the M6 player"
+            exit 1
+          fi
+          sha256sum rockbox.m6
+      - name: Upload the player
+        uses: actions/upload-artifact@v4
+        with:
+          name: m6-rockbox
+          path: ${{ runner.temp }}/m6-cross/rockbox.m6
+          if-no-files-found: error

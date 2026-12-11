@@ -44,20 +44,16 @@ All four review requirements are now in the launcher:
 - read-only card (`7e1ce7f`): a candidate's card mount is remounted
   `MS_RDONLY`.
 
-What is left before the first physical run is no longer code: a candidate build
-has to be placed under the device root, and the device has to be reachable
-(load 275 at last contact, needs a reboot the operator has to perform).
-Nothing here writes a production marker, so a session cannot look like an
-ACCEPTED state.
+## P0-1 [CLEARED 2026-12-08] first physical run of the real player binary
 
-Clears when: either
-1. the session uses `m6-gaba-launch`'s own supervision (it already forks,
-   waits and forwards signals) and the gate only needs to start it under a
-   hold — then one host test per behaviour is enough; or
-2. a hosted smoke test under Android proves the port runs at all, which
-   removes the need for a native test mode before the first device run.
+The candidate ran under the native init on the device: `display_ready=1`,
+`frames=200`, PCM `dma_start` and `source ended`, and a tagcache scan of
+`/Music`. The recipe is in `TEST_RESULTS.md`; the static `/dev` needed
+`mknod /dev/mmcblk1p1 b 179 33` and a read-only vfat mount of the real card.
+Nothing wrote a production marker or an ACCEPTED state.
 
-Prototype for reference: `~/.hermes/cache/scratch/m6-app-wip/` (not committed).
+Still external: physical mute and analog output by ear or meter. The digital
+path and the UI are device-verified; they are not an analog proof.
 
 ## P0-2 24-hour playback soak — blocked by P0-1
 
@@ -142,27 +138,56 @@ Linux mode, which needs a physical button press.
 
 ## Device access status
 
-The M6 requires a physical button press to leave Android / select the Linux
-boot. Work that needs Linux-mode SSH (SSH on `127.0.0.1:32222`) cannot start
-unattended. Work that needs only host builds and simulator runs is unaffected,
-and that is where the backlog below continues.
-## P1-12 art_scaled_test.c — the harness eats a build log from another machine
+The M6 selects Linux with a marker file, not a button menu: arm
+`/cache/compasos/boot-once` (or the persistent default) and power-cycle the
+device; the p28 selector reads it. A one-shot boot returns to Android after
+180 s. Work that needs an interactive Linux session cannot start unattended
+without arming that marker first, and the production gate still refuses an
+uncommitted player (see TEST_RESULTS, 2026-12-08). Work that needs only host
+builds and simulator runs is unaffected, and that is where the backlog below
+continues.
 
-`apps/sloppy/tests/run-art-scaled-test.sh` does not compile anything itself: it
-reads `$repo/../build-support/compile-sloppy.log`, finds a compile line, and
-reuses that line's flags. On this host `build-support/` has never existed, so the
-test dies on `FileNotFoundError: .../build-support/compile-sloppy.log`.
+## P1-12 art_scaled_test.c — CLEARED 2026-12-08
 
-The log cannot be regenerated here the way it was made: `make -n` and `make V=1`
-in the containerised sim tree print no compiler line for `apps/sloppy/sloppy.o`
-(the tree is quiet), so there is no source of that line.
+The scripts no longer read `build-support/compile-sloppy.log`. A shared
+`apps/sloppy/tests/art-test-flags.sh` supplies the current simulator's include
+paths and `liblvgl.a`. Running the test then exposed a second, test-only bug:
+the path shim prefixed only `/.rockbox`, so M6's `/.gabagoolos-m6` thumbnails
+were resolved against the host root and never found. With both fixed,
+`run-art-scaled-test.sh` passes every case and `run-art-wall-test.sh` passes
+too; `run-art-suites.sh` is 16/16, 0 skipped with the simulator present.
 
-Fixed while looking: the line matcher was hard-coded to `'gcc-15 -I'`, a Fedora
-compiler name, so the test could not run on any other machine even with a log.
-It is now `re.search(r'gcc(-\d+)? .*-I', l)`.
+## Analog output: what is measured, what is needed
 
-To clear it: either teach the script to build the target with the include list it
-already carries (it appends a complete `-I` set itself; only the `-D` flags come
-from the log), or make the sim's make emit its command line so the log can be
-generated on any host. The first is the smaller change and does not need a log at
-all.
+Status: BLOCKED_EXTERNAL until one of the two missing instruments exists.
+
+Measured on the device, in this order, so the next person does not repeat it:
+
+- The PCM ring holds the source signal and ALSA never underruns in 100 s of
+  playback (`audio: N underruns` never appears; `hw_ptr` advances).
+- The route is on and stays on: `AudioMixer CH1 Mixer En` On,
+  `AudioMixer Mixer En` On, `CH1 DOUT Select` AIF4IN, `CH1 XFS` 64fs, read once
+  a second for eight seconds with nothing reverting.
+- The clocks run and do not change: `d1_dispaud_mi2s` 90 316 796 Hz, enabled,
+  prepare 2/2; `d1_dispaud_mixer` 22 579 199 Hz.
+- The codec registers do not move while the sound disappears (`0x07` stays
+  0x80, `0x0f/0x10` stay 0x0f, `0x11` stays 0xff over 24 s).
+- Android's own `tinyplay` on the same file is equally silent after the first
+  second, so the fault is not in this player's PCM code.
+
+Open mismatch worth the next hour: `hw_params` is 44100 Hz while
+`AudioMixer CH1 Master PCM Sample Rate` is 8KHz and accepts only 8, 16, 24 and
+32KHz. Whether the music path crosses that mixer or bypasses it through AIF4IN
+decides whether the stream rate must change or the route must be switched. The
+one attempt at 32KHz could not be trusted because the playback start itself
+failed.
+
+What would settle it, cheapest first:
+
+1. The kernel's `sound/soc/samsung/samsung-i2s.c` for this firmware, to read what
+   `Unable to configure i2s gpio as default` means and when the driver gates the
+   bit clock. Not present in any tree on this host.
+2. A logic analyser or scope on the I2S lines during the first two seconds and
+   after, to see whether the data line keeps toggling.
+3. A person with headphones to say whether sound continues past the first
+   seconds at a level the microphone cannot resolve.

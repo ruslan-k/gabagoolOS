@@ -967,6 +967,12 @@ void setvol(void)
         volume = max_vol;
     if (volume > global_settings.volume_limit)
         volume = global_settings.volume_limit;
+#ifdef HAVE_SLOPPY_UI
+    /* Line out: the headphone jack (output 0) stays at full level for an
+     * amplifier, whatever asks for another */
+    if (global_settings.sloppy_line_out && global_status.sloppy_volume_on_bt == 0)
+        volume = max_vol;
+#endif
     /* keep the clamp: holding volume up at the top otherwise grew the
      * stored level past it, and the presses down that followed did nothing */
     global_status.volume = volume;
@@ -1283,6 +1289,11 @@ static int replaygain_setting_mode(int type)
     case REPLAYGAIN_SHUFFLE:
         type = global_settings.playlist_shuffle ?
             REPLAYGAIN_TRACK : REPLAYGAIN_ALBUM;
+#ifdef HAVE_SLOPPY_UI
+        /* SloppyOS's album shuffle plays whole albums: album gain */
+        if (global_settings.sloppy_shuffle_albums)
+            type = REPLAYGAIN_ALBUM;
+#endif
     case REPLAYGAIN_ALBUM:
     case REPLAYGAIN_TRACK:
     case REPLAYGAIN_OFF:

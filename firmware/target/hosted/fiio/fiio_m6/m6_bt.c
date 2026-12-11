@@ -1,0 +1,574 @@
+/*
+ * FiiO M6 Bluetooth supervisor.
+ *
+ * The Samsung SCSC H4 character device (/dev/scsc_h4_0) belongs to whoever
+ * opens it first; Android's libbt-vendor does not exist here, and BTstack
+ * runs as a separate binary (m6-bt-a2dp) so a crash or hang in the radio
+ * stack cannot take the player with it.
+ *
+ * Contract:
+ *   - One child at a time, reaped exclusively here via waitpid().
+ *   - PR_SET_PDEATHSIG=SIGKILL set in the child before execv(), paired with
+ *     getppid() != parent check (works even when the player is PID 1 in its
+ *     mount/PID namespace).
+ *   - Thread-safe: sl_bt_worker calls start/stop/connect/disconnect while the
+ *     LVGL timer calls m6_bt_poll() and pcm-m6.c calls m6_bt_get() lock-free.
+ *   - Zero idle wakeups when OFF: m6_bt_poll() returns false once OFF+reaped
+ *     so the UI timer pauses itself.
+ *   - Zero PCM tap activity when OFF: m6_bt_stop() unlinks /usr/data/m6-bt-pcm
+ *     and pcm-m6.c gates the tap on m6_bt_get().
+ */
+#define _GNU_SOURCE
+#include "m6_bt.h"
+
+#include <errno.h>
+#include <fcntl.h>
+#include <pthread.h>
+#include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/prctl.h>
+#include <sys/stat.h>
+#include <sys/sysmacros.h>
+#include <sys/types.h>
+#include <sys/wait.h>
+#include <time.h>
+#include <unistd.h>
+
+#ifndef BT_STACK_PATH
+#define BT_STACK_PATH  "/usr/data/m6-bt-a2dp"
+#endif
+#ifndef BT_PCM_FIFO
+#define BT_PCM_FIFO    "/usr/data/m6-bt-pcm"
+#endif
+#ifndef BT_LOG_PATH
+#define BT_LOG_PATH    "/usr/data/m6-bt.log"
+#endif
+#ifndef BT_STATE_PATH
+#define BT_STATE_PATH  "/usr/data/m6-bt.state"
+#endif
+#ifndef BT_PEER_FILE
+#define BT_PEER_FILE   "/usr/data/m6-bt-peer"
+#endif
+#ifndef BT_REQ_DIR
+#define BT_REQ_DIR     "/usr/data/m6-bt-req"
+#endif
+#ifndef BT_HCI_NODE
+#define BT_HCI_NODE    "/dev/scsc_h4_0"
+#endif
+#ifndef BT_HCI_MAJOR
+#define BT_HCI_MAJOR   246
+#endif
+#ifndef BT_HCI_MINOR
+#define BT_HCI_MINOR   0
+#endif
+
+static pthread_mutex_t bt_mtx = PTHREAD_MUTEX_INITIALIZER;
+static pid_t bt_pid = -1;
+static int bt_state = M6_BT_OFF;
+static int bt_last_written_state = -1;
+static int bt_log_fd = -1;
+static off_t bt_log_off = 0;
+static char bt_peer_cached[18];
+
+static enum m6_bt_state bt_load_state(void)
+{
+    return (enum m6_bt_state)__atomic_load_n(&bt_state, __ATOMIC_ACQUIRE);
+}
+
+static void bt_store_state(enum m6_bt_state st)
+{
+    __atomic_store_n(&bt_state, (int)st, __ATOMIC_RELEASE);
+}
+
+static bool bt_valid_mac(const char *s)
+{
+    if (!s)
+        return false;
+    for (int i = 0; i < 17; i++) {
+        char c = s[i];
+        if ((i % 3) == 2) {
+            if (c != ':')
+                return false;
+        } else {
+            bool hex = (c >= '0' && c <= '9') ||
+                       (c >= 'A' && c <= 'F') ||
+                       (c >= 'a' && c <= 'f');
+            if (!hex)
+                return false;
+        }
+    }
+    return s[17] == '\0' || s[17] == '\n' || s[17] == '\r' || s[17] == ' ';
+}
+
+static void bt_copy_upper_mac(const char *in, char out[18])
+{
+    for (int i = 0; i < 17; i++) {
+        char c = in[i];
+        if (c >= 'a' && c <= 'f')
+            c = (char)(c - 'a' + 'A');
+        out[i] = c;
+    }
+    out[17] = '\0';
+}
+
+static bool bt_read_peer_locked(char out[18])
+{
+    int fd = open(BT_PEER_FILE, O_RDONLY | O_CLOEXEC);
+    if (fd >= 0) {
+        char buf[32];
+        ssize_t n = read(fd, buf, sizeof buf - 1);
+        close(fd);
+        if (n >= 17) {
+            buf[n] = '\0';
+            if (bt_valid_mac(buf)) {
+                bt_copy_upper_mac(buf, bt_peer_cached);
+                memcpy(out, bt_peer_cached, 18);
+                return true;
+            }
+        }
+    }
+    if (bt_peer_cached[0]) {
+        memcpy(out, bt_peer_cached, 18);
+        return true;
+    }
+    out[0] = '\0';
+    return false;
+}
+
+static bool bt_write_peer_locked(const char *mac)
+{
+    if (!bt_valid_mac(mac))
+        return false;
+    char norm[18];
+    bt_copy_upper_mac(mac, norm);
+    char tmp[128];
+    snprintf(tmp, sizeof tmp, "%s.tmp", BT_PEER_FILE);
+    int fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0666);
+    if (fd < 0) {
+        fd = open(BT_PEER_FILE, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0666);
+        if (fd < 0)
+            return false;
+        char line[20];
+        memcpy(line, norm, 17);
+        line[17] = '\n';
+        bool ok = write(fd, line, 18) == 18;
+        close(fd);
+        if (ok)
+            memcpy(bt_peer_cached, norm, 18);
+        return ok;
+    }
+    char line[20];
+    memcpy(line, norm, 17);
+    line[17] = '\n';
+    bool ok = write(fd, line, 18) == 18;
+    close(fd);
+    if (ok && rename(tmp, BT_PEER_FILE) == 0) {
+        memcpy(bt_peer_cached, norm, 18);
+        return true;
+    }
+    unlink(tmp);
+    return false;
+}
+
+static void bt_note_state_locked(void)
+{
+    enum m6_bt_state st = bt_load_state();
+    if ((int)st == bt_last_written_state)
+        return;
+    int fd = open(BT_STATE_PATH, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+    if (fd < 0)
+        return;
+    const char *s = m6_bt_text();
+    ssize_t wr = write(fd, s, strlen(s));
+    if (wr >= 0)
+        wr = write(fd, "\n", 1);
+    (void)wr;
+    close(fd);
+    bt_last_written_state = (int)st;
+}
+
+/* Parse one log line emitted by m6-bt-a2dp into coarse supervisor state.
+ * Never match bare "scsc": normal startup prints "btstack_uart_scsc.c" and
+ * "scsc h4 open fd N".  Match explicit error strings only. */
+static void bt_fold_line_locked(const char *line)
+{
+    enum m6_bt_state st = bt_load_state();
+    if (strstr(line, "A2DP Source: Stream started"))
+        st = M6_BT_STREAMING;
+    else if (strstr(line, "A2DP Source: Stream paused") ||
+             strstr(line, "A2DP Source: Stream released") ||
+             strstr(line, "Signaling connection released") ||
+             strstr(line, "M6_HANGUP") ||
+             strstr(line, "A2DP Source: Connection failed"))
+        st = M6_BT_IDLE;
+    else if (strstr(line, "M6_AUTO_CONNECT") ||
+             strstr(line, "Create A2DP Source connection") ||
+             strstr(line, "trying to connect"))
+        st = M6_BT_CONNECTING;
+    else if (strstr(line, "BTstack up and running") ||
+             strstr(line, "HCI_STATE_WORKING")) {
+        if (st == M6_BT_STARTING)
+            st = M6_BT_IDLE;
+    } else if (strstr(line, "scsc open failed") ||
+               strstr(line, "HCI_INIT failed") ||
+               strstr(line, "BTSTACK_EVENT_POWERON_FAILED") ||
+               strstr(line, "Unable to open"))
+        st = M6_BT_FAILED;
+    bt_store_state(st);
+}
+
+static void bt_drain_log_locked(void)
+{
+    if (bt_log_fd < 0) {
+        bt_log_fd = open(BT_LOG_PATH, O_RDONLY | O_CLOEXEC);
+        if (bt_log_fd < 0)
+            return;
+        bt_log_off = 0;
+    }
+    char buf[4096];
+    ssize_t n = pread(bt_log_fd, buf, sizeof buf - 1, bt_log_off);
+    if (n <= 0)
+        return;
+    /* Keep whole lines so a keyword split across reads is never missed. */
+    ssize_t end = n;
+    while (end > 0 && buf[end - 1] != '\n')
+        end--;
+    if (end == 0) {
+        if (n < (ssize_t)(sizeof buf - 1))
+            return;
+        end = n; /* overlong line without newline: fold anyway so we advance */
+    }
+    buf[end] = '\0';
+    bt_log_off += end;
+
+    char *p = buf;
+    while (*p) {
+        char *nl = strchr(p, '\n');
+        if (nl)
+            *nl = '\0';
+        bt_fold_line_locked(p);
+        if (!nl)
+            break;
+        p = nl + 1;
+    }
+}
+
+/* Reap dead child without blocking; returns true if child is still alive. */
+static bool bt_check_child_locked(void)
+{
+    if (bt_pid <= 0)
+        return false;
+    int st = 0;
+    pid_t r = waitpid(bt_pid, &st, WNOHANG);
+    if (r == 0)
+        return true;
+    if (r == bt_pid || (r < 0 && errno == ECHILD)) {
+        bt_drain_log_locked();
+        bt_pid = -1;
+        if (bt_log_fd >= 0) {
+            close(bt_log_fd);
+            bt_log_fd = -1;
+        }
+        bt_log_off = 0;
+        unlink(BT_PCM_FIFO);
+        if (bt_load_state() != M6_BT_OFF)
+            bt_store_state(M6_BT_FAILED);
+        bt_note_state_locked();
+        return false;
+    }
+    return true;
+}
+
+static void bt_ensure_node(void)
+{
+    struct stat st;
+    if (stat(BT_HCI_NODE, &st) == 0 && S_ISCHR(st.st_mode))
+        return;
+    /* In production, m6-gaba-launch creates /dev/scsc_h4_0 before dropping
+     * capabilities; this fallback only helps standalone root runs. */
+    (void)mknod(BT_HCI_NODE, S_IFCHR | 0660, makedev(BT_HCI_MAJOR, BT_HCI_MINOR));
+}
+
+static void bt_ensure_fifo(void)
+{
+    struct stat st;
+    if (stat(BT_PCM_FIFO, &st) == 0) {
+        if (S_ISFIFO(st.st_mode))
+            return;
+        unlink(BT_PCM_FIFO);
+    }
+    (void)mkfifo(BT_PCM_FIFO, 0660);
+}
+
+static bool bt_stop_locked(void)
+{
+    pid_t pid = bt_pid;
+    if (pid > 0) {
+        kill(pid, SIGTERM);
+        struct timespec ts = { 0, 25000000L }; /* 25 ms */
+        bool reaped = false;
+        for (int i = 0; i < 60; i++) { /* up to 1.5 s */
+            int st = 0;
+            pid_t r = waitpid(pid, &st, WNOHANG);
+            if (r == pid || (r < 0 && errno == ECHILD)) {
+                reaped = true;
+                break;
+            }
+            nanosleep(&ts, NULL);
+        }
+        if (!reaped) {
+            kill(pid, SIGKILL);
+            for (;;) {
+                int st = 0;
+                pid_t r = waitpid(pid, &st, 0);
+                if (r == pid || (r < 0 && errno == ECHILD))
+                    break;
+                if (r < 0 && errno == EINTR)
+                    continue;
+                break;
+            }
+        }
+        bt_pid = -1;
+    }
+    if (bt_log_fd >= 0) {
+        close(bt_log_fd);
+        bt_log_fd = -1;
+    }
+    bt_log_off = 0;
+    unlink(BT_PCM_FIFO);
+    bt_store_state(M6_BT_OFF);
+    bt_note_state_locked();
+    return true;
+}
+
+static bool bt_start_locked(void)
+{
+    if (bt_check_child_locked())
+        return true;
+
+    if (access(BT_STACK_PATH, X_OK) != 0) {
+        bt_store_state(M6_BT_FAILED);
+        bt_note_state_locked();
+        return false;
+    }
+
+    bt_ensure_node();
+    bt_ensure_fifo();
+
+    if (bt_log_fd >= 0) {
+        close(bt_log_fd);
+        bt_log_fd = -1;
+    }
+    bt_log_off = 0;
+
+    int lfd = open(BT_LOG_PATH, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+    char mac[18];
+    bool has_peer = bt_read_peer_locked(mac);
+
+    /* Capture parent PID before fork().  Comparing getppid() against parent
+     * (not hardcoded 1) works both under normal init and when the player is
+     * PID 1 inside its own PID namespace. */
+    pid_t parent = getpid();
+    pid_t pid = fork();
+    if (pid < 0) {
+        if (lfd >= 0)
+            close(lfd);
+        unlink(BT_PCM_FIFO);
+        bt_store_state(M6_BT_FAILED);
+        bt_note_state_locked();
+        return false;
+    }
+    if (pid == 0) {
+        prctl(PR_SET_PDEATHSIG, SIGKILL);
+        if (getppid() != parent)
+            _exit(127);
+
+        int nfd = open("/dev/null", O_RDONLY);
+        if (nfd >= 0) {
+            dup2(nfd, 0);
+            if (nfd > 2)
+                close(nfd);
+        }
+        if (lfd >= 0) {
+            dup2(lfd, 1);
+            dup2(lfd, 2);
+            if (lfd > 2)
+                close(lfd);
+        }
+
+        /* Keep -l /dev/null so BTstack does not write an unbounded packet log
+         * to /tmp.  Pass the selected peer MAC as positional arg (m6-bt-a2dp
+         * parses argv[1..argc-1] and falls back to /usr/data/m6-bt-peer). */
+        char *argv[6];
+        int argc = 0;
+        argv[argc++] = (char *)BT_STACK_PATH;
+        argv[argc++] = (char *)"-l";
+        argv[argc++] = (char *)"/dev/null";
+        if (has_peer)
+            argv[argc++] = mac;
+        argv[argc] = NULL;
+
+        execv(BT_STACK_PATH, argv);
+        _exit(127);
+    }
+
+    if (lfd >= 0)
+        close(lfd);
+
+    bt_pid = pid;
+    bt_store_state(M6_BT_STARTING);
+    bt_note_state_locked();
+    return true;
+}
+
+static bool bt_disconnect_locked(void)
+{
+    if (!bt_check_child_locked())
+        return false;
+    if (kill(bt_pid, SIGUSR1) != 0)
+        return false;
+    enum m6_bt_state st = bt_load_state();
+    if (st == M6_BT_STREAMING || st == M6_BT_CONNECTING) {
+        bt_store_state(M6_BT_IDLE);
+        bt_note_state_locked();
+    }
+    return true;
+}
+
+/* Request-dir drop: external tools or legacy UI hooks drop 01 (connect) or
+ * 02 (disconnect) into BT_REQ_DIR.  Unlink before acting so a signal cannot
+ * replay it. */
+static int bt_take_req_locked(void)
+{
+    char p[128];
+    snprintf(p, sizeof p, "%s/02", BT_REQ_DIR);
+    if (unlink(p) == 0)
+        return 2;
+    snprintf(p, sizeof p, "%s/01", BT_REQ_DIR);
+    if (unlink(p) == 0)
+        return 1;
+    return 0;
+}
+
+bool m6_bt_start(void)
+{
+    pthread_mutex_lock(&bt_mtx);
+    bool ok = bt_start_locked();
+    pthread_mutex_unlock(&bt_mtx);
+    return ok;
+}
+
+void m6_bt_stop(void)
+{
+    pthread_mutex_lock(&bt_mtx);
+    bt_stop_locked();
+    pthread_mutex_unlock(&bt_mtx);
+}
+
+bool m6_bt_connect(const char *mac)
+{
+    pthread_mutex_lock(&bt_mtx);
+    if (!bt_write_peer_locked(mac)) {
+        pthread_mutex_unlock(&bt_mtx);
+        return false;
+    }
+    /* Restart cleanly so BTstack targets the newly selected peer without
+     * leaving a stale connection or link attempt open. */
+    if (bt_pid > 0)
+        bt_stop_locked();
+    bool ok = bt_start_locked();
+    pthread_mutex_unlock(&bt_mtx);
+    return ok;
+}
+
+bool m6_bt_disconnect(void)
+{
+    pthread_mutex_lock(&bt_mtx);
+    bool ok = bt_disconnect_locked();
+    pthread_mutex_unlock(&bt_mtx);
+    return ok;
+}
+
+bool m6_bt_reconnect(void)
+{
+    pthread_mutex_lock(&bt_mtx);
+    char mac[18];
+    if (!bt_read_peer_locked(mac)) {
+        pthread_mutex_unlock(&bt_mtx);
+        return false;
+    }
+    if (bt_pid > 0)
+        bt_stop_locked();
+    bool ok = bt_start_locked();
+    pthread_mutex_unlock(&bt_mtx);
+    return ok;
+}
+
+bool m6_bt_forget(const char *mac)
+{
+    pthread_mutex_lock(&bt_mtx);
+    char saved[18];
+    bool had = bt_read_peer_locked(saved);
+    bool match = !mac || !mac[0] || (had && strcasecmp(saved, mac) == 0);
+    if (match) {
+        unlink(BT_PEER_FILE);
+        bt_peer_cached[0] = '\0';
+        if (bt_pid > 0)
+            bt_disconnect_locked();
+    }
+    pthread_mutex_unlock(&bt_mtx);
+    return match;
+}
+
+bool m6_bt_peer(char out[18])
+{
+    if (!out)
+        return false;
+    pthread_mutex_lock(&bt_mtx);
+    bool ok = bt_read_peer_locked(out);
+    pthread_mutex_unlock(&bt_mtx);
+    return ok;
+}
+
+enum m6_bt_state m6_bt_get(void)
+{
+    return bt_load_state();
+}
+
+const char *m6_bt_text(void)
+{
+    switch (bt_load_state()) {
+    case M6_BT_OFF:        return "Off";
+    case M6_BT_STARTING:   return "Starting...";
+    case M6_BT_IDLE:       return "On";
+    case M6_BT_CONNECTING: return "Connecting...";
+    case M6_BT_STREAMING:  return "Connected";
+    case M6_BT_FAILED:     return "Unavailable";
+    }
+    return "Off";
+}
+
+bool m6_bt_poll(void)
+{
+    pthread_mutex_lock(&bt_mtx);
+    int req = bt_take_req_locked();
+    if (req == 2) {
+        bt_disconnect_locked();
+    } else if (req == 1) {
+        if (bt_pid > 0)
+            bt_stop_locked();
+        bt_start_locked();
+    }
+
+    if (!bt_check_child_locked()) {
+        pthread_mutex_unlock(&bt_mtx);
+        return false; /* OFF/failed and reaped: caller may pause timer */
+    }
+
+    bt_drain_log_locked();
+    bt_note_state_locked();
+    pthread_mutex_unlock(&bt_mtx);
+    return true;
+}

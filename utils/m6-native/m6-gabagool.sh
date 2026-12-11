@@ -6,8 +6,96 @@ export PATH=/bin:/sbin:/usr/bin:/usr/sbin
 BOOT=$(cat /proc/sys/kernel/random/boot_id)
 LOG="/.m6-gabagool-native-$BOOT-$$.log"
 READY=/.m6-gabagool-ready
+POWER_LATCH=/run/m6-power-request
+SMOKE_LATCH=/run/m6-smoke-request
+SMOKE_HOLD=/.m6-gabagool-smoke-hold
+DEPLOY_STOP=/run/m6-deploy-stop
 exec >>"$LOG" 2>&1
-rm -f "$READY" /run/m6-boot-accepted
+# Permanent holds (power/smoke) never return; the deployment hold is reversible
+# so a rollback can hand control back to BusyBox init instead of parking forever.
+m6_hold() { while :; do sleep 60; done; }
+m6_deploy_hold() {
+    # Release the gate's inherited locks before parking: holding them here
+    # would deadlock the deployment that asked the player to stop.
+    exec 8>&- 2>/dev/null || :
+    exec 9>&- 2>/dev/null || :
+    echo GABA_NATIVE_DEPLOY_STOPPED
+    while [ -e "$DEPLOY_STOP" ]; do sleep 1; done
+    echo GABA_NATIVE_DEPLOY_RELEASED
+    exit 0
+}
+# Player owns the launcher command string; STOP asks it to finish normally.
+m6_player_pid() {
+    for f in /proc/[0-9]*/cmdline; do
+        c=$(tr '\0' ' ' < "$f" 2>/dev/null) || continue
+        case $c in
+            '/usr/sbin/m6-gaba-launch --keep-card '*) printf '%s\n' "${f#/proc/}"; return 0 ;;
+        esac
+    done
+    return 1
+}
+m6_stop_player() {
+    my=$(cat "/proc/$$/cmdline" 2>/dev/null | tr '\0' ' ') || return 0
+    only=$(m6_player_pid) || return 1
+    [ -n "$only" ] && [ "$only" != "${my% *}" ] || return 1
+    echo "GABA_NATIVE_DEPLOY_STOP_PLAYER pid=$only"
+    kill -TERM "$only" 2>/dev/null || return 0
+    n=0
+    while [ "$n" -lt 10 ] && [ -e "/proc/$only/cmdline" ]; do sleep 1; n=$((n + 1)); done
+    if [ -e "/proc/$only/cmdline" ]; then kill -KILL "$only" 2>/dev/null || true; fi
+    return 0
+}
+# wait(1) cannot notice the deploy stop file.  Poll the launcher instead, and
+# ask it to finish as soon as a deployment starts.  The caller still reaps it.
+m6_wait_player() {
+    pid=$1
+    while kill -0 "$pid" 2>/dev/null; do
+        if [ -e "$DEPLOY_STOP" ]; then
+            echo "GABA_NATIVE_DEPLOY_STOP_PLAYER pid=$pid"
+            kill -TERM "$pid" 2>/dev/null || :
+            n=0
+            while [ "$n" -lt 10 ] && kill -0 "$pid" 2>/dev/null; do sleep 1; n=$((n + 1)); done
+            kill -KILL "$pid" 2>/dev/null || :
+            break
+        fi
+        sleep 1
+    done
+    if wait "$pid"; then rc=0; else rc=$?; fi
+    return "$rc"
+}
+# An armed power latch (exit 80/81) keeps respawn from restarting the player
+# even while the smoke gate is still set.
+if [ -e "$POWER_LATCH" ]; then echo GABA_NATIVE_POWER_LATCHED; m6_hold; fi
+# The smoke hold only blocks restarts; it must exist before a power call can run.
+if [ -e "$SMOKE_HOLD" ]; then echo GABA_NATIVE_SMOKE_LATCHED; m6_hold; fi
+# A deployment rollback sets this so respawn cannot relaunch a mixed triple.
+if [ -e "$DEPLOY_STOP" ]; then m6_stop_player; m6_deploy_hold; fi
+m6_power_request()
+{
+    case "$1" in
+        80|81)
+            echo "GABA_NATIVE_POWER_REQUEST rc=$1"
+            # A smoke-only session must never reach the power backend or umount.
+            if [ -e "$SMOKE_LATCH" ]; then
+                echo GABA_NATIVE_SMOKE_POWER_REFUSED
+                m6_hold
+            fi
+            if ! (umask 077; : > "$POWER_LATCH"); then
+                echo GABA_NATIVE_POWER_LATCH_FAILED
+            elif sync && umount /run/m6-sd && sync; then
+                # Keep this boot's ready markers for the 180/210-second guards.
+                if [ "$1" -eq 80 ]; then action=poweroff; else action=reboot; fi
+                echo "GABA_NATIVE_POWER_BACKEND_CALL action=$action"
+                if /sbin/"$action"; then rc=0; else rc=$?; fi
+                echo "GABA_NATIVE_POWER_BACKEND_RETURN action=$action rc=$rc"
+            else
+                echo GABA_NATIVE_POWER_GUARD_FAILED
+            fi
+            m6_hold
+            ;;
+    esac
+}
+rm -f "$READY" /run/m6-boot-accepted /etc/m6-boot-accepted
 echo "GABA_NATIVE_BEGIN boot=$BOOT"
 
 i=0
@@ -29,25 +117,64 @@ fi
 echo GABA_NATIVE_SD_READY
 /usr/sbin/m6-gaba-launch --self-test || { echo GABA_NATIVE_SANDBOX_FAIL; exit 1; }
 echo GABA_NATIVE_SANDBOX_OK
+if ! (umask 077; : > /run/m6-smoke-request) 2>/dev/null; then
+    echo GABA_NATIVE_SMOKE_ARM_FAILED; exit 1
+fi
+echo GABA_NATIVE_SMOKE_ARMED
+[ -e "$DEPLOY_STOP" ] && { m6_stop_player; m6_deploy_hold; }
 /usr/sbin/m6-gaba-launch --keep-card &
 pid=$!
 i=0
-while [ "$i" -lt 60 ]; do
+while [ "$i" -le 60 ]; do
+    if [ -e "$DEPLOY_STOP" ]; then
+        echo GABA_NATIVE_DEPLOY_STOPPED
+        kill -TERM "$pid" 2>/dev/null || true
+        break
+    fi
     if grep -q 'M6_PRESENT frames=1$' "$LOG" && kill -0 "$pid" 2>/dev/null; then
+        # The guard lives outside this tmpfs, so it reads the persistent copy.
         printf 'M6_GABAGOOL_READY_V1\n' > /run/m6-boot-accepted
+        printf 'M6_GABAGOOL_READY_V1\n' > /etc/m6-boot-accepted
         printf '%s\n' "$BOOT" > "$READY.new"
         chmod 0600 "$READY.new"
         mv -f "$READY.new" "$READY"
         sync
         echo "GABA_NATIVE_FIRST_FRAME launcher=$pid"
-        if wait "$pid"; then rc=0; else rc=$?; fi
-        rm -f /run/m6-boot-accepted "$READY"
+        m6_wait_player "$pid"; rc=$?
+        if [ -e "$DEPLOY_STOP" ]; then
+            rm -f /run/m6-boot-accepted /etc/m6-boot-accepted "$READY"
+            sync
+            echo "GABA_NATIVE_PLAYER_EXIT rc=$rc"
+            m6_deploy_hold
+        fi
+        m6_power_request "$rc"
+        rm -f /run/m6-boot-accepted /etc/m6-boot-accepted "$READY"
         sync
         echo "GABA_NATIVE_PLAYER_EXIT rc=$rc"
         exit "$rc"
     fi
-    kill -0 "$pid" 2>/dev/null || { echo GABA_NATIVE_LAUNCH_EXIT; exit 1; }
+    if ! kill -0 "$pid" 2>/dev/null; then break; fi
+    [ "$i" -lt 60 ] || break
     sleep 1; i=$((i + 1))
 done
-echo GABA_NATIVE_NO_FRAME
+if kill -0 "$pid" 2>/dev/null; then
+    echo GABA_NATIVE_NO_FRAME
+    kill -TERM "$pid" 2>/dev/null || true
+    j=0
+    while [ "$j" -lt 3 ] && kill -0 "$pid" 2>/dev/null; do
+        sleep 1; j=$((j + 1))
+    done
+    if kill -0 "$pid" 2>/dev/null; then kill -KILL "$pid" 2>/dev/null || true; fi
+fi
+m6_wait_player "$pid"; rc=$?
+# A requested deployment stop is not a playback exit and must not reach power.
+if [ -e "$DEPLOY_STOP" ]; then
+    rm -f /run/m6-boot-accepted /etc/m6-boot-accepted "$READY"
+    sync
+    echo "GABA_NATIVE_PLAYER_EXIT rc=$rc"
+    m6_deploy_hold
+fi
+m6_power_request "$rc"
+echo "GABA_NATIVE_LAUNCH_EXIT rc=$rc"
+[ "$i" -lt 60 ] || m6_hold
 exit 1

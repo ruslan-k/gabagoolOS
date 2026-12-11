@@ -4,7 +4,10 @@
 ::respawn:/usr/sbin/m6-dropbear
 ::respawn:/bin/sh /etc/m6-hw-probe.sh
 ::respawn:/bin/sh /etc/m6-wifi-service.sh
+# The only wpa_cli caller: the player is sandboxed and cannot reach the
+# supplicant's control socket, so Wi-Fi goes through this broker.
+::respawn:/bin/sh /etc/m6-wifi-broker.sh
 ::respawn:/bin/sh /etc/m6-dhcp-service.sh
 ::respawn:/bin/sh /etc/m6-bt-service.sh
 ::ctrlaltdel:/sbin/reboot
-::respawn:/etc/m6-gabagool.sh
+::respawn:/etc/m6-brain.sh

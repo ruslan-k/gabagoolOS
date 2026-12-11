@@ -1351,6 +1351,50 @@ static bool spoon_on_top(void)
 {
     return spoon_page_obj && npages && pages[npages - 1] == spoon_page_obj;
 }
+/* Every press on the pad during a run steers for at least SPN_JAB_STEPS of
+ * the game, taken from the driver's trail and not from the one point
+ * touch_read sees a frame: with music and an impulse response on, a frame
+ * runs long, and a quick jab that began and ended inside one, slid a
+ * little, or was followed at once by the other thumb, was never a press
+ * at all (the owner: "missing taps"). In the order they came, four kept. */
+#define SPN_JAB_STEPS 7                  /* 58 ms of the game: most of the way to full speed */
+static unsigned spn_trail_at;
+static bool spn_trail_down;
+static signed char spn_jab[4];
+static int spn_jab_n, spn_jab_left;
+static bool spn_jab_was;                 /* the step before steered by one: the next goes back to what is held */
+static void spoon_trail_skip(void) { spn_trail_at = button_touch_trail_end(); spn_trail_down = false; spn_jab_n = spn_jab_left = 0; }
+static void spoon_trail_feed(void)
+{
+    if (!spoon_on_top() || spn_mode != SPN_PLAY || !spn_pad) { spoon_trail_skip(); return; }
+    int pos, down;
+    lv_area_t a = { 0, SPN_Y, W - 1, H - 1 };          /* the scene and the arrows, edge to edge */
+    while ((down = button_touch_trail(&spn_trail_at, &pos)) >= 0)
+    {
+        int x = pos >> 16, y = pos & 0xffff;
+        if (sl_flipped) { x = W - 1 - x; y = H - 1 - y; }
+        if (down && !spn_trail_down && x >= a.x1 && x <= a.x2 && y >= a.y1 && y <= a.y2)
+        {
+            if (spn_jab_n == (int)sizeof spn_jab) { memmove(spn_jab, spn_jab + 1, sizeof spn_jab - 1); spn_jab_n--; spn_jab_left = SPN_JAB_STEPS; }
+            if (!spn_jab_n) spn_jab_left = SPN_JAB_STEPS;
+            spn_jab[spn_jab_n++] = x < W / 2 ? -1 : 1;
+        }
+        spn_trail_down = down;
+    }
+}
+/* the way to steer this step: a press still owed its time, else what is held now */
+static int spn_step_dir(void)
+{
+    if (!spn_jab_n) return spn_touch_dir ? spn_touch_dir : spn_key_dir;
+    int d = spn_jab[0];
+    if (--spn_jab_left <= 0)
+    {
+        memmove(spn_jab, spn_jab + 1, sizeof spn_jab - 1);
+        spn_jab_n--;
+        spn_jab_left = SPN_JAB_STEPS;
+    }
+    return d;
+}
 
 /* ---- cards ---------------------------------------------------------------------------- */
 static void spn_card_show(void)
@@ -1532,6 +1576,7 @@ static void spoon_frame(lv_timer_t *timer)
         for (int n = 0; spn_acc_us >= SPN_STEP_US && n < 8; n++)
         {
             spn_acc_us -= SPN_STEP_US;
+            if (spn_mode == SPN_PLAY && (spn_jab_n || spn_jab_was)) { spn_jab_was = spn_jab_n > 0; spoon_state.dir = spn_step_dir(); }
             sl_spoon_step(&spoon_state);
             spn_effects(now);
         }
@@ -1601,6 +1646,13 @@ static void spoon_page(void)
     lv_canvas_set_buffer(spn_canvas, spn_px, SL_SPOON_W, SL_SPOON_H, LV_COLOR_FORMAT_RGB565);
     lv_obj_set_pos(spn_canvas, SPN_X, SPN_Y);
     lv_obj_add_flag(spn_canvas, LV_OBJ_FLAG_USER_1);   /* no back-swipe across the scene */
+    /* the scene steers too: anywhere on the left half of the screen under the
+     * header is left, the right half right, not the two arrows alone (the
+     * owner: "the whole left and right segments of the screen should be
+     * recognized") */
+    lv_obj_add_flag(spn_canvas, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_PRESS_LOCK);
+    lv_obj_remove_flag(spn_canvas, LV_OBJ_FLAG_EVENT_BUBBLE);
+    lv_obj_set_ext_click_area(spn_canvas, SPN_X);
 
     /* the lines to beat */
     spn_best_tag = text(p, "BEST", &ss_semibold_18, 0xffd24a);
@@ -1710,6 +1762,8 @@ static void spoon_page(void)
     lv_obj_add_flag(spn_pad, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_USER_1 | LV_OBJ_FLAG_PRESS_LOCK);
     lv_obj_remove_flag(spn_pad, LV_OBJ_FLAG_EVENT_BUBBLE);
     lv_obj_add_event_cb(spn_pad, spn_pad_cb, LV_EVENT_ALL, NULL);
+    lv_obj_add_event_cb(spn_canvas, spn_pad_cb, LV_EVENT_ALL, NULL);
+    lv_obj_set_ext_click_area(spn_pad, SPN_X);          /* the margins beside and under the arrows, and the gap between them */
     for (int i = 0; i < 2; i++)
     {
         lv_obj_t *a = box(spn_pad);

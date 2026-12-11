@@ -166,7 +166,7 @@ void sl_lib_cache_drop(void);         /* the next sl_lib_begin reads the databas
 /* The update's name: the Settings hero ("FiiO M6 · <name>") and its
  * footer ("GABAGOOLOS · <NAME> UPDATE", capitals made at run time). The
  * next rename is this one line. */
-#define SL_UPDATE_NAME "Capicola"
+#define SL_UPDATE_NAME "Santa\xe2\x80\x99s In Town"
 
 #define SL_ART_GRID 219
 #define SL_ART_PAGE 170
@@ -274,6 +274,39 @@ int  sl_wall_start(const char *path, const char *out, int tw, int th);
  * with sl_wall_poll, as the two share one worker */
 int  sl_bootlogo_start(const char *path, const char *out, int tw, int th);
 int  sl_wall_poll(void);
+/* An artist's photo for their page: artist.jpg (.jpeg, .png) in one of
+ * dirs (Rockbox paths of folders, ending in '/', the first that has one
+ * wins), and folder.* and cover.* too where own[i] says the folder is the
+ * artist's own. Found, decoded and cut from its middle to w x h on a
+ * thread: round (w == h), plain, or plain and dimmed when bright (white
+ * words go on it). Kept on the card under key, so a photo is decoded
+ * once; a kept one whose photo went is deleted. Then poll: 0 working, 1
+ * made (*px the caller's: RGB565 w x h, then a w x h alpha plane, as
+ * LVGL's RGB565A8), -1 none. One artist at a time: another's start
+ * answers SL_PIC_BUSY until that one is collected. drop: the page went;
+ * what it would have had is freed. */
+enum { SL_ARTIST_ROUND, SL_ARTIST_PLAIN, SL_ARTIST_DIMMED };
+#define SL_ARTIST_DIRS 4             /* folders looked in, at most */
+int  sl_artist_photo_start(uint32_t key, const char *const *dirs, const bool *own, int n_dirs, int w, int h, int shape);
+int  sl_artist_photo_poll(uint32_t key, uint8_t **px, int *w, int *h);
+void sl_artist_photo_drop(uint32_t key);
+/* What the big picture decodes above (and sl_art_rgb_load's) leave free,
+ * in KiB, besides 1 MB over it: the UI's low-memory floor and
+ * the music still to come. Kept current by sloppy.c's memory watch; read
+ * on the decoders' threads. */
+extern long sl_art_keep_kb;
+/* a round picture's alpha plane, s x s: whole inside the circle, nothing
+ * outside it, a pixel's soft edge between; integers only (half pixels) */
+static inline void sl_round_alpha(uint8_t *a, int s)
+{
+    long in = (long)(s - 1) * (s - 1), out = (long)(s + 1) * (s + 1);
+    for (int y = 0; y < s; y++)
+        for (int x = 0; x < s; x++)
+        {
+            long dx = 2 * x + 1 - s, dy = 2 * y + 1 - s, d = dx * dx + dy * dy;
+            a[y * s + x] = d <= in ? 255 : d >= out ? 0 : (uint8_t)(255 * (out - d) / (out - in));
+        }
+}
 
 /* breadcrumb log for field debugging: /.rockbox/sloppy/sloppy.log */
 void sl_log(const char *fmt, ...);

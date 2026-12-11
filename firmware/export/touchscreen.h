@@ -75,6 +75,9 @@ int touchscreen_get_scroll_threshold(void);
 void touchscreen_enable(bool en);
 #ifndef HAS_BUTTON_HOLD
 void touchscreen_enable_device(bool en);
+/* Test channel only: place a contact where a finger would, so the position
+ * the UI reads (button_status_wdata) is the injected one. */
+void touchscreen_inject(int x, int y, bool down);
 bool touchscreen_is_enabled(void);
 #endif
 

@@ -266,6 +266,15 @@ static int parseyearnum( struct mp3entry* entry, char* tag, int bufferpos )
     return bufferpos;
 }
 
+/* parse the original release year; nothing is kept in id3v2buf */
+static int parseorigyear( struct mp3entry* entry, char* tag, int bufferpos )
+{
+    (void)bufferpos;
+    if (!entry->original_year)
+        entry->original_year = atoi( tag );
+    return tag - entry->id3v2buf;
+}
+
 /* parse numeric genre from string, version 2.2 and 2.3 */
 static int parsegenre( struct mp3entry* entry, char* tag, int bufferpos )
 {
@@ -373,8 +382,8 @@ static int parsealbumart( struct mp3entry* entry, char* tag, int bufferpos )
 }
 #endif
 
-/* parse user defined text, looking for album artist and replaygain
- * information.
+/* parse user defined text, looking for album artist, the original release
+ * year and replaygain information.
  */
 static int parseuser( struct mp3entry* entry, char* tag, int bufferpos )
 {
@@ -391,6 +400,10 @@ static int parseuser( struct mp3entry* entry, char* tag, int bufferpos )
             length = strlen(value) + 1;
             strlcpy(tag, value, length);
             entry->albumartist = tag;
+        } else if (!strcasecmp(tag, "originalyear")
+                   || !strcasecmp(tag, "originaldate")) {
+            if (!entry->original_year)
+                entry->original_year = atoi(value);
         } else {
             /* Call parse_replaygain(). */
             parse_replaygain(tag, value, entry);
@@ -507,6 +520,9 @@ static const struct tag_resolver taglist[] = {
     { "TDRC", 4, offsetof(struct mp3entry, year_string), &parseyearnum, false },
     { "TYER", 4, offsetof(struct mp3entry, year_string), &parseyearnum, false },
     { "TYE",  3, offsetof(struct mp3entry, year_string), &parseyearnum, false },
+    { "TDOR", 4, 0, &parseorigyear, false },
+    { "TORY", 4, 0, &parseorigyear, false },
+    { "TOR",  3, 0, &parseorigyear, false },
     { "TCOM", 4, offsetof(struct mp3entry, composer), NULL, false },
     { "TCM",  3, offsetof(struct mp3entry, composer), NULL, false },
     { "TPE2", 4, offsetof(struct mp3entry, albumartist), NULL, false },
@@ -910,7 +926,7 @@ void setid3v2title(int fd, struct mp3entry *entry)
             return;
     }
     entry->id3version = version;
-    entry->year = entry->discnum = 0;
+    entry->year = entry->discnum = entry->original_year = 0;
     entry->title = entry->artist = entry->album = NULL; /* FIXME incomplete */
 
     global_flags = header[5];
