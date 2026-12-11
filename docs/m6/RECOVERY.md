@@ -14,11 +14,19 @@ kernel, bootloader, DTB, recovery, `p28`, or `/system`.
   # Or over Wi-Fi SSH (port 2222):
   ssh -p 2222 root@<m6-ip> 'touch /data/local/gabagool/disabled && reboot'
   ```
-- **Automatic boot recovery:** `hosted-autostart.sh` checks for `M6_PRESENT frames>=1`
+- **Automatic boot recovery:** `hosted-autostart.sh` checks for `M6_PRESENT frames=1`
   during startup. If the player fails to come up, it automatically disables autostart
   and restarts Android `surfaceflinger`.
-- **Restore a previous player binary:** copy `/data/local/br/opt/gabagool/rockbox.m6.bak`
-  back to `rockbox.m6`, verify `chown 0:0 && chmod 0755`, and confirm `sha256sum`.
+- **Rollback or recover from an interrupted hosted install/update:**
+  ```sh
+  sh utils/m6-hosted/m6-hosted-install.sh --serial <adb-serial> --mode rollback --apply
+  sh utils/m6-hosted/m6-hosted-install.sh --serial <adb-serial> --mode recover --apply
+  ```
+- **Restore a previous player binary manually:** stop `m6-gaba-launch` first (to avoid
+  `SIGBUS`), copy a backup from `/data/local/gabagool/backups/tx-*/` or
+  `/data/local/br/opt/gabagool/rockbox.m6.bak-*` to `rockbox.m6.new`, set
+  `chown 0:0 && chmod 0755`, `sync`, `mv -f rockbox.m6.new rockbox.m6`, and confirm
+  `sha256sum`.
 
 ## 1. Legacy native Linux boot (`p28` / `/cache/compasos/root`)
 

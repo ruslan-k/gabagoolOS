@@ -19,6 +19,7 @@ for t in \
     tests/run-ota-guard-test.sh \
     tests/run-install-preflight-test.sh \
     tests/run-m6-update-test.sh \
+    tests/run-hosted-install-test.sh \
     tests/run-m6-bt-test.sh \
     tests/run-wifi-broker-test.sh \
     apps/sloppy/tests/run-meta-origyear-test.sh \

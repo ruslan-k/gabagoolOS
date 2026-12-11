@@ -39,12 +39,12 @@ Captured directly on a FiiO M6 running GabagoolOS 1.5 (`480×800`, no mock-ups):
 
 ## Known Limitations
 
-- **Requires a prepared (rooted) FiiO M6:** There is currently no standalone installer for an unmodified, unrooted stock FiiO M6. The stock `/cache` partition has only ~29 MiB free, so the hosted runtime lives on `/data/local/br` (~479 MiB root tree; `/data` has ~650 MiB free). Kernel, bootloader, DTB, recovery, and `p28` are **never** modified.
-- **Bluetooth backend distribution (licensing):** `m6-bt-a2dp` links BlueKitchen BTstack, whose licence includes a non-commercial restriction (BSD-3 + clause 4) incompatible with GPLv2+. Therefore, `m6-bt-a2dp` is **excluded** from GPLv2+ release archives and must be built locally from upstream BTstack source. See [`NOTICE.md`](NOTICE.md) and [`docs/m6/BLUETOOTH_LICENCE.md`](docs/m6/BLUETOOTH_LICENCE.md).
+- **Requires a rooted FiiO M6 (Android 7.0 + Magisk):** There is no unrooted sideload/OTA installer for an unmodified stock FiiO M6 (`M6-I1`, `BLOCKED_EXTERNAL`). On a rooted stock FiiO M6, the hosted runtime installs entirely on `/data/local/` (~25 MiB minimal hosted bundle unpacked; `/data` has ~624 MiB free, `/cache` is untouched). Kernel, bootloader, DTB, recovery, `p28`, and `/system` are **never** modified.
+- **Bluetooth backend distribution (licensing):** `m6-bt-a2dp` links BlueKitchen BTstack, whose licence includes a non-commercial restriction (BSD-3 + clause 4) incompatible with GPLv2+. Therefore, `m6-bt-a2dp` is **excluded** from GPLv2+ release archives and hosted bundles; Bluetooth audio requires building `m6-bt-a2dp` locally from upstream BTstack source. See [`NOTICE.md`](NOTICE.md) and [`docs/m6/BLUETOOTH_LICENCE.md`](docs/m6/BLUETOOTH_LICENCE.md).
 - **SELinux rule for Wi-Fi broker:** On stock FiiO Android SELinux (`Enforcing`), `wpa_supplicant` (`u:r:wpa:s0`) needs one narrow Magisk policy rule (`allow wpa magisk unix_dgram_socket { sendto }`) installed via `/data/adb/post-fs-data.d/50-m6-wpa-reply.sh` so the broker receives replies while SELinux stays `Enforcing`.
-- **Battery endurance & fine power ranking:** Unplugged mid-SOC measurements (`docs/m6/POWER_PROFILE.md`) verify major reductions from DECON `FB_BLANK_POWERDOWN`, ES9018 idle shutdown, 4 Hz dark polling, and adaptive Wi-Fi broker polling (screen-off idle −136 → −54 mA, screen-off Wi-Fi-off playback −126 → −64 mA, lit playback −207 / −227 / −319 mA at 25 / 50 / 100%). Fine <10 mA per-codec/EQ deltas remain within `sec-fuelgauge` noise (`M6-B1b` needs an inline ammeter), and multi-hour real-time endurance verification on the promoted build is still pending.
+- **Battery endurance & fine power ranking:** Unplugged mid-SOC fuel-gauge measurements (`docs/m6/POWER_PROFILE.md`) verify major reductions from DECON `FB_BLANK_POWERDOWN`, ES9018 idle shutdown, 4 Hz dark polling, and adaptive Wi-Fi broker polling (screen-off idle −135.8 → −54.0 mA, screen-off Wi-Fi-off playback −126.2 → −63.8 mA, lit playback −207 / −227 / −319 mA at 25 / 50 / 100%). Fine <10 mA per-codec/EQ deltas remain within `sec-fuelgauge` noise (`M6-B1b` needs an inline ammeter), and multi-hour real-time endurance verification on the frozen bundle is tracked separately.
 - **Wi-Fi + Bluetooth coexistence:** Both share the SCSC combo radio; simultaneous streaming coexistence has not yet been profiled.
-- **Stable release policy:** Only verified stable releases are published under GitHub Releases. Candidate builds (`make-candidate.sh`) are for testing and carry `stable_gate: unverified` in `MANIFEST.txt`.
+- **Release immutability & gate policy:** Published tags are immutable; candidate bundles carry build-time `PROVENANCE.json` and `stable_gate: unverified`. A new stable tag is published only after required hardware, installer, and recovery gates pass.
 
 ## Download, Installation, Update & Recovery
 
@@ -52,7 +52,7 @@ Captured directly on a FiiO M6 running GabagoolOS 1.5 (`480×800`, no mock-ups):
 
 ### 1. Downloads (FiiO M6 only)
 
-- Releases (stable only, once gated): [https://github.com/ruslan-k/gabagoolOS/releases](https://github.com/ruslan-k/gabagoolOS/releases)
+- Releases: [https://github.com/ruslan-k/gabagoolOS/releases](https://github.com/ruslan-k/gabagoolOS/releases)
 - Active branch: `main`
 
 Verify every archive before copying to the device:
@@ -61,32 +61,48 @@ Verify every archive before copying to the device:
 sha256sum -c SHA256SUMS
 ```
 
-### 2. Preflight check
+### 2. Supported Installation & Update Scenarios
 
-Before installing or updating on a prepared FiiO M6 connected over ADB:
+1. **Scenario A — Update an existing prepared hosted M6**
+   - Full hosted bundle update (dry-run by default; add `--apply` to execute):
+     ```sh
+     sh utils/m6-hosted/m6-hosted-install.sh \
+         --serial <adb-serial> \
+         --mode update \
+         --bundle /path/to/v1.5.1-m6-candidate.tar.gz [--apply]
+     ```
+   - Single player binary swap via `m6-update.sh` (dry-run by default; validates model/board/SHA-256/battery/space, backs up target, atomically replaces and verifies read-back SHA-1; does **not** run a candidate soak or `M6_PRESENT` check):
+     ```sh
+     sh utils/m6-native/m6-update.sh \
+         --serial <adb-serial> \
+         --player /path/to/rockbox.m6 \
+         --sha256 <64-hex-sha256> \
+         --root /data/local/br \
+         --target opt/gabagool/rockbox.m6 [--apply]
+     ```
+2. **Scenario B — Clean installation on a rooted stock FiiO M6 (Android 7.0 + Magisk)**
+   - Installs the self-contained hosted musl runtime, player, codecs, launcher, helpers, scripts, and Magisk hooks entirely under `/data` (dry-run by default; add `--apply` to install, `--with-ssh` if the bundle includes Dropbear/BusyBox):
+     ```sh
+     sh utils/m6-hosted/m6-hosted-install.sh \
+         --serial <adb-serial> \
+         --mode install \
+         --bundle /path/to/v1.5.1-m6-candidate.tar.gz [--apply]
+     ```
+3. **Scenario C — Unrooted stock FiiO M6 onboarding**
+   - Not currently automated (`M6-I1`, `BLOCKED_EXTERNAL`): requires user-applied Magisk root on FiiO M6 firmware `1.0.4`. Legacy native `/cache/compasos/root` preflight (`utils/m6-native/m6-install-preflight.sh --device <adb-serial>`) applies only to the legacy `/cache` native layout and fails closed on stock `/cache` (~29 MiB free).
 
-```sh
-bash utils/m6-native/m6-install-preflight.sh --device <adb-serial> --updating
-```
+### 3. Uninstalling, Rollback & Recovery
 
-This checks device identity, root/chroot presence, free space on `/data`, and safety invariants without modifying the player.
-
-### 3. Updating an existing prepared FiiO M6
-
-Use the guarded updater (`m6-update.sh`), which pushes a candidate binary, verifies SHA-256, runs a timed candidate soak via `m6-gaba-launch`, and automatically rolls back to the previous verified binary if the candidate fails:
-
-```sh
-bash utils/m6-native/m6-update.sh --device <adb-serial> --player /path/to/rockbox.m6
-```
-
-To deploy updated host scripts (`hosted-autostart.sh`, `m6-wifi-broker.sh`, `m6-gaba-launch`, `m6-wpa-ctrl-scan`) with backups and checksums, see [`docs/m6/INSTALL.md`](docs/m6/INSTALL.md) and `utils/m6-native/deploy/deploy.sh`.
-
-### 4. Uninstalling & Recovery
-
-GabagoolOS for FiiO M6 runs in userspace on `/data/local/` and does **not** touch the kernel, bootloader, DTB, recovery, or stock `/system` firmware.
+GabagoolOS for FiiO M6 runs in userspace on `/data/local/` and does **not** touch the kernel, bootloader, DTB, recovery, `p28`, or stock `/system` firmware.
 
 - **Temporary return to stock Android:** Create `/data/local/gabagool/disabled` and reboot; the FiiO M6 boots directly into stock FiiO Music.
-- **Automatic boot recovery:** If `hosted-autostart.sh` fails to confirm `M6_PRESENT frames>=1` within the startup timeout, it automatically disables autostart and restarts Android `surfaceflinger`.
+- **Rollback / interrupted-install recovery / uninstall:**
+  ```sh
+  sh utils/m6-hosted/m6-hosted-install.sh --serial <adb-serial> --mode rollback --apply
+  sh utils/m6-hosted/m6-hosted-install.sh --serial <adb-serial> --mode recover --apply
+  sh utils/m6-hosted/m6-hosted-install.sh --serial <adb-serial> --mode uninstall --apply
+  ```
+- **Automatic boot recovery:** If `hosted-autostart.sh` fails to confirm `M6_PRESENT frames=1` within the startup timeout, it automatically disables autostart and restarts Android `surfaceflinger`.
 - **Full recovery & uninstall procedures:** See [`docs/m6/INSTALL.md`](docs/m6/INSTALL.md) and [`docs/m6/RECOVERY.md`](docs/m6/RECOVERY.md).
 
 ### Troubleshooting
