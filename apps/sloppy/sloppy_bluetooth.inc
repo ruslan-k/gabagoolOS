@@ -1,4 +1,7 @@
 /* Bluetooth in GabagoolOS: Rockbox keeps the radio and audio routing. */
+#if defined(FIIO_M6_LINUX)
+#include "m6_bt.h"
+#endif
 
 #if defined(HAVE_HIBY_BLUETOOTH) && !defined(SIMULATOR)
 #define sl_bt_status hiby_bt_status
@@ -68,12 +71,38 @@ static bool sl_bt_supported(void)
 #if defined(HAVE_HIBY_BLUETOOTH) && !defined(SIMULATOR)
     return true;                       /* a real BlueZ backend is compiled in */
 #elif defined(FIIO_M6_LINUX)
-    return false;                      /* radio present, no stack driving it; see BACKLOG */
+    return true;                       /* m6_bt.c drives the A2DP source */
 #else
     return true;                       /* the simulator plays every backend */
 #endif
 }
+#if defined(FIIO_M6_LINUX)
+/* Reaping a dead child is cheap and belongs on the UI timer: doing it in the
+ * power handler would leave it unreaped until the user touched the switch. */
+static void sl_bt_m6_poll_cb(lv_timer_t *timer)
+{
+    (void)timer;
+    m6_bt_poll();
+}
+static void sl_bt_m6_poll_arm(void)
+{
+    static lv_timer_t *timer;
+    if (!timer)
+        timer = lv_timer_create(sl_bt_m6_poll_cb, 500, NULL);
+}
+static bool sl_bt_power(bool on)
+{
+    if (on)
+    {
+        sl_bt_m6_poll_arm();
+        return m6_bt_start();
+    }
+    m6_bt_stop();
+    return true;
+}
+#else
 static bool sl_bt_power(bool on) { return on; }
+#endif
 static bool sl_bt_connect(const struct hiby_bt_device *d) { (void)d; return false; }
 static bool sl_bt_disconnect(void) { return false; }
 static bool sl_bt_forget(const char *mac) { (void)mac; return false; }

@@ -9395,6 +9395,19 @@ static void m6_cmd_run(char *w)
     }
     else if (!strcmp(w, "wifi")) sl_wifi_page();
     else if (!strcmp(w, "bluetooth")) sl_bt_page();
+#if defined(FIIO_M6_LINUX)
+    /* Same entry point as the switch, so a command proves the shipped path.
+     * Gated by M6_CMD like every other verb here: a diagnostics channel, not
+     * a backdoor. */
+    else if (!strcmp(w, "bt on") || !strcmp(w, "bt off"))
+    {
+        bool on = w[3] == 'o' && w[4] == 'n';
+        bool ok = sl_bt_power(on);
+        sl_log("cmd: bt %s -> %d state %d", on ? "on" : "off", (int)ok, (int)m6_bt_get());
+    }
+    else if (!strcmp(w, "bt status"))
+        sl_log("cmd: bt status %d %s", (int)m6_bt_get(), m6_bt_text());
+#endif
     else if (!strcmp(w, "dump"))
     {
         extern int m6_pcm_dump(const char *path);
