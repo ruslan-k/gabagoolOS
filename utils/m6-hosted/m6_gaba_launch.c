@@ -12,6 +12,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/sysmacros.h>
 #include <sys/file.h>
 #include <sys/resource.h>
 #include <sys/mount.h>
@@ -643,6 +644,33 @@ int main(int argc,char **argv) {
         if(mkdir(path,0755)<0 && errno!=EEXIST)fail("mkdir wifi res");
         if(mount("/data/local/gabagool/wifi-ipc/res",path,NULL,MS_BIND|MS_NOSUID|MS_NODEV|MS_NOEXEC,NULL)<0)fail("bind wifi res");
         if(mount(NULL,path,NULL,MS_BIND|MS_REMOUNT|MS_RDONLY|MS_NOSUID|MS_NODEV|MS_NOEXEC,NULL)<0)fail("readonly wifi res");
+    }
+
+    /* The Bluetooth backend belongs to the install, not to the user's
+     * settings: hand the candidate a private copy (read from the real root
+     * before the scratch bind hides it) plus the HCI node, so a test start
+     * cannot touch the installed binary and still reaches the radio. */
+    if(candidate) {
+        char src[512], dst[600];
+        snprintf(src, sizeof src, ROOT "/usr/data/m6-bt-a2dp");
+        int in = open(src, O_RDONLY | O_CLOEXEC);
+        if (in >= 0) {
+            snprintf(dst, sizeof dst, "%s/m6-bt-a2dp", scratch);
+            int out = open(dst, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0755);
+            if (out >= 0) {
+                char buf[8192]; ssize_t n; int ok = 1;
+                while ((n = read(in, buf, sizeof buf)) > 0)
+                    if (write(out, buf, (size_t)n) != n) { ok = 0; break; }
+                close(out);
+                if (ok) chmod(dst, 0755); else unlink(dst);
+            } else fprintf(stderr, "candidate bt copy: %s\n", strerror(errno));
+            close(in);
+        } else fprintf(stderr, "candidate bt source: %s\n", strerror(errno));
+        snprintf(dst, sizeof dst, ROOT "/dev/scsc_h4_0");
+        if (mknod(dst, S_IFCHR | 0666, makedev(246, 0)) < 0 && errno != EEXIST)
+            fprintf(stderr, "candidate bt node: %s\n", strerror(errno));
+        if (mkdir(ROOT "/usr/data/m6-bt-req", 0775) < 0 && errno != EEXIST)
+            fprintf(stderr, "candidate bt req dir: %s\n", strerror(errno));
     }
 
     /* Candidate sessions get their own writable /usr/data: settings, caches and

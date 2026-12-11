@@ -19,7 +19,8 @@ git -C "$BTSTACK_DIR" apply "$HERE/patches/0001-classic-only.patch"
 cp "$HERE/platform/posix/btstack_uart_scsc.c" "$BTSTACK_DIR/platform/posix/"
 cp "$HERE/port/posix-h4/main-scsc.c" "$BTSTACK_DIR/port/posix-h4/"
 cp "$HERE/port/posix-h4/btstack_config.h" "$BTSTACK_DIR/port/posix-h4/"
-sed -i "s/#define REMOTE_ADDR_STRING \"00:1A:7D:DA:71:01\"/#define REMOTE_ADDR_STRING \"$PEER\"/" \
+cp "$HERE/example/a2dp_source_demo.c" "$BTSTACK_DIR/example/"
+sed -i "s/^#define REMOTE_ADDR_STRING .*/#define REMOTE_ADDR_STRING \"$PEER\"/" \
     "$BTSTACK_DIR/example/a2dp_source_demo.c"
 
 make -C "$BTSTACK_DIR/port/posix-h4" clean

@@ -32,6 +32,7 @@
 #ifdef FIIO_M6_LINUX
 
 #define BT_STACK_PATH    "/usr/data/m6-bt-a2dp"
+#define BT_PCM_FIFO      "/usr/data/m6-bt-pcm"
 #define BT_HCI_NODE      "/dev/scsc_h4_0"
 #define BT_HCI_MAJOR     246
 #define BT_HCI_MINOR     0
@@ -39,7 +40,10 @@
 
 #define BT_START_GRACE_MS  20000   /* radio may be slow to come back */
 #define BT_STOP_GRACE_MS    1500   /* SIGTERM, then SIGKILL */
+/* Log folding runs only while a logical change can still happen; once the
+ * stream is up the file must not keep a 4 Hz reader alive. */
 #define BT_LOG_POLL_MS       250
+#define BT_LOG_FOLD_MS      8000
 #define BT_LOG_CHUNK        4096
 
 static pid_t bt_pid = -1;
@@ -56,12 +60,54 @@ static char  bt_line[512];
 static size_t bt_line_used;
 static bool  bt_line_overflow;
 static long  bt_log_next_poll;
+static long  bt_log_fold_until;
 
 static long now_ms(void)
 {
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
     return (long)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+}
+
+/* The stack is started with its peer address on argv[1] (BTstack's
+ * REMOTE_ADDR_STRING). A picked speaker is stored once, by the supervisor, in
+ * the shared BT directory, and reconnecting does not need the user again. */
+#define BT_PEER_FILE "/usr/data/m6-bt-peer"
+
+static bool bt_read_peer(char mac[18])
+{
+    int fd = open(BT_PEER_FILE, O_RDONLY | O_CLOEXEC);
+    if (fd < 0)
+        return false;
+    ssize_t n = read(fd, mac, 17);
+    close(fd);
+    if (n < 17)
+        return false;
+    mac[17] = 0;
+    return mac[2] == ':' && mac[5] == ':';
+}
+
+static void bt_write_peer(const char *mac)
+{
+    int fd = open(BT_PEER_FILE, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+    if (fd < 0)
+        return;
+    if (write(fd, mac, 17) != 17)
+        (void)0;                        /* a short write only costs a re-pick */
+    close(fd);
+}
+
+/* m6-bt-req/command: 01 connect, 02 hang up. The player writes one and the
+ * supervisor consumes it, so a UI button never waits on the radio. */
+#define BT_REQ_DIR "/usr/data/m6-bt-req"
+
+static int bt_take_req(void)
+{
+    static const char *const names[2] = { BT_REQ_DIR "/01", BT_REQ_DIR "/02" };
+    for (int i = 0; i < 2; i++)
+        if (unlink(names[i]) == 0)
+            return i + 1;
+    return 0;
 }
 
 /* Make the HCI node if this session has not got one. An existing node is
@@ -86,12 +132,17 @@ static int bt_ensure_node(void)
 
 static void bt_fold_line(const char *line)
 {
+    enum m6_bt_state before = bt_state;
     if (strstr(line, "Stream started"))        bt_state = M6_BT_STREAMING;
     else if (strstr(line, "pairing complete")) bt_state = M6_BT_CONNECTING;
     else if (strstr(line, "M6_AUTO_CONNECT"))  bt_state = M6_BT_CONNECTING;
     else if (strstr(line, "HCI_STATE_WORKING")) bt_state = M6_BT_IDLE;
     else if (strstr(line, "POWERON_FAILED"))   bt_state = M6_BT_FAILED;
     else if (strstr(line, "scsc"))             bt_state = M6_BT_FAILED;
+    /* Every state after this point waits on the peer, not on the radio, so a
+     * further change is real news: keep folding long enough to catch it. */
+    if (bt_state != before)
+        bt_log_fold_until = now_ms() + BT_LOG_FOLD_MS;
 }
 
 static void bt_feed_log(const char *buf, size_t n)
@@ -157,6 +208,14 @@ bool m6_bt_start(void)
     bt_line_used = 0;
     bt_line_overflow = false;
     bt_log_next_poll = 0;
+    bt_log_fold_until = now_ms() + BT_LOG_FOLD_MS;
+
+    /* The player opens this FIFO lazily and never creates it; without it the
+     * tap stays unarmed for the whole session. It lives in /usr/data, the one
+     * directory both the sandbox and this process see. */
+    if (mknod(BT_PCM_FIFO, S_IFIFO | 0666, 0) < 0 && errno != EEXIST)
+        return false;
+    chmod(BT_PCM_FIFO, 0666);
 
     pid_t pid = fork();
     if (pid < 0)
@@ -166,10 +225,14 @@ bool m6_bt_start(void)
     }
     if (pid == 0)
     {
-        /* Parent death must take us with it: a surviving stack holds the radio
-         * and the next session gets EBUSY until it is killed by hand. */
-        prctl(PR_SET_PDEATHSIG, (unsigned long)SIGKILL, 0UL, 0UL, 0UL);
-        if (getppid() == 1)             /* parent already gone */
+        /* Parent death must take us with it.  A live parent is not the test:
+         * the player is PID 1 of its own namespace, so getppid() reads 1 even
+         * when the parent is alive, and that comparison killed every child at
+         * birth.  What is checked is that the parent did not change around
+         * prctl(), the one window PDEATHSIG cannot cover. */
+        pid_t parent = getppid();
+        if (prctl(PR_SET_PDEATHSIG, (unsigned long)SIGKILL, 0UL, 0UL, 0UL) < 0 ||
+            getppid() != parent)
             _exit(126);
         setsid();
         sigset_t none;
@@ -190,9 +253,11 @@ bool m6_bt_start(void)
             close(devnull);
         }
 
-        char *const argv[] = { (char *)BT_STACK_PATH, NULL };
+        /* argv[1] is the peer; without one the stack discovers on its own. */
+        char mac[18];
+        char *const argv[] = { (char *)BT_STACK_PATH, bt_read_peer(mac) ? mac : NULL, NULL };
         execv(BT_STACK_PATH, argv);
-        _exit(127);
+        _exit(127);   /* exec failed: log stays empty, state goes FAILED */
     }
 
     bt_pid = pid;
@@ -245,7 +310,21 @@ void m6_bt_poll(void)
         return;                         /* no log folding while it is leaving */
     }
 
-    if (now >= bt_log_next_poll)
+    /* Every 500 ms tick looks for a request: two unlinks, nothing to wake a
+     * sleeping CPU for beyond the timer the UI already runs. */
+    int req = bt_take_req();
+    if (req == 1)
+    {
+        /* A connect request also stores a peer, so a reconnect after a power
+         * cycle goes straight to the speaker the user picked. */
+        char mac[18];
+        if (bt_read_peer(mac))
+            bt_log_fold_until = now + BT_LOG_FOLD_MS;
+    }
+    else if (req == 2)
+        kill(bt_pid, SIGUSR1);          /* the demo's stdin keeps it as "hang up" */
+
+    if (now < bt_log_fold_until && now >= bt_log_next_poll)
     {
         bt_log_next_poll = now + BT_LOG_POLL_MS;
         bt_read_log();

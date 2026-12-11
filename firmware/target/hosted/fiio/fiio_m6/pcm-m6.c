@@ -207,8 +207,10 @@ static size_t dump_len;
  * player died that way once. Block the signal for the duration of the write
  * instead of blocking it process-wide, so nothing else here is affected. */
 #define M6_BT_TAP_FIFO "/usr/data/m6-bt-pcm"
+#define M6_BT_TAP_RETRY_MS 1000   /* a missing reader, not a per-period syscall */
 static int bt_tap_fd = -1;
 static int bt_tap_tried;
+static long bt_tap_retry_at;
 /* Observability: there is no gdb on this device, so the only way to see what
  * this function does is to let it leave a trace behind. Updated on the audio
  * thread, read by anyone through /usr/data/m6-tap-state. */
@@ -228,30 +230,42 @@ static void m6_pcm_bt_tap(const void *p, size_t len)
     calls++;
     if (!bt_tap_tried)
     {
-        bt_tap_fd = openat(AT_FDCWD, M6_BT_TAP_FIFO, O_WRONLY | O_NONBLOCK);
+        long now = mono_ms();
+        if (now < bt_tap_retry_at) { m6_tap_state("no-fd", calls, 0); return; }
+        bt_tap_fd = openat(AT_FDCWD, M6_BT_TAP_FIFO, O_WRONLY | O_NONBLOCK | O_CLOEXEC);
         int open_errno = errno;
-        /* ENXIO: the FIFO exists but nobody is reading yet. Re-arm on the next
-         * period instead of giving up -- the reader usually arrives later. */
+        /* ENXIO: the FIFO exists but the stack is not reading yet. Retry on a
+         * wall-clock interval, not once per period: a closed tap used to cost
+         * an openat() 40+ times a second for the whole session. */
         bt_tap_tried = (bt_tap_fd >= 0);
+        if (!bt_tap_tried) bt_tap_retry_at = now + M6_BT_TAP_RETRY_MS;
         m6_tap_state(bt_tap_fd >= 0 ? "opened" : "open-failed", calls, (long)open_errno);
     }
-    if (bt_tap_fd < 0) { bt_tap_tried = 0; m6_tap_state("no-fd", calls, (long)errno); return; }
+    if (bt_tap_fd < 0) { m6_tap_state("no-fd", calls, (long)errno); return; }
 
     sigset_t pipe_set, old_set;
     sigemptyset(&pipe_set);
     sigaddset(&pipe_set, SIGPIPE);
     pthread_sigmask(SIG_BLOCK, &pipe_set, &old_set);
 
+    /* One write per period: a partial write is dropped, never retried, so the
+     * audio thread cannot stall behind a slow reader. A pipe reader drains to
+     * EAGAIN, so EAGAIN means the stack fell behind and the chunk is stale. */
     ssize_t w = write(bt_tap_fd, p, len);
     int w_errno = errno;
+    /* EAGAIN is a full pipe, not a dead reader: the stack has no stream yet, so
+     * it holds the FIFO open without draining.  Closing on EAGAIN threw away a
+     * reader that was there the whole time and made the tap flap once a second. */
     int lost = (w < 0 && (w_errno == EPIPE || w_errno == ENXIO));
-    m6_tap_state(w < 0 ? "write-failed" : "wrote", calls, w < 0 ? (long)w_errno : (long)w);
+    m6_tap_state(w < 0 ? (w_errno == EAGAIN ? "overrun" : "write-failed") : "wrote",
+                 calls, w < 0 ? (long)w_errno : (long)w);
 
     if (lost)
     {
         close(bt_tap_fd);
         bt_tap_fd = -1;
         bt_tap_tried = 0;      /* a reader that comes back re-arms the tap */
+        bt_tap_retry_at = mono_ms() + M6_BT_TAP_RETRY_MS;
         m6_tap_state("lost-reader", calls, (long)w_errno);
     }
 

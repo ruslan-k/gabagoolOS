@@ -48,7 +48,6 @@ static struct hiby_bt_aap sl_bt_demo_aap = { .left = -1, .right = -1, .box = -1 
 /* The M6 has no device names from the radio: the page shows the address. */
 static const struct hiby_bt_device sl_bt_demo_devices[] = { { "", "", false } };
 #define SL_BT_M6_DEMO_NAMES 1
-static void sl_bt_status(struct hiby_bt_status *s) { memset(s, 0, sizeof *s); s->enabled = true; }
 static int sl_bt_devices(struct hiby_bt_device *d, int max)
 {
     struct m6_bt_peers p;
@@ -90,6 +89,17 @@ static void sl_bt_m6_poll_arm(void)
     if (!timer)
         timer = lv_timer_create(sl_bt_m6_poll_cb, 500, NULL);
 }
+/* The stack is one A2DP source. A peer is connected by the "01" file in the
+ * shared BT directory (the supervisor writes it once the user picked one);
+ * any m6-bt-req/command file tells it to go, 02 tells it to hang up. */
+static void sl_bt_m6_req(const char *name)
+{
+    /* Rockbox's open() rewrites paths, so the request goes to the kernel directly. */
+    int fd = openat(AT_FDCWD, "/usr/data/m6-bt-req/01", O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0666);
+    (void)name;
+    if (fd >= 0)
+        close(fd);
+}
 static bool sl_bt_power(bool on)
 {
     if (on)
@@ -100,11 +110,32 @@ static bool sl_bt_power(bool on)
     m6_bt_stop();
     return true;
 }
+static int sl_bt_connect(const struct hiby_bt_device *d)
+{
+    (void)d;
+    sl_bt_m6_req("01");
+    return 0;
+}
+static int sl_bt_disconnect(void)
+{
+    sl_bt_m6_req("02");
+    return 0;
+}
+static int sl_bt_reconnect(void)
+{
+    sl_bt_m6_req("01");
+    return 1;
+}
+static void sl_bt_status(struct hiby_bt_status *s)
+{
+    memset(s, 0, sizeof *s);
+    enum m6_bt_state st = m6_bt_get();
+    s->enabled = st != M6_BT_OFF && st != M6_BT_FAILED;
+    s->connected = s->routed = st == M6_BT_STREAMING;
+}
 #else
 static bool sl_bt_power(bool on) { return on; }
 #endif
-static bool sl_bt_connect(const struct hiby_bt_device *d) { (void)d; return false; }
-static bool sl_bt_disconnect(void) { return false; }
 static bool sl_bt_forget(const char *mac) { (void)mac; return false; }
 static bool sl_bt_scan_start(void)
 {
@@ -125,7 +156,6 @@ static bool sl_bt_pair_question(struct hiby_bt_ask *a) { memset(a, 0, sizeof *a)
 static void sl_bt_pair_answer(unsigned serial, bool yes, const char *code) { (void)serial; (void)yes; (void)code; }
 static int sl_bt_last_error(void) { return sl_bt_demo_err; }
 static bool sl_bt_last_device(char mac[18]) { mac[0] = '\0'; return false; }
-static int sl_bt_reconnect(void) { return -1; }
 static int sl_bt_sbc_quality(void) { return sl_bt_demo_sbc; }
 static bool sl_bt_set_sbc_quality(int q) { (void)q; return false; }
 static bool sl_bt_suspended_now(void) { return sl_bt_demo_suspended; }
