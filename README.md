@@ -155,20 +155,31 @@ run on hardware and what has not is kept in
 [docs/m6/BACKLOG.md](docs/m6/BACKLOG.md); the honest summary:
 
 - Plays local audio through the M6's own audio path, with its touchscreen,
-  physical buttons, card handling and power management.
+  physical buttons, card handling and power management. Frame pacing on the
+  running screen measures `p50 15 ms, p95 17 ms` at the panel's 60 Hz.
 - Bluetooth: the stack starts and stops from the UI, the player's PCM is
   handed to it, and switching off kills it completely -- no stray processes,
-  no audio tap while off. Connecting to a speaker still depends on that
-  speaker being in pairing mode.
+  no audio tap while off. Picking a device in the list connects to *that*
+  device. Connecting still depends on the speaker being in pairing mode.
 - Wi-Fi: scan, saved networks and real connection state come from the
-  supplicant. The unit's SELinux policy blocks the supplicant from answering
-  a root client (`avc ... scontext=u:r:wpa:s0 tcontext=u:r:magisk:s0`), so a
-  Magisk rule is required until that is solved properly.
+  supplicant, answered in about a second. The unit's SELinux policy blocks
+  the supplicant from answering a root client
+  (`avc ... scontext=u:r:wpa:s0 tcontext=u:r:magisk:s0`), so a single
+  `allow wpa magisk unix_dgram_socket { sendto }` rule is needed. It is
+  applied at boot by `/data/adb/post-fs-data.d/50-m6-wpa-reply.sh`, and
+  SELinux stays `Enforcing`; nothing is disabled or put in permissive mode.
+- SSH into the unit's own root over Wi-Fi on port 2222, key-only. It is not
+  a way to weaken the sandbox: dropbear runs inside a chroot of that root,
+  the system partition is never written, and the boot path is a normal
+  Magisk service script.
 - **Not installable from a stock unit yet.** `utils/m6-native/m6-install-preflight.sh`
   is the gate and it is honest about why on this hardware: `/cache` is 291 MiB
   and the prepared root already takes 260 MiB, so it reports 28 MiB free
   against the 57 MiB a reinstall needs. A stock-M6 installer needs a smaller
   root or a partition that is not already full; see `docs/m6/INSTALL.md`.
+- Bluetooth and Wi-Fi run on one radio on this unit; they have not been
+  measured for coexistence and no claim is made about running both hard at
+  once.
 
 If you want to work on the M6 port, `docs/m6/BUILD.md` builds it,
 `docs/m6/RECOVERY.md` returns the unit to stock, and `docs/m6/BACKLOG.md` is
