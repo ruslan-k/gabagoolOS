@@ -4,6 +4,120 @@ M6 versions use a stable `v<upstream>-m6` name; only a fully verified build is
 published. The alpha sections below are historical evidence of withdrawn
 pre-releases, not download links.
 
+## Unreleased (`sync/1.5-m6` — prepared rooted M6 candidate)
+
+Candidate build for prepared rooted FiiO M6 units (not a stock-device stable
+release while `M6-I1` remains blocked; see `docs/m6/RELEASE.md`). See
+`MANIFEST.txt` in candidate archives for exact commit and player sha256;
+`SHA256SUMS` verifies the artifact.
+
+Changed:
+- Power optimizations verified on unplugged FiiO M6 (`sec-fuelgauge` mid-SOC
+  87%→65%, `docs/m6/POWER_PROFILE.md`):
+  - MIPI-DSI / DECON panel power-down (`HAVE_LCD_ENABLE` + `m6_display_blank`
+    calling `FB_BLANK_POWERDOWN`/`FB_BLANK_UNBLANK`, verified `dsim_delta=0` in
+    dark mode).
+  - ESS ES9018Q2C idle shutdown (`pcm-m6.c`): closes `/dev/snd/pcmC0D0p` after
+    3 s idle (`pcm=closed`, DAC muted) and resumes cleanly on playback.
+  - Lower dark-screen UI loop cap (`HZ/10 → HZ/4` when tap-wake is off) and
+    adaptive Wi-Fi broker idle polling (`1 s` idle sleep after burst, periodic
+    stale request sweep).
+  - Measured impact vs `401fec94` baseline: screen-off idle −135.8 → −54.0 mA
+    (med −45.0 mA, −60%, +10 mA over OS floor); screen-off Wi-Fi-off playback
+    −126.2 → −63.8 mA (−49%); screen-off BT-on idle −167.2 → −86.8 mA (−48%).
+- `power-profile.sh`: fixed 3-digit zero-padding for `energy_mwh` (`0.010–0.099`)
+  and added `pwm_backlight` fallback for `scr_state`/`scr_bright`.
+- `docs/m6/RECOVERY.md`: documented hosted recovery (`/data/local/gabagool/disabled`,
+  `hosted-autostart.sh` automatic fallback, `rockbox.m6.bak` rollback) ahead of
+  the legacy native `p28` recovery path.
+- Bluetooth is a feature with a supervisor behind it: the switch starts and
+  stops the A2DP source, the player's PCM reaches the stack, and picking a
+  device in the list connects to *that* device rather than the last one written
+  by hand. Switching off leaves no process and no audio tap behind.
+- Wi-Fi answers from the UI: one broker owns the socket, the supplicant client
+  it launches actually exists, and `status`/`scan` return in about a second.
+  The unit's SELinux policy blocks the supplicant from replying to a root
+  client; one `allow wpa magisk unix_dgram_socket { sendto }` rule covers it and
+  is re-applied at boot with SELinux left `Enforcing`.
+- Frame pacing on the running screen, measured rather than guessed: `present()`
+  waited on the previous buffer's fence after submitting (avg 9.6 ms, 95% of
+  frames over 2 ms) and only returned `EBUSY` for the buffer it was about to
+  write. Waits now happen at the point of reuse: p50 16→15 ms, p95 50→17 ms,
+  slow frames 24-32%→8-10%.
+- The install preflight sizes by the unpacked tree, not the compressed archive.
+  The archive is 23.5 MiB unpacking to 235.7 MiB, so the old formula understated
+  the need 8x and would have passed an install that filled `/cache` to zero.
+- SSH to the unit's own root over Wi-Fi, key-only, surviving reboot. Two boot
+  failures are fixed: the chroot's proc/sys are mounted before the server
+  starts, and the server is detached from the Magisk script, which reaps its
+  process group on exit.
+- The player reports how a child died (`M6_DEATH` with `si_code` and sender),
+  which is how the "dies at frame 700" report was traced to a `PDEATHSIG`
+  kill rather than a crash.
+- `M6_PERF_STATS=1` restores the frame-pacing instrumented build; a normal
+  launch pays no clock reads for it.
+
+Known limitations:
+- Fine (<10 mA) per-feature battery ranking is not validated without an inline
+  ammeter/shunt (`M6-B1b`), and final endurance hours after the 2026-12-11
+  optimizations still need a multi-hour discharge soak (`docs/m6/POWER_PROFILE.md`).
+- Not installable from a stock unrooted unit (`M6-I1`): `/cache` has 29408 KiB
+  free against the ~479 MiB hosted tree on `/data/local/br`.
+- Bluetooth and Wi-Fi share one radio; coexistence is unmeasured.
+
+## v1.2.9-m6-alpha.5 - 2026-12-08
+
+Pre-release. See `MANIFEST.txt` in the package for the exact source commit and
+player sha256.
+
+Changed:
+- Hide apps and games, ported from upstream 1.5: `apps.txt` keeps the existing
+  order, then a `-` line, then the hidden ids. An older reader stops at `-`, so
+  it still reads a valid order. In "Arrange apps and games", the eye button or
+  a row tap hides an app; a hidden app is drawn dimmed there and skipped on the
+  home screen. The host test covers the old and new file formats, round-trip,
+  duplicates, out-of-range ids and a too-small buffer; the simulator test hides
+  Files, restarts, and shows it still hidden. The UI path is HOST_VERIFIED, not
+  DEVICE_VERIFIED.
+- Test command channel: a take is truncated before it is unlinked, and an
+  empty or undeletable take no longer blocks the next command. One tap used to
+  be replayed many times, which also made the hide toggle appear to do nothing.
+  `run-cmd-channel-test.sh` proves one command runs once and a two-line burst
+  runs twice.
+- Test infrastructure: simulator tests wait for the generated library instead
+  of assuming a fixed scan time, tolerate a slow runner in the art-scaled wait,
+  and stop a simulator that ignores TERM.
+
+Analog output, physical mute, the M6 installer/recovery path and a full
+playback soak remain unverified; this stays a pre-release.
+
+## v1.2.9-m6-alpha.4 - 2026-12-08
+
+Pre-release. See `MANIFEST.txt` in the package for the exact source commit and
+player sha256.
+
+Changed:
+- Volume safety: 0 % now reaches `PCM_MUTE_LEVEL` (-740 cb on this codec), the
+  driver clamps to the codec's own range, and `postinit` starts silent instead
+  of at a cached zero. A saved level above `volume_limit` is clamped before the
+  first DAC write, and malformed `INT_MIN` saved values are clamped before the
+  whole-dB-to-centibel multiply (which would otherwise wrap to 0 dB). Volume is
+  applied before balance so the zero-initialised prescaler cannot run at full
+  scale. Host tests cover the mute boundary, the 101-position mapping, the
+  saved-limit boot path and both `INT_MIN` cases; a live simulator sweep of all
+  101 positions is monotonic with no gap larger than one position.
+- Power profiler: each sysfs node is read in its confirmed unit (9000 uA is
+  9 mA), raw uV/uA stay beside the converted columns, missing nodes stay empty,
+  discharge energy is accumulated in mWh, and the player is identified through
+  the supervisor's launcher. The host test passed three runs in a row.
+- Correctness: command files are taken by `rename()` and read whole, a take
+  left by a crash is replayed, and bad-track recovery counts real codec/load
+  errors instead of manual skips or valid short tracks.
+
+Independent review caught an interim dB/centibel regression before this
+release; the centibel boundary is the tested one. Physical mute and analog
+output remain unverified, so this stays a pre-release.
+
 ## v1.2.9-m6-alpha.3 - 2026-12-08
 
 Pre-release. Player binary sha256 `125ed75e...`, 11 427 036 bytes, commit

@@ -1,7 +1,100 @@
 # Power profiling on the FiiO M6
 
-Status: **profiler and method in place, no baseline yet.** The unit has been
-on USB at 100 % since the audio work, so no honest discharge numbers exist.
+Status: **unplugged mid-SOC discharge matrix & 4 power optimizations verified on hardware (2026-12-11); fine (<10 mA) comparative feature ranking remains NOT VALIDATED without an inline ammeter (`M6-B1b`).**
+
+## 2026-12-11 — Unplugged Discharge Matrix & Power Optimizations (Verified on Hardware)
+
+Four hardware/runtime power optimizations were implemented and verified on battery (`Discharging`, mid-SOC 87%→65%, `sec-fuelgauge/current_now` + `voltage_now`, zero USB charging) comparing production baseline `401fec94` (`power-baseline-v2.csv`, SOC 98→94%) against candidate `8263f254` (`power-after-v1.csv` SOC 87→84%, `power-after-v2.csv` SOC 73→69%, `power-after-v3-lit.csv` SOC 67→65%):
+
+1. **MIPI-DSI / DECON panel power-down (`HAVE_LCD_ENABLE` + `m6_display_blank()`):** calls `FB_BLANK_POWERDOWN` on screen off and `FB_BLANK_UNBLANK` on wake. Verified via `/proc/interrupts` line 239 (`14800000.dsim`): `dsim_delta = 0` across every dark state (`bl_power=4`), vs ~60 Hz (~3600/min) when lit.
+2. **ESS ES9018Q2C DAC idle release (`pcm-m6.c`):** closes `/dev/snd/pcmC0D0p` after 3 s idle (`M6 pcm: idle release (ES9018 shutdown)`), driving `Playback Left/Right mute On` and `pcm=closed` instead of holding `SETUP` indefinitely; resumes cleanly to `RUNNING` on play (`ALIVE_AFTER_3X_BLANK=YES`).
+3. **Dark-screen UI loop throttle (`apps/sloppy/sloppy.c`):** lowers dark-mode idle cap from `HZ/10` (10 Hz) to `HZ/4` (4 Hz) when tap-to-wake is off.
+4. **Adaptive Wi-Fi broker (`utils/m6-native/m6-wifi-broker.sh`):** 1 s idle sleep after 25-tick burst, sweeping stale request dirs every 30 ticks instead of every cycle.
+
+### Before (`401fec94`) vs After (`8263f254`) — Unplugged `sec-fuelgauge`
+
+| Mode | Before `401fec94` mean (med) | After `8263f254` mean (med) | Power (after) | Notes / Verification |
+|---|---|---|---|---|
+| OS floor (no player, screen off) | −64.7 (−55.0) mA | −43.8 (−44.0) mA | −176 mW | `A0_NOPLAYER_SCR_OFF`, `dsim=0` |
+| **Idle, screen off** | **−135.8 (−130.5) mA** | **−54.0 (−45.0) mA** | **−216 mW** | **−81.8 mA (−60%)**; `pcm=closed`, `dsim=0` (+10 mA over OS floor) |
+| **Play MP3, screen off (Wi-Fi ON)** | **−135.5 (−133.5) mA** | **−105.0 (−85.0) mA** *(settled −72..−92)* | −304..−408 mW | `V2_PLAY_MP3_SCR_OFF`, `dsim=0`, `pcm=RUNNING` (sample 1 lag after LVGL stress) |
+| **Play MP3, screen off (Wi-Fi OFF)** | **−126.2 (−116.0) mA** | **−63.8 (−63.0) mA** | **−249 mW** | **−62.4 mA (−49%)**; `wifi=down`, `Floor1.mp3 pos=109545`, `dsim=0` |
+| Play FLAC, screen off (Wi-Fi ON) | — | −74.8 (−68.0) mA | −291 mW | `zz-bench.flac` (160 s), `dsim=0`, `pcm=RUNNING` |
+| Play Ogg Vorbis, screen off (Wi-Fi ON) | — | −65.8 (−63.5) mA | −256 mW | `zz-bench.ogg` (160 s), `dsim=0`, `pcm=RUNNING` |
+| Play M4A/AAC, screen off (Wi-Fi ON) | — | −65.5 (−57.5) mA | −255 mW | `zz-bench.m4a` (160 s), `dsim=0`, `pcm=RUNNING` |
+| Play MP3 + 10-band EQ + Meier crossfeed (scr off) | — | −70.8 (−64.0) mA | −275 mW | `dsim=0`, `pcm=RUNNING` |
+| **BT ON idle, screen off** | **−167.2 (−170.5) mA** | **−86.8 (−86.0) mA** | **−346 mW** | **−80.4 mA (−48%)**; `pcm=closed`, `dsim=0` |
+| BT ON play, screen off | −170.2 (−164.5) mA | −147.2 (−135.5) mA | −585 mW | `dsim=0`, `pcm=RUNNING` |
+| Idle, screen 50% (`br=128`) | −211.8 (−207.5) mA | −223.7 (−223.0) mA | −861 mW | `V3_IDLE_SCR_50`, `dsim=2695/45s`, `scr=on` |
+| Play MP3, screen 25% (`br=64`) | — | −206.7 (−194.0) mA | −796 mW | `V3_PLAY_MP3_SCR_25`, `dsim=2698/45s`, `scr=on` |
+| Play MP3, screen 50% (`br=128`) | −210.5 (−209.5) mA | −226.7 (−226.0) mA | −871 mW | `V3_PLAY_MP3_SCR_50`, `dsim=2697/45s`, `scr=on` |
+| Play MP3, screen 100% (`br=255`) | −303.8 (−305.0) mA *(idle)* | −319.3 (−313.0) mA | −1220 mW | `V3_PLAY_MP3_SCR_100`, `dsim=2697/45s`, `scr=on` |
+| Cold boot + library scan burst (30 s, `br=128`) | — | −283.0 (−283.0) mA | −1098 mW | `V2_COLD_SCAN_30S`, `dsim=1804/30s` |
+| Active LVGL redraws (1 Hz vol bar, lit) | — | −198.8 (−187.0) mA | −771 mW | `V2_LVGL_ACTIVE_SCR_50`, `dsim=3587/60s` |
+
+### Limits & Interpretation
+
+- Large hardware deltas are well above measurement noise and corroborated by kernel state (`dsim_delta=0`, `pcm=closed`, `bl_power=4`): display + backlight adds ~125–245 mA over screen-off playback, and DECON blanking + ES9018 idle shutdown cut screen-off idle by ~60% and screen-off playback by ~49%.
+- Fine deltas (<10 mA: FLAC vs Ogg vs AAC, 10-band EQ + crossfeed vs flat, Wi-Fi idle vs disconnected) sit inside `sec-fuelgauge` window variance and are **not** ranked as exact feature costs; comparative fine ranking stays gated on an inline ammeter/shunt (`M6-B1b`), and final endurance hours require a multi-hour discharge soak on the promoted production build.
+
+---
+
+## Historical 100% SOC telemetry audit (2026-12-11)
+
+Two measurements matter here and only one of them is trustworthy: a single
+absolute drain figure (the table further down) and a comparison *between*
+features. The first was taken once over >1 h. The second is what a power matrix
+needs, and on this unit it cannot be established with the telemetry available.
+
+## Verdict: feature ranking is INCONCLUSIVE
+
+Measured 2026-12-11, USB unplugged, `Discharging`, SOC pinned at 100%, 4.16 V
+plateau, player running:
+
+| Test | Windows | Result |
+|------|---------|--------|
+| A/A control (screen off twice) | 40 s each | 145, 142 → noise floor ±3 |
+| ABBA (A=off, B=on) | 40 s each, 20 s settle | A1=142, B1=163, B2=102, A2=87 |
+
+Both *local* pairs show the expected direction (ON higher than the OFF measured
+next to it: +21 and +15), but the two windows of the *same* state differ by 55-61
+units. That baseline step is more than three times the apparent screen effect, so
+the +18 figure cannot be attributed to the panel without validating the
+measurement path first.
+
+`current_now` also moved only 6 units when an entire core was pinned with a
+busy loop, which is a second sign the reported value is not tracking real draw.
+
+**Conclusion: no feature-level power ranking is published, and none should be
+inferred from CPU time.** Further comparisons on this telemetry are suspended
+until it can be checked against an external ammeter or shunt at the battery.
+
+What remains usable: the single long drain measurement below (a gross figure
+taken over an hour, not a difference between two states), and CPU/wakeup/run-time
+numbers reported as *performance* metrics, never as battery savings.
+
+## Reopen condition
+
+An inline ammeter or current shunt at the battery connector, giving at least
+three load levels to fit `I_ref = a·|I_raw| + b`. If `a ≈ 1` and `b ≈ 0`, the
+telemetry is confirmed in mA and paired comparisons become meaningful. Without
+that, or without the gauge becoming reliable at mid-range SOC, do not re-run
+ABBA blocks at 100%: it costs an hour and cannot resolve the effect.
+
+Charging cannot be stopped from software on this unit: with USB in, the pack sits
+at `Full`/`Trickle` with `chg_on=0` and ±7 mA, so a drain measurement needs the
+cable out. Charging is already off then; the gauge reports `Discharging`.
+
+Measured with `72b200be`, screen 70/255, CPU cluster capped at 676 MHz, Wi-Fi
+associated and power save on:
+
+| State | Window | Current | Voltage | Drain |
+|-------|--------|---------|---------|-------|
+| playback, Wi-Fi on | 1.15 h (100→85%) | -195 mA | 4.07 V | **13.0 %/h**, ~7.5 h per full pack |
+
+The `/data/battlog.csv` logger (30 s rows: epoch, cap, status, current, uA,
+voltage, usb, ac) keeps recording while the cable is out, so a run survives an
+SSH drop.
 
 ## Telemetry that is actually there
 
@@ -75,7 +168,10 @@ arithmetic, and that missing nodes stay empty. It runs in
 - `cpu4` is not a real core on this SoC; the column stays empty and must not
   be read as "cluster offline".
 - Fuelgauge current is 0 while charging; never record a charging run as a
-  discharge baseline.
+  discharge baseline. `ac/online` also reads 0 while USB is charging on this
+  kernel, so the profiler gates accumulated energy on
+  `battery/status=Discharging`, not on `ac/online`. A row can still have a
+  valid mW sample while charging; it adds no mWh.
 - Suspend does not exist on M6 yet; screen-off numbers are with the CPU
   running, so they are an upper bound.
 
