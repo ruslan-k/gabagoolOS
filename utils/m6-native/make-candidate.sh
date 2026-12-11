@@ -31,7 +31,7 @@ commit=$(git -C "$root" rev-parse HEAD)
 dirty=$(git -C "$root" status --porcelain | wc -l)
 [ "$dirty" = 0 ] || { echo "FAIL: working tree is dirty; release identity would be wrong" >&2; exit 1; }
 
-for f in firmware/target/hosted/fiio/fiio_m6/*.c apps/sloppy/sloppy*.c; do
+for f in firmware/target/hosted/fiio/fiio_m6/*.c firmware/target/hosted/fiio/fiio_m6/*.h firmware/common/timefuncs.c apps/sloppy/sloppy*.c apps/sloppy/sloppy*.inc; do
     [ -e "$root/$f" ] || continue
     if [ "$root/$f" -nt "$PLAYER" ]; then
         echo "FAIL: $(basename "$f") is newer than the player; rebuild before packaging" >&2

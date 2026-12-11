@@ -1263,7 +1263,11 @@ static void set_hero(lv_obj_t *body)
     press_motion(h);
     press_sink(h, W - 2 * SL_GUTTER, 160);
     brand_mark(h, &sl_brand_34, 3);
+#if defined(FIIO_M6_LINUX) && !defined(SIMULATOR)
+    lv_obj_t *d = text(h, "FiiO M6 \xc2\xb7 " SL_UPDATE_NAME, &ss_regular_18, SET_HERO_SUB);
+#else
     lv_obj_t *d = text(h, "HiBy R1 \xc2\xb7 " SL_UPDATE_NAME, &ss_regular_18, SET_HERO_SUB);
+#endif
     lv_obj_set_style_text_color(d, lv_color_hex(SET_HERO_SUB), 0);
     lv_obj_set_width(d, lv_pct(100));
     lv_obj_set_style_text_align(d, LV_TEXT_ALIGN_CENTER, 0);
