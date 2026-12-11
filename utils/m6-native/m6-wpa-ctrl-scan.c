@@ -7,10 +7,12 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#include <sys/types.h>
 #include <errno.h>
 static int wpa_talk(const char *cmd, char *out, size_t cap)
 {
-    static const char *const socks[] = { "/run/ws/wlan0", "/run/wpa_supplicant/wlan0", NULL };
+    static const char *const socks[] = { "/run/ws/wlan0", "/run/wpa_supplicant/wlan0",
+                                         "/data/misc/wifi/sockets/wlan0", NULL };
     if (cap < 2) return -1;
     out[0] = '\0';
     int fd = -1;
@@ -46,6 +48,14 @@ int main(int argc, char **argv) {
      * is upper-cased, as wpa_supplicant only accepts upper-case verbs. */
     if (argc < 2) return 2;
     if (strchr(argv[1], '\n')) return 2;
+    /* wpa_supplicant accepts upper-case verbs only; the broker and the player
+     * both spell ops in lower case (that is how wpa_cli callers write them). */
+    {
+        char *sp = argv[1];
+        while (*sp) { if (*sp >= 'a' && *sp <= 'z') *sp = (char)(*sp - 'a' + 'A'); sp++; }
+    }
+    /* Android's supplicant socket is wifi:wifi 0770: connect only as that uid. */
+    if (getuid() == 0) { setgid(1010); if (setuid(1010) < 0) return 3; }
     alarm(3);
     char out[8192];
     int rc = wpa_talk(argv[1], out, sizeof out);

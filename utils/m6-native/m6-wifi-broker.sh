@@ -33,11 +33,31 @@ arg() { # $1=file $2=maxlen -> prints content without trailing newlines, empty o
 # an Android-hosted boot but cannot attach (it is a musl build from the native
 # root, and reports ENOENT for a socket that is there), so existence is not the
 # test -- a real round trip is.
+# The supplicant client.  wpa_cli is not installed in the hosted root (the
+# native tree ships m6-wpa-ctrl-scan instead), so both are tried and the first
+# that answers PING is used.  m6-wpa-ctrl-scan takes the command as argv and
+# prints "CMD=... RC=<n> LEN=<n>" then the reply body, so its second line is
+# what wpa_cli would have printed.
+WPA=""
+wpa_cmd() {
+    case "$WPA" in
+        wpa_cli) wpa_cli -p "$CTRL" -i wlan0 "$@" ;;
+        *)       m6-wpa-ctrl-scan "$*" | sed '1d' ;;
+    esac
+}
 supp_ok() {
-    command -v wpa_cli >/dev/null 2>&1 || return 1
-    # The reply, not the exit status, decides: a missing interpreter still exits
-    # 0 here.  wpa_supplicant answers a bare command with PONG.
-    [ "$(printf 'PING\n' | timeout 2 wpa_cli -p "$CTRL" -i wlan0 2>/dev/null | head -1)" = PONG ]
+    [ -n "$WPA" ] && return 0
+    if command -v wpa_cli >/dev/null 2>&1; then
+        case "$(printf 'PING\n' | timeout 2 wpa_cli -p "$CTRL" -i wlan0 2>/dev/null)" in
+            PONG*) WPA=wpa_cli; return 0 ;;
+        esac
+    fi
+    if command -v m6-wpa-ctrl-scan >/dev/null 2>&1; then
+        case "$(timeout 2 m6-wpa-ctrl-scan PING 2>/dev/null)" in
+            *PONG*) WPA=m6-wpa-ctrl-scan; return 0 ;;
+        esac
+    fi
+    return 1
 }
 
 # wpa_cli status in the shape the player already parses, read from the
@@ -126,16 +146,16 @@ while :; do
             # it (ENOENT on a socket that exists).  Writes still need wpa_cli.
             case "$op" in
                 status|scan_results)
-                    if supp_ok; then wpa_cli -p "$CTRL" -i wlan0 "$@" 2>&1
+                    if supp_ok; then wpa_cmd "$@"
                     else fw_state; fi ;;
                 list_networks)
-                    if supp_ok; then wpa_cli -p "$CTRL" -i wlan0 "$@" 2>&1
+                    if supp_ok; then wpa_cmd "$@"
                     else
                         printf 'network id / ssid / bssid / flags\n'
                         fw_networks
                     fi ;;
                 *)
-                    wpa_cli -p "$CTRL" -i wlan0 "$@" 2>&1 ;;
+                    if supp_ok; then wpa_cmd "$@"; else printf 'FAIL\n'; fi ;;
             esac
         } > "$B/res/.reply.tmp.$$"
         mv -f "$B/res/.reply.tmp.$$" "$B/res/reply"
