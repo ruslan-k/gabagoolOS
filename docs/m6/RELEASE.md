@@ -1,41 +1,45 @@
-# Cutting a stable release
+# Cutting a Release
 
-## Current state: no stable release is cuttable
+## Current state: candidate bundles only (`stable_gate: unverified`)
 
-A stable `vX.Y.Z-m6` needs the install, update, uninstall and rollback legs to
-have passed on hardware. **There is no installer for a stock M6 yet**
-(`docs/m6/INSTALL.md`), so those legs cannot be run and `M6_STABLE_GATE` must
-not be set. Anything packaged without them is a candidate, not a release.
+A stable `vX.Y.Z-m6` tag requires hardware verification of the frozen candidate bundle **plus** hardware-verified clean installation, update, uninstall, and rollback legs on a compatible FiiO M6.
 
-For testers, `make-candidate.sh` packages with the same identity checks and a
-manifest that records `release_status: candidate`, `stable_gate: unverified` and
-each install leg as `blocked`:
+- The self-contained hosted bundle builder (`utils/m6-hosted/build-hosted-bundle.sh`) and transactional rooted-stock installer (`utils/m6-hosted/m6-hosted-install.sh`) are implemented and verified across host fake-ADB + fault-injection tests (`tests/run-hosted-install-test.sh`).
+- However, clean-stock hardware install/recovery has not yet been executed on a clean rooted stock M6 (never wipe the sole working M6 without explicit owner permission), and unrooted stock onboarding remains `BLOCKED_EXTERNAL` (`docs/m6/INSTALL.md`).
+- Therefore, **do not set `M6_STABLE_GATE=verified`** yet, and **never replace assets under an existing published release tag** — every new verified build gets a new immutable version tag.
 
-```sh
-utils/m6-native/make-candidate.sh --player ../m6-arm-active/rockbox.m6 \
-    --version v1.6-m6-candidate
-```
-
-It refuses a stable name, so it cannot be used to sidestep the gate. The host
-test covers both directions: stable names rejected, and the manifest actually
-saying candidate/blocked rather than leaving it to the reader to assume.
-
-## When an installer exists
+## Freezing an immutable hosted candidate bundle
 
 ```sh
-export PATH=<buildroot>/output/host/bin:$PATH
-make -C m6-arm-active -j8
-M6_STABLE_GATE=verified \
-utils/m6-native/make-release.sh --player ../m6-arm-active/rockbox.m6 \
-    --version v1.2.9-m6
+sh utils/m6-hosted/build-hosted-bundle.sh \
+    --version v1.5.1-m6-candidate \
+    --player m6-arm-build/rockbox.m6 \
+    --codecs-dir m6-arm-build/lib/rbcodec/codecs \
+    --cc /path/to/toolchain/bin/arm-buildroot-linux-musleabihf-gcc \
+    --build-dir m6-arm-build \
+    --out dist/hosted
 ```
 
-The script refuses a dirty tree, every `-alpha`/`-beta`/`-rc` name, and a
-stable name unless `M6_STABLE_GATE=verified` is set by the caller. It writes
-`dist/<version>/` with the player, `SHA256SUMS` and a manifest carrying the
-artifact hash, the repository commit at packaging time, the upstream base and
-target, and the release status.
+This refuses a dirty git tree, refuses stale binaries older than source files, refuses any BTstack binary by filename or ELF symbols, compiles `m6-gaba-launch`, `m6-wpa-ctrl-scan`, and `m6-seccomp-wrap` directly from `HEAD`, stages musl runtime libs and all 42 codecs, and emits build-time `PROVENANCE.json`, `MANIFEST.txt`, and `SHA256SUMS`.
 
-Nothing here proves the artifact runs: `M6_STABLE_GATE=verified` is only the
-caller's assertion that the hardware, installation, update/rollback and
-regression gates in `docs/m6/` passed. Do not set it for an untested build.
+## Packaging a single-binary archive bound to build provenance
+
+Keep single-binary outputs in a separate directory (`dist/binary`) from hosted bundles (`dist/hosted`):
+
+```sh
+# Candidate archive (never claims stability)
+sh utils/m6-native/make-candidate.sh \
+    --player m6-arm-build/rockbox.m6 \
+    --provenance dist/hosted/v1.5.1-m6-candidate/PROVENANCE.json \
+    --version v1.5.1-m6-candidate \
+    --out dist/binary
+
+# Stable release archive (ONLY after all hardware, clean-install, update, and recovery gates pass)
+M6_STABLE_GATE=verified sh utils/m6-native/make-release.sh \
+    --player m6-arm-build/rockbox.m6 \
+    --provenance dist/hosted/v1.5.1-m6/PROVENANCE.json \
+    --version v1.5.1-m6 \
+    --out dist/binary
+```
+
+`make-release.sh` refuses a dirty tree, every `-alpha`/`-beta`/`-rc` name, a missing `M6_STABLE_GATE=verified`, a missing `--provenance PROVENANCE.json`, or any mismatch between `PROVENANCE.json` (`source_commit`, `rootfs/opt/gabagool/rockbox.m6`) and `HEAD`/`--player`. Never forge `M6_STABLE_GATE=verified`, `ACCEPTED`, or `RESTORED`.
