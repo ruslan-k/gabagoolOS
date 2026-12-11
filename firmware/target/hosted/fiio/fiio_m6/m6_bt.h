@@ -50,6 +50,12 @@ enum m6_bt_state
     M6_BT_FAILED        /* child exited or the radio refused */
 };
 
+struct m6_bt_scan_entry
+{
+    char mac[18];
+    char name[64];
+};
+
 #ifdef SIMULATOR
 /* The simulator does not compile target/hosted/fiio/fiio_m6/m6_bt.c. */
 static inline bool m6_bt_start(void) { return false; }
@@ -59,6 +65,8 @@ static inline bool m6_bt_disconnect(void) { return false; }
 static inline bool m6_bt_reconnect(void) { return false; }
 static inline bool m6_bt_forget(const char *mac) { (void)mac; return false; }
 static inline bool m6_bt_peer(char out[18]) { if (out) out[0] = '\0'; return false; }
+static inline bool m6_bt_scan_start(void) { return false; }
+static inline int m6_bt_scan_read(struct m6_bt_scan_entry *out, int max) { (void)out; (void)max; return -1; }
 static inline enum m6_bt_state m6_bt_get(void) { return M6_BT_OFF; }
 static inline const char *m6_bt_text(void) { return "Off"; }
 static inline bool m6_bt_poll(void) { return false; }
@@ -85,6 +93,14 @@ bool m6_bt_forget(const char *mac);
 
 /* Read persisted peer MAC into out[18]. Returns true if valid. */
 bool m6_bt_peer(char out[18]);
+
+/* Start a Classic Bluetooth inquiry scan via the running stack (starting the
+ * stack in idle mode first if OFF). Writes results to /usr/data/m6-bt-scan.results. */
+bool m6_bt_scan_start(void);
+
+/* Read discovered devices (MAC + name) from the latest scan results file.
+ * Returns 0..max on success, or -1 if no results file exists yet. */
+int m6_bt_scan_read(struct m6_bt_scan_entry *out, int max);
 
 /* Current state, read without blocking (lock-free, safe from audio thread). */
 enum m6_bt_state m6_bt_get(void);

@@ -30,6 +30,7 @@
 #include <string.h>
 #include <sys/prctl.h>
 #include <sys/stat.h>
+#include <sys/syscall.h>
 #include <sys/sysmacros.h>
 #include <sys/types.h>
 #include <sys/wait.h>
@@ -54,6 +55,12 @@
 #ifndef BT_REQ_DIR
 #define BT_REQ_DIR     "/usr/data/m6-bt-req"
 #endif
+#ifndef BT_SCAN_REQ_PATH
+#define BT_SCAN_REQ_PATH "/usr/data/m6-bt-scan.req"
+#endif
+#ifndef BT_SCAN_RES_PATH
+#define BT_SCAN_RES_PATH "/usr/data/m6-bt-scan.results"
+#endif
 #ifndef BT_HCI_NODE
 #define BT_HCI_NODE    "/dev/scsc_h4_0"
 #endif
@@ -71,6 +78,7 @@ static int bt_last_written_state = -1;
 static int bt_log_fd = -1;
 static off_t bt_log_off = 0;
 static char bt_peer_cached[18];
+static bool bt_atexit_registered;
 
 static enum m6_bt_state bt_load_state(void)
 {
@@ -99,7 +107,7 @@ static bool bt_valid_mac(const char *s)
                 return false;
         }
     }
-    return s[17] == '\0' || s[17] == '\n' || s[17] == '\r' || s[17] == ' ';
+    return s[17] == '\0' || s[17] == '\n' || s[17] == '\r' || s[17] == ' ' || s[17] == '\t';
 }
 
 static void bt_copy_upper_mac(const char *in, char out[18])
@@ -363,14 +371,24 @@ static bool bt_start_locked(void)
     }
     bt_log_off = 0;
 
+    if (!bt_atexit_registered) {
+        bt_atexit_registered = true;
+        atexit(m6_bt_stop);
+    }
+
     int lfd = open(BT_LOG_PATH, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
     char mac[18];
     bool has_peer = bt_read_peer_locked(mac);
 
-    /* Capture parent PID before fork().  Comparing getppid() against parent
-     * (not hardcoded 1) works both under normal init and when the player is
-     * PID 1 inside its own PID namespace. */
+    /* PR_SET_PDEATHSIG fires when the CALLING THREAD exits, not when the
+     * process exits!  When called from a short-lived UI worker pthread
+     * (sl_bt_worker), setting PR_SET_PDEATHSIG kills m6-bt-a2dp 1 ms later
+     * as soon as the pthread returns.  Only set PR_SET_PDEATHSIG on the main
+     * thread (tid == pid); in production m6-gaba-launch runs the player as
+     * PID 1 of its own PID namespace, so the kernel automatically SIGKILLs
+     * all children if the player exits or crashes. */
     pid_t parent = getpid();
+    bool on_main_thread = ((pid_t)syscall(SYS_gettid) == parent);
     pid_t pid = fork();
     if (pid < 0) {
         if (lfd >= 0)
@@ -381,9 +399,11 @@ static bool bt_start_locked(void)
         return false;
     }
     if (pid == 0) {
-        prctl(PR_SET_PDEATHSIG, SIGKILL);
-        if (getppid() != parent)
-            _exit(127);
+        if (on_main_thread) {
+            prctl(PR_SET_PDEATHSIG, SIGKILL);
+            if (getppid() != parent)
+                _exit(127);
+        }
 
         int nfd = open("/dev/null", O_RDONLY);
         if (nfd >= 0) {
@@ -399,8 +419,8 @@ static bool bt_start_locked(void)
         }
 
         /* Keep -l /dev/null so BTstack does not write an unbounded packet log
-         * to /tmp.  Pass the selected peer MAC as positional arg (m6-bt-a2dp
-         * parses argv[1..argc-1] and falls back to /usr/data/m6-bt-peer). */
+         * to /tmp.  Pass the selected peer MAC (or --idle when no peer is
+         * saved so a forgotten speaker is never reconnected by default). */
         char *argv[6];
         int argc = 0;
         argv[argc++] = (char *)BT_STACK_PATH;
@@ -408,6 +428,8 @@ static bool bt_start_locked(void)
         argv[argc++] = (char *)"/dev/null";
         if (has_peer)
             argv[argc++] = mac;
+        else
+            argv[argc++] = (char *)"--idle";
         argv[argc] = NULL;
 
         execv(BT_STACK_PATH, argv);
@@ -499,11 +521,50 @@ bool m6_bt_reconnect(void)
         pthread_mutex_unlock(&bt_mtx);
         return false;
     }
-    if (bt_pid > 0)
+    if (bt_check_child_locked()) {
+        enum m6_bt_state st = bt_load_state();
+        if (st == M6_BT_STARTING || st == M6_BT_CONNECTING || st == M6_BT_STREAMING) {
+            pthread_mutex_unlock(&bt_mtx);
+            return true;
+        }
         bt_stop_locked();
+    }
     bool ok = bt_start_locked();
     pthread_mutex_unlock(&bt_mtx);
     return ok;
+}
+
+static bool bt_scan_remove_locked(const char *mac)
+{
+    if (!mac || !mac[0]) {
+        return unlink(BT_SCAN_RES_PATH) == 0;
+    }
+    FILE *in = fopen(BT_SCAN_RES_PATH, "r");
+    if (!in)
+        return false;
+    char tmp[160];
+    snprintf(tmp, sizeof tmp, "%s.tmp", BT_SCAN_RES_PATH);
+    FILE *out = fopen(tmp, "w");
+    if (!out) {
+        fclose(in);
+        return false;
+    }
+    bool removed = false;
+    char line[256];
+    while (fgets(line, sizeof line, in)) {
+        if (bt_valid_mac(line) && strncasecmp(line, mac, 17) == 0) {
+            removed = true;
+            continue;
+        }
+        fputs(line, out);
+    }
+    fclose(in);
+    fclose(out);
+    if (removed)
+        rename(tmp, BT_SCAN_RES_PATH);
+    else
+        unlink(tmp);
+    return removed;
 }
 
 bool m6_bt_forget(const char *mac)
@@ -518,8 +579,71 @@ bool m6_bt_forget(const char *mac)
         if (bt_pid > 0)
             bt_disconnect_locked();
     }
+    bool scan_rm = bt_scan_remove_locked(mac);
     pthread_mutex_unlock(&bt_mtx);
-    return match;
+    return match || scan_rm;
+}
+
+bool m6_bt_scan_start(void)
+{
+    pthread_mutex_lock(&bt_mtx);
+    unlink(BT_SCAN_RES_PATH);
+    int fd = open(BT_SCAN_REQ_PATH, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0666);
+    if (fd >= 0)
+        close(fd);
+    bool ok;
+    if (bt_check_child_locked()) {
+        ok = (kill(bt_pid, SIGUSR2) == 0);
+    } else {
+        ok = bt_start_locked();
+    }
+    pthread_mutex_unlock(&bt_mtx);
+    return ok;
+}
+
+int m6_bt_scan_read(struct m6_bt_scan_entry *out, int max)
+{
+    if (!out || max <= 0)
+        return 0;
+    FILE *f = fopen(BT_SCAN_RES_PATH, "r");
+    if (!f)
+        return -1;
+    int n = 0;
+    char line[256];
+    while (n < max && fgets(line, sizeof line, f)) {
+        size_t len = strlen(line);
+        while (len > 0 && (line[len - 1] == '\n' || line[len - 1] == '\r'))
+            line[--len] = '\0';
+        if (len < 17 || !bt_valid_mac(line))
+            continue;
+        char mac[18];
+        bt_copy_upper_mac(line, mac);
+        bool dup = false;
+        for (int i = 0; i < n; i++) {
+            if (strcasecmp(out[i].mac, mac) == 0) {
+                dup = true;
+                break;
+            }
+        }
+        if (dup)
+            continue;
+        memcpy(out[n].mac, mac, 18);
+        const char *name = line + 17;
+        while (*name == '\t' || *name == ' ')
+            name++;
+        if (*name) {
+            size_t nlen = strlen(name);
+            if (nlen >= sizeof out[n].name)
+                nlen = sizeof out[n].name - 1;
+            memcpy(out[n].name, name, nlen);
+            out[n].name[nlen] = '\0';
+        } else {
+            memcpy(out[n].name, mac, 18);
+        }
+        n++;
+    }
+    fclose(f);
+    return n;
 }
 
 bool m6_bt_peer(char out[18])

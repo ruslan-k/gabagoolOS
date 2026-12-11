@@ -52,23 +52,22 @@ static const struct hiby_bt_device sl_bt_demo_devices[] = { { "", "", false } };
 #define SL_BT_M6_DEMO_NAMES 1
 static int sl_bt_devices(struct hiby_bt_device *d, int max)
 {
-    struct m6_bt_peers p;
-    /* The stamp is the inquiry's start, and the service sleeps 30 s between scans,
-     * so a fresh result is routinely older than any short TTL. */
-    enum m6_bt_read_result r = m6_bt_read(M6_BT_SNAPSHOT_PATH, &p);
-    sl_log("bt snapshot: reader=%d count=%u", (int)r, p.count);
     char saved[18];
     bool has_saved = m6_bt_peer(saved);
     bool seen_saved = false;
     int n = 0;
-    if (r == M6_BT_OK)
+
+    /* 1. Prefer live Classic GAP inquiry results from m6-bt-a2dp (MAC + real name). */
+    struct m6_bt_scan_entry scan[HIBY_BT_MAX_DEVICES];
+    int cap = max < HIBY_BT_MAX_DEVICES ? max : HIBY_BT_MAX_DEVICES;
+    int ns = m6_bt_scan_read(scan, cap);
+    if (ns >= 0)
     {
-        int cnt = (int)p.count < max ? (int)p.count : max;
-        for (int i = 0; i < cnt; i++)
+        for (int i = 0; i < ns && n < max; i++)
         {
             memset(&d[n], 0, sizeof d[n]);
-            strlcpy(d[n].mac, p.mac[i], sizeof d[n].mac);
-            strlcpy(d[n].name, p.mac[i], sizeof d[n].name);
+            strlcpy(d[n].mac, scan[i].mac, sizeof d[n].mac);
+            strlcpy(d[n].name, scan[i].name[0] ? scan[i].name : scan[i].mac, sizeof d[n].name);
             if (has_saved && strcasecmp(d[n].mac, saved) == 0)
             {
                 d[n].paired = true;
@@ -77,8 +76,31 @@ static int sl_bt_devices(struct hiby_bt_device *d, int max)
             n++;
         }
     }
+    else
+    {
+        /* Fallback to legacy SD snapshot if present. */
+        struct m6_bt_peers p;
+        enum m6_bt_read_result r = m6_bt_read(M6_BT_SNAPSHOT_PATH, &p);
+        if (r == M6_BT_OK)
+        {
+            int cnt = (int)p.count < max ? (int)p.count : max;
+            for (int i = 0; i < cnt; i++)
+            {
+                memset(&d[n], 0, sizeof d[n]);
+                strlcpy(d[n].mac, p.mac[i], sizeof d[n].mac);
+                strlcpy(d[n].name, p.mac[i], sizeof d[n].name);
+                if (has_saved && strcasecmp(d[n].mac, saved) == 0)
+                {
+                    d[n].paired = true;
+                    seen_saved = true;
+                }
+                n++;
+            }
+        }
+    }
+
     /* Always surface the last saved/paired peer so the user can reconnect or
-     * forget it even when no fresh inquiry snapshot is present. */
+     * forget it even when no scan results file is present yet. */
     if (has_saved && !seen_saved && n < max)
     {
         memset(&d[n], 0, sizeof d[n]);
@@ -87,8 +109,6 @@ static int sl_bt_devices(struct hiby_bt_device *d, int max)
         d[n].paired = true;
         n++;
     }
-    if (r != M6_BT_OK && n == 0)
-        return -1; /* snapshot absent during inquiry is not an empty scan */
     return n;
 }
 /* Bluetooth capability, asked of the Bluetooth backend rather than of Wi-Fi.
@@ -179,9 +199,8 @@ static bool sl_bt_last_device(char mac[18]) { mac[0] = '\0'; return false; }
 #endif
 static bool sl_bt_scan_start(void)
 {
-    int fd = open(ROCKBOX_DIR "/sloppy/m6-bt-scan.req", O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_CLOEXEC, 0644);
-    if (fd < 0) return false;
-    close(fd);
+    if (!m6_bt_scan_start())
+        return false;
     sl_bt_request = 1;
     return true;
 }
@@ -664,8 +683,12 @@ static void *sl_bt_worker(void *unused)
         result.count = sl_bt_devices(result.devices, HIBY_BT_MAX_DEVICES);
 #if defined(FIIO_M6_LINUX)
     if (result.count < 0) {
-        result.count = sl_bt_count;
-        memcpy(result.devices, sl_bt_found, (size_t)sl_bt_count * sizeof sl_bt_found[0]);
+        if (result.job == SL_BT_JOB_FORGET) {
+            result.count = 0;
+        } else {
+            result.count = sl_bt_count;
+            memcpy(result.devices, sl_bt_found, (size_t)sl_bt_count * sizeof sl_bt_found[0]);
+        }
     }
 #endif
     if (result.job != SL_BT_JOB_SCAN && result.job != SL_BT_JOB_SCAN_FINISH &&
@@ -862,6 +885,7 @@ static void sl_bt_job_cb(lv_timer_t *timer)
             break;
         case SL_BT_JOB_FORGET:
             if (sl_bt_page_obj) page_bring_back(sl_bt_page_obj);
+            if (result.ok) sl_bt_rc_disarm("forgotten");
             message = result.ok ? "Device forgotten" : "Could not forget device";
             break;
         case SL_BT_JOB_RECONNECT:
@@ -1454,7 +1478,7 @@ static void sl_bt_disconnect_cb(lv_event_t *e)
 static void sl_bt_forget_confirm_cb(lv_event_t *e)
 {
     (void)e;
-    if (sl_bt_busy) return;
+    if (sl_bt_busy) { toast("Bluetooth is busy. Try again in a moment."); return; }
     strlcpy(sl_bt_job_mac, sl_bt_forget_mac, sizeof sl_bt_job_mac);
     sl_bt_begin(SL_BT_JOB_FORGET, "Forgetting device…");
 }
@@ -1508,12 +1532,13 @@ static void sl_bt_scan_cb(lv_event_t *e)
     (void)e;
     if (sl_bt_busy || sl_bt_scanning) return;
 #if defined(FIIO_M6_LINUX)
-    /* The page's own countdown, driven by the root service: a job worker would only
-     * ask the same helper a second time and the MD5 loop never reached the request. */
+    /* Trigger Classic GAP inquiry directly via m6_bt_scan_start() (m6-bt-a2dp
+     * runs gap_inquiry_start(8) = ~10.2 s + remote name lookups and writes
+     * /usr/data/m6-bt-scan.results). */
     if (!sl_bt_scan_start()) { toast_warn("Could not start the scan. Try again."); return; }
+    sl_bt_m6_poll_arm();
     sl_bt_scanning = true;
-    /* the service re-arms at once, then steps back 30 s (SD writers cannot spin the radio) */
-    sl_bt_scan_until = lv_tick_get() + 30000;
+    sl_bt_scan_until = lv_tick_get() + 14000;
     if (!sl_bt_scan_timer) sl_bt_scan_timer = lv_timer_create(sl_bt_scan_tick, 250, NULL);
     lv_timer_reset(sl_bt_scan_timer);
     lv_timer_resume(sl_bt_scan_timer);
@@ -1643,7 +1668,7 @@ static void sl_bt_rebuild(void)
     }
 
     g = set_group(sl_bt_body, "DEVICES");
-    lv_obj_t *scan = set_action(g, LV_SYMBOL_REFRESH, 0x2d7ff0, sl_bt_scanning ? "Looking nearby · 15s left" :
+    lv_obj_t *scan = set_action(g, LV_SYMBOL_REFRESH, 0x2d7ff0, sl_bt_scanning ? "Looking nearby…" :
                                 "Scan for devices", NULL, sl_bt_scanning ? NULL : sl_bt_scan_cb, NULL);
     sl_bt_scan_label = lv_obj_get_child(scan, 0);
     if (sl_bt_scanning && !sl_zune()) lv_obj_add_flag(lv_obj_get_child(scan, 2), LV_OBJ_FLAG_HIDDEN);   /* no chevron while it looks */

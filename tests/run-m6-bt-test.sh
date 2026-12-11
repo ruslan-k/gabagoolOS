@@ -12,19 +12,20 @@ cd "$(dirname "$0")/.."
 TMP=$(mktemp -d "${TMPDIR:-/tmp}/m6-bt-test.XXXXXX")
 trap 'rm -rf "$TMP"' EXIT
 
-# Fake BTstack binary that logs realistic lines, records argv, and handles SIGUSR1.
-cat >"$TMP/fake-bt" <<'EOF'
+# Fake BTstack binary that logs realistic lines, records argv, and handles SIGUSR1/SIGUSR2.
+cat >"$TMP/fake-bt" <<EOF
 #!/bin/sh
-echo "ARGV:$*"
+echo "ARGV:\$*"
 echo "btstack_uart_scsc.c.97: scsc h4 open fd 9"
 echo "BTstack up and running on 22:22:F5:CA:0C:8C."
 echo "b - Create A2DP Source connection to addr 50:5E:5C:2D:4C:02, cid 0x01."
 echo "A2DP Source: Stream started."
 trap 'echo "M6_HANGUP"' USR1
+trap 'printf "11:22:33:44:55:66\tTest Speaker\nAA:BB:CC:DD:EE:FF\tHeadphones\n" > "$TMP/m6-bt-scan.results"; echo "M6_SCAN_DONE count=2"' USR2
 trap 'exit 0' TERM INT
 while :; do
     sleep 1 &
-    wait $! 2>/dev/null || true
+    wait \$! 2>/dev/null || true
 done
 EOF
 chmod +x "$TMP/fake-bt"
@@ -34,10 +35,18 @@ mkdir -p "$TMP/req"
 cat >"$TMP/test_m6_bt.c" <<'EOF'
 #include "m6_bt.h"
 #include <assert.h>
+#include <pthread.h>
 #include <stdio.h>
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
+
+static void *worker_start_bt(void *arg)
+{
+    (void)arg;
+    assert(m6_bt_start() == true);
+    return NULL;
+}
 
 static void wait_state(enum m6_bt_state want)
 {
@@ -60,8 +69,13 @@ int main(void)
     assert(m6_bt_get() == M6_BT_OFF);
     assert(m6_bt_poll() == false);
 
-    /* 2. Start reaches STREAMING without false M6_BT_FAILED on "scsc" line */
-    assert(m6_bt_start() == true);
+    /* 2. Start from a short-lived worker pthread (like sl_bt_worker): child
+     * MUST survive worker thread exit (no PR_SET_PDEATHSIG SIGKILL) and reach
+     * STREAMING without false M6_BT_FAILED on "scsc" line. */
+    pthread_t th;
+    assert(pthread_create(&th, NULL, worker_start_bt, NULL) == 0);
+    assert(pthread_join(th, NULL) == 0);
+    usleep(150000);
     assert(stat(BT_PCM_FIFO, &st) == 0 && S_ISFIFO(st.st_mode));
     wait_state(M6_BT_STREAMING);
     assert(m6_bt_poll() == true);
@@ -86,15 +100,33 @@ int main(void)
     assert(m6_bt_get() == M6_BT_IDLE);
     assert(m6_bt_poll() == true);
 
-    /* 5. Stop kills + reaps child, unlinks FIFO, poll returns false */
+    /* 4b. Scan triggers SIGUSR2 and reads discovered MAC + real names */
+    assert(m6_bt_scan_start() == true);
+    struct m6_bt_scan_entry devs[8];
+    int ndevs = -1;
+    for (int i = 0; i < 40; i++) {
+        ndevs = m6_bt_scan_read(devs, 8);
+        if (ndevs == 2) break;
+        usleep(50000);
+    }
+    assert(ndevs == 2);
+    assert(strcmp(devs[0].mac, "11:22:33:44:55:66") == 0);
+    assert(strcmp(devs[0].name, "Test Speaker") == 0);
+    assert(strcmp(devs[1].mac, "AA:BB:CC:DD:EE:FF") == 0);
+    assert(strcmp(devs[1].name, "Headphones") == 0);
+
+    /* 5. Forget clears both peer file AND matching scan result */
+    assert(m6_bt_forget("AA:BB:CC:DD:EE:FF") == true);
+    assert(m6_bt_peer(peer) == false);
+    ndevs = m6_bt_scan_read(devs, 8);
+    assert(ndevs == 1);
+    assert(strcmp(devs[0].mac, "11:22:33:44:55:66") == 0);
+
+    /* 6. Stop kills + reaps child, unlinks FIFO, poll returns false */
     m6_bt_stop();
     assert(m6_bt_get() == M6_BT_OFF);
     assert(stat(BT_PCM_FIFO, &st) != 0);
     assert(m6_bt_poll() == false);
-
-    /* 6. Forget clears peer file */
-    assert(m6_bt_forget(NULL) == true);
-    assert(m6_bt_peer(peer) == false);
 
     printf("m6-bt-test: ok\n");
     return 0;
@@ -109,6 +141,8 @@ gcc -O2 -Wall -Wextra -Werror -pthread \
     -DBT_STATE_PATH="\"$TMP/m6-bt.state\"" \
     -DBT_PEER_FILE="\"$TMP/m6-bt-peer\"" \
     -DBT_REQ_DIR="\"$TMP/req\"" \
+    -DBT_SCAN_REQ_PATH="\"$TMP/m6-bt-scan.req\"" \
+    -DBT_SCAN_RES_PATH="\"$TMP/m6-bt-scan.results\"" \
     -DBT_HCI_NODE="\"$TMP/fake-hci\"" \
     firmware/target/hosted/fiio/fiio_m6/m6_bt.c \
     "$TMP/test_m6_bt.c" \

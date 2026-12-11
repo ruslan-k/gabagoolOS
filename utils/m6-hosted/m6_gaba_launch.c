@@ -648,16 +648,24 @@ int main(int argc,char **argv) {
         if(mount(NULL,path,NULL,MS_BIND|MS_REMOUNT|MS_RDONLY|MS_NOSUID|MS_NODEV|MS_NOEXEC,NULL)<0)fail("readonly wifi res");
     }
 
-    /* Expose Samsung SCSC HCI node in both production and candidate namespaces
-     * whenever present on the host, so the capless player can run Bluetooth
-     * after cold boot without needing CAP_MKNOD. */
+    /* Expose Samsung SCSC HCI node via bind-mount (preserving real kernel inode:
+     * SCSC driver rejects mknod copies with EACCES) and record its owning gid
+     * (bluetooth=1002) so the capless player can open 0660 bluetooth:bluetooth. */
+    gid_t bt_gid = 0;
+    int have_hci = 0;
     {
         struct stat hci_st;
         if (stat("/dev/scsc_h4_0", &hci_st) == 0 && S_ISCHR(hci_st.st_mode)) {
             char hci_dst[256];
             snprintf(hci_dst, sizeof hci_dst, ROOT "/dev/scsc_h4_0");
-            if (mknod(hci_dst, S_IFCHR | 0600, hci_st.st_rdev) < 0 && errno != EEXIST)
-                fprintf(stderr, "m6-gaba-launch: bt node: %s\n", strerror(errno));
+            int hfd = open(hci_dst, O_WRONLY | O_CREAT | O_CLOEXEC, 0600);
+            if (hfd >= 0) close(hfd);
+            if (mount("/dev/scsc_h4_0", hci_dst, NULL, MS_BIND, NULL) < 0)
+                fprintf(stderr, "m6-gaba-launch: bind bt node: %s\n", strerror(errno));
+            else {
+                have_hci = 1;
+                bt_gid = hci_st.st_gid;
+            }
         }
     }
 
@@ -773,9 +781,12 @@ int main(int argc,char **argv) {
             fail("root read-only");
     }
     if(chroot(ROOT)<0 || chdir("/")<0)fail("chroot");
-    /* Android mounts the SD as 0770 media_rw: keep only that group before capset. */
-    gid_t media_rw=1023;
-    if(setgroups(1,&media_rw)<0)fail("media_rw group");
+    /* Android mounts the SD as 0770 media_rw and /dev/scsc_h4_0 as 0660 bluetooth:
+     * keep only those groups before capset. */
+    gid_t media_rw = 1023;
+    gid_t groups[2] = { media_rw, bt_gid };
+    size_t ngroups = (have_hci && bt_gid != 0 && bt_gid != media_rw) ? 2 : 1;
+    if(setgroups(ngroups, groups)<0)fail("media_rw group");
     /* Player credentials lack supplementary groups on this device; the card's
      * 0770 directories require gid 1023 even after the capability drop. */
     if(setgid(media_rw)<0)fail("setgid media_rw");
@@ -831,9 +842,15 @@ int main(int argc,char **argv) {
             }
         }
         fclose(f);
-        gid_t group;
+        gid_t got_groups[2] = { 0, 0 };
+        int got_ng = getgroups(2, got_groups);
+        int groups_ok = (got_ng == (int)ngroups);
+        for (int gi = 0; groups_ok && gi < got_ng; gi++) {
+            if (got_groups[gi] != media_rw && !(have_hci && got_groups[gi] == bt_gid))
+                groups_ok = 0;
+        }
         if(checked!=2 || getpid()!=1 || getppid()!=0 || prctl(PR_GET_NO_NEW_PRIVS,0,0,0,0)!=1 ||
-           getgroups(1,&group)!=1 || group!=media_rw)fail("namespace/capability/group check");
+           !groups_ok)fail("namespace/capability/group check");
         struct stat st;struct statvfs fs;
         if(stat("/dev/mem",&st)==0 || stat("/dev/mmcblk0",&st)==0)fail("raw device exposed");
         if(statvfs("/sys",&fs)<0 || !(fs.f_flag&ST_RDONLY))fail("sys not readonly");

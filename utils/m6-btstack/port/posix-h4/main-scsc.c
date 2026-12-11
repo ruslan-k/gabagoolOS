@@ -165,8 +165,7 @@ static void packet_handler (uint8_t packet_type, uint16_t channel, uint8_t *pack
                     }
 
                     printf("BTstack up and running on %s.\n", bd_addr_to_str(local_addr));
-                    printf("M6_INQUIRY_START\n"); fflush(stdout);
-                    gap_inquiry_start(10);
+                    fflush(stdout);
                     btstack_strcpy(tlv_db_path, sizeof(tlv_db_path), TLV_DB_PATH_PREFIX);
                     btstack_strcat(tlv_db_path, sizeof(tlv_db_path), bd_addr_to_str_with_delimiter(local_addr, '-'));
                     btstack_strcat(tlv_db_path, sizeof(tlv_db_path), TLV_DB_PATH_POSTFIX);

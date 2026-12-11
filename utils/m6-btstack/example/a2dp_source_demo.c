@@ -168,10 +168,31 @@ static int auto_connected;      /* the supervisor starts us; connect once the ra
 
 static bd_addr_t device_addr;
 static bool scan_active;
-/* The supervisor signals a hang-up from the UI; the handler only sets a
- * flag because BTstack callbacks must not run inside a signal. */
+/* The supervisor signals a hang-up (SIGUSR1) or inquiry scan (SIGUSR2) from
+ * the UI; handlers only set flags because BTstack callbacks must not run
+ * inside a signal. */
 static volatile sig_atomic_t hangup_requested;
+static volatile sig_atomic_t scan_requested;
 static void hangup_signal_handler(int sig);
+static void scan_signal_handler(int sig);
+static bool hci_working;
+static bool ui_scan_active;
+static bool idle_only;
+
+#define M6_SCAN_MAX 16
+#define M6_SCAN_REQ_PATH "/usr/data/m6-bt-scan.req"
+#define M6_SCAN_RES_PATH "/usr/data/m6-bt-scan.results"
+typedef struct {
+    bd_addr_t addr;
+    uint8_t page_scan_repetition_mode;
+    uint16_t clock_offset;
+    char name[64];
+    bool has_name;
+    bool name_queried;
+} m6_scan_dev_t;
+static m6_scan_dev_t m6_scan_devs[M6_SCAN_MAX];
+static int m6_scan_count;
+static int m6_scan_name_queries;
 
 static uint8_t sdp_a2dp_source_service_buffer[150];
 static uint8_t sdp_avrcp_target_service_buffer[200];
@@ -333,6 +354,7 @@ static int a2dp_source_and_avrcp_services_init(void){
     sscanf_bd_addr(device_addr_string, device_addr);
 
     signal(SIGUSR1, hangup_signal_handler);
+    signal(SIGUSR2, scan_signal_handler);
     signal(SIGPIPE, SIG_IGN);
 #ifdef HAVE_BTSTACK_STDIN
     btstack_stdin_setup(stdin_process);
@@ -498,12 +520,14 @@ static int pcm_tap_arm_tries;
 static btstack_timer_source_t pcm_tap_timer;
 
 static void hangup_poll(void);
+static void m6_scan_poll(void);
 
 /* Own timer, not the audio one: the audio timer only starts with a stream, and
- * arming the tap and servicing SIGUSR1 hangup must not wait for a stream. */
+ * arming the tap and servicing SIGUSR1 hangup / SIGUSR2 scan must not wait for a stream. */
 static void pcm_tap_timer_handler(btstack_timer_source_t * timer){
     (void) timer;
     hangup_poll();
+    m6_scan_poll();
     if (pcm_tap_fd < 0 && pcm_tap_arm_tries++ < 60){
         pcm_tap_arm();
     }
@@ -599,6 +623,64 @@ static bool has_peer_address(void){
     return memcmp(device_addr, zero, sizeof(bd_addr_t)) != 0;
 }
 
+static void m6_scan_sanitize_name(char *dst, size_t dst_len, const char *src, int src_len){
+    size_t j = 0;
+    for (int i = 0; i < src_len && j + 1 < dst_len; i++){
+        unsigned char c = (unsigned char)src[i];
+        if (c == '\0') break;
+        dst[j++] = (c < 0x20 || c == '\t') ? ' ' : (char)c;
+    }
+    dst[j] = '\0';
+}
+
+static void m6_scan_write_results(void){
+    char tmp_path[128];
+    snprintf(tmp_path, sizeof tmp_path, "%s.tmp", M6_SCAN_RES_PATH);
+    FILE *f = fopen(tmp_path, "w");
+    if (!f) return;
+    for (int i = 0; i < m6_scan_count; i++){
+        if (m6_scan_devs[i].has_name && m6_scan_devs[i].name[0])
+            fprintf(f, "%s\t%s\n", bd_addr_to_str(m6_scan_devs[i].addr), m6_scan_devs[i].name);
+        else
+            fprintf(f, "%s\n", bd_addr_to_str(m6_scan_devs[i].addr));
+    }
+    fflush(f);
+    fclose(f);
+    rename(tmp_path, M6_SCAN_RES_PATH);
+}
+
+static void m6_scan_next_remote_name(void){
+    if (m6_scan_name_queries < 4){
+        for (int i = 0; i < m6_scan_count; i++){
+            if (!m6_scan_devs[i].has_name && !m6_scan_devs[i].name_queried){
+                m6_scan_devs[i].name_queried = true;
+                m6_scan_name_queries++;
+                gap_remote_name_request(m6_scan_devs[i].addr,
+                                        m6_scan_devs[i].page_scan_repetition_mode,
+                                        (uint16_t)(m6_scan_devs[i].clock_offset | 0x8000u));
+                return;
+            }
+        }
+    }
+    printf("M6_SCAN_DONE count=%d\n", m6_scan_count);
+    fflush(stdout);
+}
+
+static void m6_scan_poll(void){
+    if (!hci_working || ui_scan_active) return;
+    if (!scan_requested && access(M6_SCAN_REQ_PATH, F_OK) != 0) return;
+    scan_requested = 0;
+    unlink(M6_SCAN_REQ_PATH);
+    m6_scan_count = 0;
+    m6_scan_name_queries = 0;
+    ui_scan_active = true;
+    scan_active = false;
+    m6_scan_write_results();
+    printf("M6_SCAN_START\n");
+    fflush(stdout);
+    gap_inquiry_start(6); /* 6 * 1.28s = 7.68s Classic inquiry with EIR */
+}
+
 static void a2dp_source_demo_start_scanning(void){
     printf("Start scanning...\n");
     gap_inquiry_start(A2DP_SOURCE_DEMO_INQUIRY_DURATION_1280MS);
@@ -621,17 +703,21 @@ static void hci_packet_handler(uint8_t packet_type, uint16_t channel, uint8_t *p
     switch (hci_event_packet_get_type(packet)){
         case  BTSTACK_EVENT_STATE:
             if (btstack_event_state_get_state(packet) != HCI_STATE_WORKING) return;
+            hci_working = true;
+            m6_scan_poll();
+            if (ui_scan_active) break;
 #ifndef HAVE_BTSTACK_STDIN
-            a2dp_source_demo_start_scanning();
+            if (!idle_only) a2dp_source_demo_start_scanning();
 #else
             /* Started by the player's supervisor. Connecting here rather than
              * by a timed keystroke on stdin removes the race where 'b' arrived
              * before the controller was ready. */
-            if (!auto_connected) {
+            if (!auto_connected && !idle_only) {
                 auto_connected = 1;
-                printf("M6_AUTO_CONNECT\n"); fflush(stdout);
-                if (has_peer_address()) stdin_process('b');
-                else a2dp_source_demo_start_scanning();
+                if (has_peer_address()) {
+                    printf("M6_AUTO_CONNECT\n"); fflush(stdout);
+                    stdin_process('b');
+                }
             }
 #endif
             break;
@@ -656,14 +742,42 @@ static void hci_packet_handler(uint8_t packet_type, uint16_t channel, uint8_t *p
             if (gap_event_inquiry_result_get_rssi_available(packet)){
                 printf(", rssi %d dBm", (int8_t) gap_event_inquiry_result_get_rssi(packet));
             }
-            if (gap_event_inquiry_result_get_name_available(packet)){
+            {
                 char name_buffer[240];
-                int name_len = gap_event_inquiry_result_get_name_len(packet);
-                memcpy(name_buffer, gap_event_inquiry_result_get_name(packet), name_len);
-                name_buffer[name_len] = 0;
-                printf(", name '%s'", name_buffer);
+                bool got_name = false;
+                if (gap_event_inquiry_result_get_name_available(packet)){
+                    int name_len = gap_event_inquiry_result_get_name_len(packet);
+                    if (name_len > (int)sizeof(name_buffer) - 1) name_len = (int)sizeof(name_buffer) - 1;
+                    memcpy(name_buffer, gap_event_inquiry_result_get_name(packet), (size_t)name_len);
+                    name_buffer[name_len] = 0;
+                    printf(", name '%s'", name_buffer);
+                    got_name = true;
+                }
+                printf("\n");
+                fflush(stdout);
+                if (ui_scan_active){
+                    int idx = -1;
+                    for (int i = 0; i < m6_scan_count; i++){
+                        if (memcmp(m6_scan_devs[i].addr, address, 6) == 0){ idx = i; break; }
+                    }
+                    if (idx < 0 && m6_scan_count < M6_SCAN_MAX){
+                        idx = m6_scan_count++;
+                        memset(&m6_scan_devs[idx], 0, sizeof(m6_scan_devs[idx]));
+                        memcpy(m6_scan_devs[idx].addr, address, 6);
+                    }
+                    if (idx >= 0){
+                        m6_scan_devs[idx].page_scan_repetition_mode = gap_event_inquiry_result_get_page_scan_repetition_mode(packet);
+                        m6_scan_devs[idx].clock_offset = gap_event_inquiry_result_get_clock_offset(packet);
+                        if (got_name){
+                            m6_scan_sanitize_name(m6_scan_devs[idx].name, sizeof(m6_scan_devs[idx].name),
+                                                  name_buffer, (int)strlen(name_buffer));
+                            if (m6_scan_devs[idx].name[0]) m6_scan_devs[idx].has_name = true;
+                        }
+                        m6_scan_write_results();
+                    }
+                    break;
+                }
             }
-            printf("\n");
             if ((cod & bluetooth_speaker_cod) == bluetooth_speaker_cod){
                 memcpy(device_addr, address, 6);
                 printf("Bluetooth speaker detected, trying to connect to %s...\n", bd_addr_to_str(device_addr));
@@ -673,10 +787,31 @@ static void hci_packet_handler(uint8_t packet_type, uint16_t channel, uint8_t *p
             }
             break;
         case GAP_EVENT_INQUIRY_COMPLETE:
+            if (ui_scan_active){
+                ui_scan_active = false;
+                m6_scan_write_results();
+                m6_scan_next_remote_name();
+                break;
+            }
             if (scan_active){
                 printf("No Bluetooth speakers found, scanning again...\n");
                 gap_inquiry_start(A2DP_SOURCE_DEMO_INQUIRY_DURATION_1280MS);
             }
+            break;
+        case HCI_EVENT_REMOTE_NAME_REQUEST_COMPLETE:
+            reverse_bd_addr(&packet[3], address);
+            if (packet[2] == 0){
+                for (int i = 0; i < m6_scan_count; i++){
+                    if (memcmp(m6_scan_devs[i].addr, address, 6) == 0){
+                        m6_scan_sanitize_name(m6_scan_devs[i].name, sizeof(m6_scan_devs[i].name),
+                                              (const char *)&packet[9], 63);
+                        if (m6_scan_devs[i].name[0]) m6_scan_devs[i].has_name = true;
+                        m6_scan_write_results();
+                        break;
+                    }
+                }
+            }
+            m6_scan_next_remote_name();
             break;
         default:
             break;
@@ -1087,6 +1222,7 @@ static void show_usage(void){
 }
 
 static void hangup_signal_handler(int sig){ (void)sig; hangup_requested = 1; }
+static void scan_signal_handler(int sig){ (void)sig; scan_requested = 1; }
 
 static void stdin_process(char cmd){
     uint8_t status = ERROR_CODE_SUCCESS;
@@ -1235,6 +1371,16 @@ static bool is_bd_addr_str(const char *s){
 static char runtime_peer_addr[18];
 
 static void resolve_runtime_peer(int argc, const char * argv[]){
+    /* 0. Explicit idle mode (no saved peer: do not auto-connect to compiled default) */
+    for (int i = 1; i < argc; i++) {
+        if (strcmp(argv[i], "--idle") == 0) {
+            idle_only = true;
+            device_addr_string = "00:00:00:00:00:00";
+            printf("A2DP Source: idle mode (no peer)\n");
+            fflush(stdout);
+            return;
+        }
+    }
     /* 1. Explicit peer MAC on argv (from m6_bt.c supervisor) */
     for (int i = 1; i < argc; i++) {
         if (is_bd_addr_str(argv[i])) {
