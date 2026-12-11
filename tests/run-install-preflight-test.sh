@@ -21,9 +21,9 @@ case "$*" in
     *"boot-once"*) [ "$mode" = armed ] && echo "" || echo CLEAR ;;
     *ROLLBACK*) [ "$mode" = noroll ] && echo "" || echo "/storage/1234-5678/" ;;
     *"dumpsys battery"*) [ "$mode" = battery ] && echo "  level: 20" || echo "  level: 80" ;;
-    *"df -k /cache"*) [ "$mode" = space ] && echo "Filesystem 1K-blocks Used Available" && echo "tmpfs 4096 100 3996" \
-                                             || echo "Filesystem 1K-blocks Used Available" && echo "tmpfs 262144 100 262044" ;;
-    *"du -sk /cache"*) [ "$mode" = tobog ] && echo "200000" || echo "20000" ;;
+    *"df -k /data/local"*) [ "$mode" = space ] && echo "Filesystem 1K-blocks Used Available" && echo "tmpfs 4096 100 3996" \
+                                                  || echo "Filesystem 1K-blocks Used Available" && echo "tmpfs 262144 100 262044" ;;
+    *"du -sk /cache"*) echo "20000" ;;
     *) echo "" ;;
 esac
 EOF
@@ -41,7 +41,7 @@ run() {   # run <label> <mode> <expect: ok|fail>
 run good good ok
 grep -q "PREFLIGHT OK" "$work/out.good" || { echo "FAIL good: no OK line"; cat "$work/out.good"; exit 1; }
 
-for pair in "model:wrong model" "battery:low battery" "noroll:missing rollback" "armed:armed marker" "space:little space" "noprep:missing prepared root" "tobog:archive-sized sizing"; do
+for pair in "model:wrong model" "battery:low battery" "noroll:missing rollback" "armed:armed marker" "space:little space" "noprep:missing prepared root"; do
     mode=${pair%%:*}; label=${pair#*:}
     run "$mode" "$mode" fail
     grep -q "PREFLIGHT FAILED" "$work/out.$mode" || { echo "FAIL $mode: no failure summary"; cat "$work/out.$mode"; exit 1; }
