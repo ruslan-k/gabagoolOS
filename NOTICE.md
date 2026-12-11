@@ -83,6 +83,25 @@ No analytics, no tracking, no accounts with us.
 - The DOOM shareware episode (`doom1.wad`, id Software) ships unmodified in
   the player zip under its shareware terms; it is not part of this source.
 
+## Bluetooth stack (FiiO M6 target only)
+
+The M6's Bluetooth audio path is a prebuilt backend built from
+[BTstack](https://github.com/bluekitchen/btstack) by BlueKitchen GmbH. Only
+its A2DP-source example and the M6's SLink transport glue live in this tree
+(`utils/m6-btstack/`); the library itself is linked, not vendored.
+
+BTstack's licence carries a restriction that a plain BSD grant does not, and
+it applies to this project as well:
+
+> 4. Any redistribution, use, or modification is done solely for personal
+>    benefit and not for any commercial purpose or for monetary gain.
+
+Practically: GabagoolOS for the M6 is a non-commercial, personal project, which
+this permits. Anyone who wants to sell a device or an image built from it must
+not ship this backend and needs their own licence from BlueKitchen. The player
+and the backend are separate binaries, so the backend can be left out of a
+distribution without touching the GPL player.
+
 ## FiiO M6 port
 
 The FiiO M6 target in this repository (native Linux hosted on the stock
