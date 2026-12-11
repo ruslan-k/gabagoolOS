@@ -36,6 +36,7 @@
 #include "panic.h"
 #include "audio.h"
 #include "metadata.h"
+#include "m6_bt.h"
 
 #ifndef SYS_clock_gettime
 #define SYS_clock_gettime 263   /* arm EABI time32; some musl headers hide it */
@@ -226,12 +227,28 @@ static void m6_tap_state(const char *what, long a, long b)
 
 static void m6_pcm_bt_tap(const void *p, size_t len)
 {
+    /* Zero syscalls when Bluetooth is off or failed: never probe or open the
+     * FIFO during wired-only playback, and close any lingering descriptor as
+     * soon as Bluetooth shuts down. */
+    enum m6_bt_state bt = m6_bt_get();
+    if (bt == M6_BT_OFF || bt == M6_BT_FAILED)
+    {
+        if (bt_tap_fd >= 0)
+        {
+            close(bt_tap_fd);
+            bt_tap_fd = -1;
+        }
+        bt_tap_tried = 0;
+        bt_tap_retry_at = 0;
+        return;
+    }
+
     static long calls;
     calls++;
     if (!bt_tap_tried)
     {
         long now = mono_ms();
-        if (now < bt_tap_retry_at) { m6_tap_state("no-fd", calls, 0); return; }
+        if (now < bt_tap_retry_at) return;
         bt_tap_fd = openat(AT_FDCWD, M6_BT_TAP_FIFO, O_WRONLY | O_NONBLOCK | O_CLOEXEC);
         int open_errno = errno;
         /* ENXIO: the FIFO exists but the stack is not reading yet. Retry on a
@@ -241,24 +258,42 @@ static void m6_pcm_bt_tap(const void *p, size_t len)
         if (!bt_tap_tried) bt_tap_retry_at = now + M6_BT_TAP_RETRY_MS;
         m6_tap_state(bt_tap_fd >= 0 ? "opened" : "open-failed", calls, (long)open_errno);
     }
-    if (bt_tap_fd < 0) { m6_tap_state("no-fd", calls, (long)errno); return; }
+    if (bt_tap_fd < 0) return;
 
     sigset_t pipe_set, old_set;
     sigemptyset(&pipe_set);
     sigaddset(&pipe_set, SIGPIPE);
     pthread_sigmask(SIG_BLOCK, &pipe_set, &old_set);
 
-    /* One write per period: a partial write is dropped, never retried, so the
-     * audio thread cannot stall behind a slow reader. A pipe reader drains to
-     * EAGAIN, so EAGAIN means the stack fell behind and the chunk is stale. */
-    ssize_t w = write(bt_tap_fd, p, len);
-    int w_errno = errno;
-    /* EAGAIN is a full pipe, not a dead reader: the stack has no stream yet, so
-     * it holds the FIFO open without draining.  Closing on EAGAIN threw away a
-     * reader that was there the whole time and made the tap flap once a second. */
-    int lost = (w < 0 && (w_errno == EPIPE || w_errno == ENXIO));
-    m6_tap_state(w < 0 ? (w_errno == EAGAIN ? "overrun" : "write-failed") : "wrote",
-                 calls, w < 0 ? (long)w_errno : (long)w);
+    /* Write in atomic PIPE_BUF-bounded, frame-aligned chunks (<= 4096 bytes,
+     * multiple of M6_FRAME_BYTES=4) so a partial write can never split an
+     * S16 stereo frame across the FIFO.  On EAGAIN (pipe full), drop the rest
+     * of this period immediately so the audio thread never stalls. */
+    const uint8_t *src = (const uint8_t *)p;
+    size_t rem = len - (len % M6_FRAME_BYTES);
+    int lost = 0;
+    int w_errno = 0;
+    ssize_t last_w = 0;
+    while (rem > 0)
+    {
+        size_t chunk = rem > 4096 ? 4096 : rem;
+        ssize_t w = write(bt_tap_fd, src, chunk);
+        w_errno = errno;
+        last_w = w;
+        if (w < 0)
+        {
+            if (w_errno == EPIPE || w_errno == ENXIO)
+                lost = 1;
+            break;
+        }
+        if ((size_t)w < chunk)
+            break;
+        src += chunk;
+        rem -= chunk;
+    }
+
+    m6_tap_state(last_w < 0 ? (w_errno == EAGAIN ? "overrun" : "write-failed") : "wrote",
+                 calls, last_w < 0 ? (long)w_errno : (long)len);
 
     if (lost)
     {
@@ -579,8 +614,16 @@ static void *writer_thread(void *arg)
                 unsigned int pos = s.c.control.appl_ptr % buffer_frames;
                 if (n > buffer_frames - pos)
                     n = buffer_frames - pos;
-                memcpy((uint8_t *)ring + (size_t)pos * M6_FRAME_BYTES,
-                       pending_addr, (size_t)n * M6_FRAME_BYTES);
+                /* Mute wired DAC output while an A2DP stream is open so audio
+                 * routes exclusively to Bluetooth, while keeping the ALSA DMA
+                 * clock running at 44.1 kHz.  Disconnecting restores wired
+                 * output on the very next period with no stream restart. */
+                if (m6_bt_get() == M6_BT_STREAMING)
+                    memset((uint8_t *)ring + (size_t)pos * M6_FRAME_BYTES,
+                           0, (size_t)n * M6_FRAME_BYTES);
+                else
+                    memcpy((uint8_t *)ring + (size_t)pos * M6_FRAME_BYTES,
+                           pending_addr, (size_t)n * M6_FRAME_BYTES);
                 pcm_peak_scan(pending_addr, n);
                 {
                     size_t bytes = (size_t)n * M6_FRAME_BYTES;

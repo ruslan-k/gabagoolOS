@@ -126,7 +126,7 @@ typedef struct {
 } a2dp_media_sending_context_t;
 
 static  uint8_t media_sbc_codec_capabilities[] = {
-    (AVDTP_SBC_44100 << 4) | (AVDTP_SBC_48000 << 4) | AVDTP_SBC_STEREO,
+    (AVDTP_SBC_44100 << 4) | AVDTP_SBC_STEREO,
     0xFF,//(AVDTP_SBC_BLOCK_LENGTH_16 << 4) | (AVDTP_SBC_SUBBANDS_8 << 2) | AVDTP_SBC_ALLOCATION_METHOD_LOUDNESS,
     2, 35
 }; 
@@ -371,30 +371,47 @@ static int pcm_tap_arm(void){
 static bool pcm_tap_read(int16_t * pcm_buffer, int bytes){
     if (!pcm_tap_tried) {
         pcm_tap_tried = 1;
-        pcm_tap_fd = open("/usr/data/m6-bt-pcm", O_RDONLY | O_NONBLOCK);
-        if (pcm_tap_fd >= 0) printf("A2DP Source: PCM tap attached (/tmp/m6-bt-pcm)\n");
+        pcm_tap_fd = open("/usr/data/m6-bt-pcm", O_RDWR | O_NONBLOCK | O_CLOEXEC);
+        if (pcm_tap_fd >= 0) printf("A2DP Source: PCM tap attached (/usr/data/m6-bt-pcm)\n");
     }
     if (pcm_tap_fd < 0) return false;
     // Pre-roll: one full chunk first, so we never start mid-sample.
     if (!pcm_tap_preroll) {
         ssize_t got = read(pcm_tap_fd, pcm_buffer, bytes);
-        if (got != bytes) { lseek(pcm_tap_fd, 0, SEEK_CUR); return false; }
+        if (got != bytes) return false;
         pcm_tap_preroll = 1;
         return true;
     }
     ssize_t got = read(pcm_tap_fd, pcm_buffer, bytes);
     if (got == bytes) return true;
     if (got > 0) {
-        // Short read: zero the tail rather than replay stale samples.
-        memset((uint8_t *)pcm_buffer + got, 0, bytes - got);
+        // Short read: keep whole S16 stereo frames (4 bytes) and zero the tail.
+        ssize_t aligned = got & ~((ssize_t)3);
+        memset((uint8_t *)pcm_buffer + aligned, 0, (size_t)(bytes - aligned));
         return true;
     }
     if (got < 0 && errno != EAGAIN) { close(pcm_tap_fd); pcm_tap_fd = -1; pcm_tap_tried = 0; pcm_tap_preroll = 0; }
     return false;
 }
 
+static void pcm_tap_drain(void){
+    if (pcm_tap_fd < 0) return;
+    uint8_t discard[4096];
+    for (int i = 0; i < 64; i++) {
+        if (read(pcm_tap_fd, discard, sizeof discard) <= 0) break;
+    }
+    pcm_tap_preroll = 0;
+}
+
 static void produce_audio(int16_t * pcm_buffer, int num_samples){
-    if (pcm_tap_read(pcm_buffer, num_samples * 2 * (int)sizeof(int16_t))) return;
+    int bytes = num_samples * 2 * (int)sizeof(int16_t);
+    if (pcm_tap_read(pcm_buffer, bytes)) return;
+    /* When running with the player's FIFO attached (or on M6 production),
+     * paused/idle periods must output silence, never a 441 Hz test sine wave. */
+    if (pcm_tap_fd >= 0) {
+        memset(pcm_buffer, 0, (size_t)bytes);
+        return;
+    }
     btstack_audio_generator_generate(&audio_generator_state.generator.base, pcm_buffer, num_samples);
 #ifdef VOLUME_REDUCTION
     int i;
@@ -480,19 +497,17 @@ static int a2dp_demo_fill_sbc_audio_buffer(a2dp_media_sending_context_t * contex
 static int pcm_tap_arm_tries;
 static btstack_timer_source_t pcm_tap_timer;
 
+static void hangup_poll(void);
+
 /* Own timer, not the audio one: the audio timer only starts with a stream, and
- * arming the tap must not wait for a speaker. */
+ * arming the tap and servicing SIGUSR1 hangup must not wait for a stream. */
 static void pcm_tap_timer_handler(btstack_timer_source_t * timer){
     (void) timer;
+    hangup_poll();
     if (pcm_tap_fd < 0 && pcm_tap_arm_tries++ < 60){
         pcm_tap_arm();
-        btstack_run_loop_set_timer(timer, 500);
-    } else if (pcm_tap_fd < 0){
-        printf("A2DP Source: PCM tap not available\n");
-        return;
-    } else {
-        btstack_run_loop_set_timer(timer, 5000);   /* watch for a reader that died */
     }
+    btstack_run_loop_set_timer(timer, 250);
     btstack_run_loop_add_timer(timer);
 }
 
@@ -864,6 +879,7 @@ static void a2dp_source_packet_handler(uint8_t packet_type, uint16_t channel, ui
             }
 
             a2dp_source_configure_audio_source(data_source, current_sample_rate);
+            pcm_tap_drain();
 
             a2dp_demo_timer_start(&media_tracker);
             printf("A2DP Source: Stream started, a2dp_cid 0x%02x, local_seid 0x%02x\n", cid, local_seid);
@@ -1200,11 +1216,59 @@ static void stdin_process(char cmd){
 #endif
 
 
+static bool is_bd_addr_str(const char *s){
+    if (!s) return false;
+    for (int i = 0; i < 17; i++) {
+        char c = s[i];
+        if ((i % 3) == 2) {
+            if (c != ':') return false;
+        } else {
+            bool hex = (c >= '0' && c <= '9') ||
+                       (c >= 'A' && c <= 'F') ||
+                       (c >= 'a' && c <= 'f');
+            if (!hex) return false;
+        }
+    }
+    return s[17] == '\0' || s[17] == '\n' || s[17] == '\r' || s[17] == ' ';
+}
+
+static char runtime_peer_addr[18];
+
+static void resolve_runtime_peer(int argc, const char * argv[]){
+    /* 1. Explicit peer MAC on argv (from m6_bt.c supervisor) */
+    for (int i = 1; i < argc; i++) {
+        if (is_bd_addr_str(argv[i])) {
+            memcpy(runtime_peer_addr, argv[i], 17);
+            runtime_peer_addr[17] = '\0';
+            device_addr_string = runtime_peer_addr;
+            printf("A2DP Source: peer from argv: %s\n", device_addr_string);
+            return;
+        }
+    }
+    /* 2. Persisted peer file written by the UI */
+    int fd = open("/usr/data/m6-bt-peer", O_RDONLY | O_CLOEXEC);
+    if (fd >= 0) {
+        char buf[32];
+        ssize_t n = read(fd, buf, sizeof buf - 1);
+        close(fd);
+        if (n >= 17) {
+            buf[n] = '\0';
+            if (is_bd_addr_str(buf)) {
+                memcpy(runtime_peer_addr, buf, 17);
+                runtime_peer_addr[17] = '\0';
+                device_addr_string = runtime_peer_addr;
+                printf("A2DP Source: peer from file: %s\n", device_addr_string);
+                return;
+            }
+        }
+    }
+    printf("A2DP Source: peer default: %s\n", device_addr_string);
+}
+
 int btstack_main(int argc, const char * argv[]);
 int btstack_main(int argc, const char * argv[]){
-    (void)argc;
-    (void)argv;
-    
+    resolve_runtime_peer(argc, argv);
+
     int err = a2dp_source_and_avrcp_services_init();
     if (err) return err;
     /* The player's PCM tap is armed before the radio: switching Bluetooth on

@@ -5,7 +5,7 @@ set -eu
 
 BTSTACK_DIR=${BTSTACK_DIR:-$HOME/m6-build/btstack}
 PEER=${1:-}
-PREFIX=${CROSS_PREFIX:-$HOME/.hermes/cache/scratch/bootlin/armv7-eabihf--musl--stable-2024.02-1/bin/arm-buildroot-linux-musleabihf-}
+PREFIX=${PREFIX:-/var/home/ruslan/m6-build/output/host/bin/arm-buildroot-linux-musleabihf-}
 HERE=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 
 [ -n "$PEER" ] || { echo "usage: $0 <peer-bd-addr>" >&2; exit 2; }
@@ -15,7 +15,11 @@ echo "BTstack: $BTSTACK_DIR"
 echo "HEAD:    $(git -C "$BTSTACK_DIR" rev-parse --short HEAD 2>/dev/null || echo unknown)"
 echo "peer:    $PEER"
 
-git -C "$BTSTACK_DIR" apply "$HERE/patches/0001-classic-only.patch"
+if git -C "$BTSTACK_DIR" apply --reverse --check "$HERE/patches/0001-classic-only.patch" >/dev/null 2>&1; then
+    echo "patch:   already applied"
+else
+    git -C "$BTSTACK_DIR" apply "$HERE/patches/0001-classic-only.patch"
+fi
 cp "$HERE/platform/posix/btstack_uart_scsc.c" "$BTSTACK_DIR/platform/posix/"
 cp "$HERE/port/posix-h4/main-scsc.c" "$BTSTACK_DIR/port/posix-h4/"
 cp "$HERE/port/posix-h4/btstack_config.h" "$BTSTACK_DIR/port/posix-h4/"

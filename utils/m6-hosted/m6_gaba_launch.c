@@ -654,10 +654,23 @@ int main(int argc,char **argv) {
         if(mount(NULL,path,NULL,MS_BIND|MS_REMOUNT|MS_RDONLY|MS_NOSUID|MS_NODEV|MS_NOEXEC,NULL)<0)fail("readonly wifi res");
     }
 
+    /* Expose Samsung SCSC HCI node in both production and candidate namespaces
+     * whenever present on the host, so the capless player can run Bluetooth
+     * after cold boot without needing CAP_MKNOD. */
+    {
+        struct stat hci_st;
+        if (stat("/dev/scsc_h4_0", &hci_st) == 0 && S_ISCHR(hci_st.st_mode)) {
+            char hci_dst[256];
+            snprintf(hci_dst, sizeof hci_dst, ROOT "/dev/scsc_h4_0");
+            if (mknod(hci_dst, S_IFCHR | 0600, hci_st.st_rdev) < 0 && errno != EEXIST)
+                fprintf(stderr, "m6-gaba-launch: bt node: %s\n", strerror(errno));
+        }
+    }
+
     /* The Bluetooth backend belongs to the install, not to the user's
      * settings: hand the candidate a private copy (read from the real root
-     * before the scratch bind hides it) plus the HCI node, so a test start
-     * cannot touch the installed binary and still reaches the radio. */
+     * before the scratch bind hides it), so a test start cannot touch the
+     * installed binary and still reaches the radio. */
     if(candidate) {
         char src[512], dst[600];
         snprintf(src, sizeof src, ROOT "/usr/data/m6-bt-a2dp");
@@ -674,11 +687,6 @@ int main(int argc,char **argv) {
             } else fprintf(stderr, "candidate bt copy: %s\n", strerror(errno));
             close(in);
         } else fprintf(stderr, "candidate bt source: %s\n", strerror(errno));
-        snprintf(dst, sizeof dst, ROOT "/dev/scsc_h4_0");
-        if (mknod(dst, S_IFCHR | 0666, makedev(246, 0)) < 0 && errno != EEXIST)
-            fprintf(stderr, "candidate bt node: %s\n", strerror(errno));
-        if (mkdir(ROOT "/usr/data/m6-bt-req", 0775) < 0 && errno != EEXIST)
-            fprintf(stderr, "candidate bt req dir: %s\n", strerror(errno));
     }
 
     /* Candidate sessions get their own writable /usr/data: settings, caches and
@@ -695,6 +703,10 @@ int main(int argc,char **argv) {
         snprintf(path, sizeof path, ROOT "/usr/data/tmp");
         directory(path);
     }
+    /* Ensure the Bluetooth request dir exists in the active /usr/data (both
+     * production and candidate after any scratch bind). */
+    if (mkdir(ROOT "/usr/data/m6-bt-req", 0775) < 0 && errno != EEXIST)
+        fprintf(stderr, "m6-gaba-launch: bt req dir: %s\n", strerror(errno));
     /* Test hook: the RAM image mounts the card under the old root, where the
      * chroot hides it; bind it to the path the player expects first. The card
      * must be the real vfat mount: binding usr/data makes statfs() report

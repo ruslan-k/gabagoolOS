@@ -76,7 +76,7 @@
 #include "hci_transport_h4.h"
 #include "hci.h"
 
-#define TLV_DB_PATH_PREFIX "/tmp/btstack_"
+#define TLV_DB_PATH_PREFIX "/usr/data/btstack_"
 #define TLV_DB_PATH_POSTFIX ".tlv"
 static char tlv_db_path[100];
 static bool tlv_reset = false;

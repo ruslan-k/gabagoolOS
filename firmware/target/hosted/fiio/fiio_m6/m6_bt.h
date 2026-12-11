@@ -57,15 +57,33 @@ bool m6_bt_start(void);
 /* Ask the stack to stop and reap it. Safe to call when it is not running. */
 void m6_bt_stop(void);
 
-/* Current state, read without blocking. */
+/* Persist peer MAC (XX:XX:XX:XX:XX:XX) and start/restart the stack targeting
+ * it. Returns false if mac is malformed or stack cannot start. */
+bool m6_bt_connect(const char *mac);
+
+/* Request clean A2DP/AVRCP disconnect (SIGUSR1) while keeping Bluetooth ON. */
+bool m6_bt_disconnect(void);
+
+/* Reconnect to the last persisted peer MAC. Returns false if none saved. */
+bool m6_bt_reconnect(void);
+
+/* Forget persisted peer MAC (disconnecting if currently targeting it). */
+bool m6_bt_forget(const char *mac);
+
+/* Read persisted peer MAC into out[18]. Returns true if valid. */
+bool m6_bt_peer(char out[18]);
+
+/* Current state, read without blocking (lock-free, safe from audio thread). */
 enum m6_bt_state m6_bt_get(void);
 
-/* One line for the UI: "Streaming", "Pairing…", "Radio did not start", or
- * empty when it is off. Never NULL. */
+/* One line for the UI: "Connected", "Connecting...", "On", "Unavailable", or
+ * "Off". Never NULL. */
 const char *m6_bt_text(void);
 
-/* Called from the UI tick: reaps a child that died on its own, so a crashed
- * stack does not look alive forever. */
-void m6_bt_poll(void);
+/* Called from the UI tick: reaps a child that died on its own, drains new log
+ * lines boundedly, and services any request-dir drop. Returns true while
+ * polling must continue; false once OFF and reaped so the UI timer can pause
+ * with zero idle wakeups. */
+bool m6_bt_poll(void);
 
 #endif /* M6_BT_H */

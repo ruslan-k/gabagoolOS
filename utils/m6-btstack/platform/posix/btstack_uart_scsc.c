@@ -4,6 +4,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
 
@@ -26,7 +27,12 @@ static uint16_t rx_len;
 
 static void log_block(const char *tag, const uint8_t *b, uint16_t n)
 {
-    if (!n) return;
+    static int trace = -1;
+    if (trace < 0) {
+        const char *e = getenv("M6_BT_SCSC_TRACE");
+        trace = (e && e[0] == '1') ? 1 : 0;
+    }
+    if (!trace || !n) return;
     char line[3 * 32 + 8];
     int o = 0;
     for (uint16_t i = 0; i < n && i < 32; i++) o += snprintf(line + o, sizeof line - o, "%02x", b[i]);

@@ -19,6 +19,7 @@ for t in \
     tests/run-ota-guard-test.sh \
     tests/run-install-preflight-test.sh \
     tests/run-m6-update-test.sh \
+    tests/run-m6-bt-test.sh \
     apps/sloppy/tests/run-meta-origyear-test.sh \
     tests/run-power-profile-test.sh \
     tests/run-volume-mapping-test.sh \

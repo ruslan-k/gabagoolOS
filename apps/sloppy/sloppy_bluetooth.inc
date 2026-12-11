@@ -55,9 +55,38 @@ static int sl_bt_devices(struct hiby_bt_device *d, int max)
      * so a fresh result is routinely older than any short TTL. */
     enum m6_bt_read_result r = m6_bt_read(M6_BT_SNAPSHOT_PATH, &p);
     sl_log("bt snapshot: reader=%d count=%u", (int)r, p.count);
-    if (r != M6_BT_OK) return -1; /* snapshot absent during inquiry is not an empty scan */
-    int n = (int)p.count < max ? (int)p.count : max;
-    for (int i = 0; i < n; i++) { memset(&d[i], 0, sizeof d[i]); strlcpy(d[i].mac, p.mac[i], sizeof d[i].mac); strlcpy(d[i].name, p.mac[i], sizeof d[i].name); }
+    char saved[18];
+    bool has_saved = m6_bt_peer(saved);
+    bool seen_saved = false;
+    int n = 0;
+    if (r == M6_BT_OK)
+    {
+        int cnt = (int)p.count < max ? (int)p.count : max;
+        for (int i = 0; i < cnt; i++)
+        {
+            memset(&d[n], 0, sizeof d[n]);
+            strlcpy(d[n].mac, p.mac[i], sizeof d[n].mac);
+            strlcpy(d[n].name, p.mac[i], sizeof d[n].name);
+            if (has_saved && strcasecmp(d[n].mac, saved) == 0)
+            {
+                d[n].paired = true;
+                seen_saved = true;
+            }
+            n++;
+        }
+    }
+    /* Always surface the last saved/paired peer so the user can reconnect or
+     * forget it even when no fresh inquiry snapshot is present. */
+    if (has_saved && !seen_saved && n < max)
+    {
+        memset(&d[n], 0, sizeof d[n]);
+        strlcpy(d[n].mac, saved, sizeof d[n].mac);
+        strlcpy(d[n].name, saved, sizeof d[n].name);
+        d[n].paired = true;
+        n++;
+    }
+    if (r != M6_BT_OK && n == 0)
+        return -1; /* snapshot absent during inquiry is not an empty scan */
     return n;
 }
 /* Bluetooth capability, asked of the Bluetooth backend rather than of Wi-Fi.
@@ -76,73 +105,50 @@ static bool sl_bt_supported(void)
 #endif
 }
 #if defined(FIIO_M6_LINUX)
-/* Reaping a dead child is cheap and belongs on the UI timer: doing it in the
- * power handler would leave it unreaped until the user touched the switch. */
+static lv_timer_t *sl_bt_m6_timer;
+static int sl_bt_m6_last_st = -1;
+static void sl_bt_refresh_soon(void);
+/* Poll the supervisor only while Bluetooth is active; pause immediately once
+ * OFF and reaped so OFF state generates zero wakeups.  Runs on LVGL thread. */
 static void sl_bt_m6_poll_cb(lv_timer_t *timer)
 {
-    (void)timer;
-    m6_bt_poll();
+    bool active = m6_bt_poll();
+    int st = (int)m6_bt_get();
+    if (st != sl_bt_m6_last_st)
+    {
+        sl_bt_m6_last_st = st;
+        sl_bt_refresh_soon();
+    }
+    if (!active)
+        lv_timer_pause(timer);
 }
 static void sl_bt_m6_poll_arm(void)
 {
-    static lv_timer_t *timer;
-    if (!timer)
-        timer = lv_timer_create(sl_bt_m6_poll_cb, 500, NULL);
-}
-/* The stack is one A2DP source. A peer is connected by the "01" file in the
- * shared BT directory (the supervisor writes it once the user picked one);
- * any m6-bt-req/command file tells it to go, 02 tells it to hang up. */
-static void sl_bt_m6_req(const char *name)
-{
-    /* Rockbox's open() rewrites paths, so the request goes to the kernel directly. */
-    int fd = openat(AT_FDCWD, "/usr/data/m6-bt-req/01", O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0666);
-    (void)name;
-    if (fd >= 0)
-        close(fd);
+    if (!sl_bt_m6_timer)
+        sl_bt_m6_timer = lv_timer_create(sl_bt_m6_poll_cb, 500, NULL);
+    else
+        lv_timer_resume(sl_bt_m6_timer);
 }
 static bool sl_bt_power(bool on)
 {
     if (on)
-    {
-        sl_bt_m6_poll_arm();
         return m6_bt_start();
-    }
     m6_bt_stop();
     return true;
 }
-/* The stack pairs with whatever BT_PEER_FILE names, so the pick has to reach
- * that file before the request: a button that always said "01" was the same
- * device every time, whatever the list showed. Rockbox's open() rewrites
- * paths, hence openat. */
-#include <fcntl.h>                       /* AT_FDCWD: sloppy.c includes this later */
-static void sl_bt_m6_peer(const char *mac)
+static bool sl_bt_connect(const struct hiby_bt_device *d)
 {
-    if (!mac || strlen(mac) != 17 || mac[2] != ':' || mac[5] != ':')
-        return;                          /* not a MAC: leave the old peer alone */
-    int fd = openat(AT_FDCWD, "/usr/data/m6-bt-peer",
-                    O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
-    if (fd < 0)
-        return;
-    if (write(fd, mac, 17) != 17)
-        (void)0;                         /* a short write only costs a re-pick */
-    close(fd);
+    if (!d || !d->mac[0])
+        return false;
+    return m6_bt_connect(d->mac);
 }
-static int sl_bt_connect(const struct hiby_bt_device *d)
+static bool sl_bt_disconnect(void)
 {
-    if (d)
-        sl_bt_m6_peer(d->mac);
-    sl_bt_m6_req("01");
-    return 0;
-}
-static int sl_bt_disconnect(void)
-{
-    sl_bt_m6_req("02");
-    return 0;
+    return m6_bt_disconnect();
 }
 static int sl_bt_reconnect(void)
 {
-    sl_bt_m6_req("01");
-    return 1;
+    return m6_bt_reconnect() ? 1 : 0;
 }
 static void sl_bt_status(struct hiby_bt_status *s)
 {
@@ -150,11 +156,25 @@ static void sl_bt_status(struct hiby_bt_status *s)
     enum m6_bt_state st = m6_bt_get();
     s->enabled = st != M6_BT_OFF && st != M6_BT_FAILED;
     s->connected = s->routed = st == M6_BT_STREAMING;
+    if (s->enabled)
+    {
+        char mac[18];
+        if (m6_bt_peer(mac))
+        {
+            strlcpy(s->mac, mac, sizeof s->mac);
+            strlcpy(s->name, mac, sizeof s->name);
+        }
+        if (s->connected)
+            strlcpy(s->codec, "SBC", sizeof s->codec);
+    }
 }
+static bool sl_bt_forget(const char *mac) { return m6_bt_forget(mac); }
+static bool sl_bt_last_device(char mac[18]) { return m6_bt_peer(mac); }
 #else
 static bool sl_bt_power(bool on) { return on; }
-#endif
 static bool sl_bt_forget(const char *mac) { (void)mac; return false; }
+static bool sl_bt_last_device(char mac[18]) { mac[0] = '\0'; return false; }
+#endif
 static bool sl_bt_scan_start(void)
 {
     int fd = open(ROCKBOX_DIR "/sloppy/m6-bt-scan.req", O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_CLOEXEC, 0644);
@@ -173,7 +193,6 @@ static bool sl_bt_rename(const char *mac, const char *name) { (void)mac; (void)n
 static bool sl_bt_pair_question(struct hiby_bt_ask *a) { memset(a, 0, sizeof *a); return false; }
 static void sl_bt_pair_answer(unsigned serial, bool yes, const char *code) { (void)serial; (void)yes; (void)code; }
 static int sl_bt_last_error(void) { return sl_bt_demo_err; }
-static bool sl_bt_last_device(char mac[18]) { mac[0] = '\0'; return false; }
 static int sl_bt_sbc_quality(void) { return sl_bt_demo_sbc; }
 static bool sl_bt_set_sbc_quality(int q) { (void)q; return false; }
 static bool sl_bt_suspended_now(void) { return sl_bt_demo_suspended; }
@@ -409,7 +428,10 @@ static const char *sl_bt_routed_mac(void)
     const char *hiby_pcm_get_bt_mac(void);
     return hiby_pcm_get_bt_mac();
 #elif defined(FIIO_M6_LINUX)
-    return NULL;                         /* nothing is routed: the M6 only lists */
+    static char m6_routed_mac[18];
+    if (m6_bt_get() == M6_BT_STREAMING && m6_bt_peer(m6_routed_mac))
+        return m6_routed_mac;
+    return NULL;
 #else
     return sl_bt_demo_on && sl_bt_demo_index >= 0 ? sl_bt_demo_devices[sl_bt_demo_index].mac : NULL;
 #endif
@@ -597,7 +619,7 @@ static bool sl_bt_job_done;
 /* workers still running, a let-go one included: it ends on its own
  * deadlines, and a quiet look is never stacked on top of it */
 static volatile int sl_bt_workers;
-#if defined(HIBY_LINUX) && !defined(SIMULATOR)
+#if (defined(HIBY_LINUX) || defined(FIIO_M6_LINUX)) && !defined(SIMULATOR)
 static pthread_mutex_t sl_bt_job_lock = PTHREAD_MUTEX_INITIALIZER;
 #endif
 
@@ -647,7 +669,7 @@ static void *sl_bt_worker(void *unused)
     if (result.job != SL_BT_JOB_SCAN && result.job != SL_BT_JOB_SCAN_FINISH &&
         result.state.connected)
         result.codec_count = sl_bt_codecs(result.state.mac, result.codecs, 8);
-#if defined(HIBY_LINUX) && !defined(SIMULATOR)
+#if (defined(HIBY_LINUX) || defined(FIIO_M6_LINUX)) && !defined(SIMULATOR)
     pthread_mutex_lock(&sl_bt_job_lock);
 #endif
     if (result.gen == sl_bt_job_gen)     /* let go by the watchdog: nobody waits for it now */
@@ -655,7 +677,7 @@ static void *sl_bt_worker(void *unused)
         sl_bt_result = result;
         sl_bt_job_done = true;
     }
-#if defined(HIBY_LINUX) && !defined(SIMULATOR)
+#if (defined(HIBY_LINUX) || defined(FIIO_M6_LINUX)) && !defined(SIMULATOR)
     pthread_mutex_unlock(&sl_bt_job_lock);
 #endif
     __sync_fetch_and_sub(&sl_bt_workers, 1);
@@ -730,12 +752,12 @@ static void sl_bt_job_cb(lv_timer_t *timer)
     sl_bt_demo_step();                   /* the simulator's stack, as slow or stuck as asked */
 #endif
     sl_bt_ask_poll();                    /* a passkey or PIN: its page */
-#if defined(HIBY_LINUX) && !defined(SIMULATOR)
+#if (defined(HIBY_LINUX) || defined(FIIO_M6_LINUX)) && !defined(SIMULATOR)
     pthread_mutex_lock(&sl_bt_job_lock);
 #endif
     bool done = sl_bt_job_done;
     if (done) { result = sl_bt_result; sl_bt_job_done = false; }
-#if defined(HIBY_LINUX) && !defined(SIMULATOR)
+#if (defined(HIBY_LINUX) || defined(FIIO_M6_LINUX)) && !defined(SIMULATOR)
     pthread_mutex_unlock(&sl_bt_job_lock);
 #endif
     if (!done)
@@ -754,7 +776,7 @@ static void sl_bt_job_cb(lv_timer_t *timer)
             sl_bt_known = false;
             sl_bt_silent_arm(sl_bt_silent);
             sl_bt_silent = true;
-#if !(defined(HIBY_LINUX) && !defined(SIMULATOR))
+#if !(defined(HIBY_LINUX) && !defined(SIMULATOR)) && !(defined(FIIO_M6_LINUX) && !defined(SIMULATOR))
             __sync_fetch_and_sub(&sl_bt_workers, 1);   /* the simulator's stuck stack ends with its let-go */
 #endif
             lv_timer_pause(timer);
@@ -947,7 +969,14 @@ static void sl_bt_begin(int job, const char *message)
     if (sl_bt_busy_label && job != SL_BT_JOB_REFRESH && message[0]) lv_label_set_text(sl_bt_busy_label, message);
     if (sl_bt_switch) lv_obj_add_state(sl_bt_switch, LV_STATE_DISABLED);
     __sync_fetch_and_add(&sl_bt_workers, 1);
-#if defined(HIBY_LINUX) && !defined(SIMULATOR)
+#if defined(FIIO_M6_LINUX)
+    /* Arm supervisor polling on the LVGL thread whenever BT starts/connects. */
+    if ((job == SL_BT_JOB_POWER && sl_bt_job_power) ||
+        job == SL_BT_JOB_CONNECT || job == SL_BT_JOB_RECONNECT ||
+        job == SL_BT_JOB_DISCONNECT)
+        sl_bt_m6_poll_arm();
+#endif
+#if (defined(HIBY_LINUX) || defined(FIIO_M6_LINUX)) && !defined(SIMULATOR)
     pthread_t thread;
     if (pthread_create(&thread, NULL, sl_bt_worker, NULL) == 0)
         pthread_detach(thread);
@@ -960,7 +989,7 @@ static void sl_bt_begin(int job, const char *message)
         return;
     }
 #elif defined(FIIO_M6_LINUX)
-    /* the scan job has no stack to wait on: the snapshot is read by sl_bt_worker */
+    /* M6 simulator build: run synchronously. */
     sl_bt_worker(NULL);
 #else
     /* the simulator's stack answers at once, unless the harness made it
@@ -1633,7 +1662,7 @@ static void sl_bt_rebuild(void)
                                        failed ? sl_bt_err_short(sl_bt_err_code) :
                                        sl_bt_found[i].paired ? "Paired · tap to connect" :
 #if defined(FIIO_M6_LINUX)
-                                       "Last found · pairing unavailable", NULL, (void *)(intptr_t)i);
+                                       "Nearby · tap to connect", sl_bt_device_cb, (void *)(intptr_t)i);
 #else
                                        "Nearby · tap to pair", sl_bt_device_cb, (void *)(intptr_t)i);
 #endif
@@ -1656,6 +1685,7 @@ static void sl_bt_rebuild(void)
                       current ? NULL : sl_bt_codec_cb, (void *)(intptr_t)i);
         }
     }
+#if !defined(FIIO_M6_LINUX)
     g = set_group(sl_bt_body, "THIS PLAYER");
     set_action(g, LV_SYMBOL_EDIT, 0xf0602f, "Name", sl_bt_shown_player_name(), sl_bt_player_name_cb, NULL);
     set_action(g, LV_SYMBOL_AUDIO, 0x2d7ff0, "SBC quality", sl_bt_sbc_names[sl_bt_sbc_quality() % 3], sl_bt_sbc_page, NULL);
@@ -1663,6 +1693,7 @@ static void sl_bt_rebuild(void)
     set_link_sub(g, LV_SYMBOL_DOWNLOAD, 0x8b6fd6, "Receive from phone",
                  sl_btrx_on ? "Receiving · tap to open" : "Play your phone through this player", sl_btrx_on ? "On" : NULL,
                  sl_btrx_card_cb, NULL);
+#endif
     lv_obj_update_layout(sl_bt_body);
     lv_obj_scroll_to_y(sl_bt_body, previous_scroll, LV_ANIM_OFF);
 }
