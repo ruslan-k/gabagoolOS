@@ -13,6 +13,7 @@
 #include <linux/fb.h>
 #include <linux/input.h>
 #include <poll.h>
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -26,7 +27,8 @@
 #define BYTES (W*H*4)
 struct surface { int fd, handle, fence; uint8_t *pixels; struct m6_dirty dirty; };
 struct m6_display {
-    int ion, fb, active, failed;
+    pthread_mutex_t lock;
+    int ion, fb, active, failed, blanked;
     unsigned frames, retired;
     uint8_t *shadow;
     struct surface s[2];
@@ -105,6 +107,7 @@ static int retire_locked(struct surface *s) {
 
 int m6_display_close(struct m6_display *d) {
     if(!d)return 0;
+    pthread_mutex_lock(&d->lock);
     if(d->frames) {
         struct m6_win_config_data off;memset(&off,0,sizeof off);off.fence=off.fd_odma=-1;
         if(ioctl(d->fb,M6_IOCTL_WIN_CONFIG,&off)<0) {perror("M6 disable");d->failed=1;}
@@ -127,6 +130,8 @@ int m6_display_close(struct m6_display *d) {
     if(d->ion>=0)close(d->ion);
     fprintf(stderr,"M6_DISPLAY_CLOSED frames=%u retired=%u failed=%d\n",d->frames,d->retired,d->failed);
     int result=d->failed?-1:0;
+    pthread_mutex_unlock(&d->lock);
+    pthread_mutex_destroy(&d->lock);
     free(d->shadow);free(d);
     return result;
 }
@@ -284,6 +289,7 @@ static int capture_write(const uint8_t *p, size_t n) {
 
 struct m6_display *m6_display_open(void) {
     struct m6_display *d=calloc(1,sizeof *d);if(!d)return NULL;
+    pthread_mutex_init(&d->lock,NULL);
     d->ion=d->fb=d->active=-1;
     for(int i=0;i<2;i++) {d->s[i].fd=d->s[i].fence=-1;d->s[i].pixels=MAP_FAILED;d->s[i].dirty=(struct m6_dirty){0,0,W-1,H-1};}
     d->shadow=calloc(1,BYTES);
@@ -316,20 +322,60 @@ int m6_display_update(struct m6_display *d, unsigned x, unsigned y,
        (height>1 && stride_pixels>(SIZE_MAX/sizeof(uint16_t)-width)/(height-1))) {
         errno=EINVAL;return -1;
     }
-    if(d->failed){errno=EIO;return -1;}
+    pthread_mutex_lock(&d->lock);
+    if(d->failed){pthread_mutex_unlock(&d->lock);errno=EIO;return -1;}
     for(unsigned row=0;row<height;row++)
         for(unsigned col=0;col<width;col++)
             m6_rgb565_rgba(pixels[row*stride_pixels+col],
                            d->shadow+((y+row)*W+x+col)*4);
     for(int i=0;i<2;i++)
         m6_dirty_add(&d->s[i].dirty,x,y,x+width-1,y+height-1);
+    pthread_mutex_unlock(&d->lock);
     return 0;
+}
+
+int m6_display_blank(struct m6_display *d, int blank) {
+    if (!d) { errno = EINVAL; return -1; }
+    int rc = 0, saved_errno = 0;
+    pthread_mutex_lock(&d->lock);
+    if (d->failed) { saved_errno = EIO; rc = -1; goto out; }
+    int want = blank ? 1 : 0;
+    if (want == d->blanked) goto out;
+    if (want) {
+        /* Active surface's release fence only signals once replaced or blanked,
+         * so blank DECON first instead of stalling 2 s in retire(). */
+        if (ioctl(d->fb, FBIOBLANK, FB_BLANK_POWERDOWN) < 0) {
+            saved_errno = errno; rc = -1; goto out;
+        }
+        for (int i = 0; i < 2; i++) {
+            if (d->s[i].fence >= 0) {
+                close(d->s[i].fence);
+                d->s[i].fence = -1;
+                ++d->retired;
+            }
+        }
+        d->blanked = 1;
+        goto out;
+    }
+    if (ioctl(d->fb, FBIOBLANK, FB_BLANK_UNBLANK) < 0) {
+        saved_errno = errno; rc = -1; goto out;
+    }
+    d->blanked = 0;
+    for (int i = 0; i < 2; i++)
+        m6_dirty_add(&d->s[i].dirty, 0, 0, W - 1, H - 1);
+    if (d->frames && present(d) < 0) { d->failed = 1; saved_errno = errno; rc = -1; }
+out:
+    pthread_mutex_unlock(&d->lock);
+    if (rc < 0) errno = saved_errno;
+    return rc;
 }
 
 int m6_display_present(struct m6_display *d) {
     if(!d){errno=EINVAL;return -1;}
-    if(d->failed){errno=EIO;return -1;}
-    if(present(d)<0){d->failed=1;return -1;}
+    pthread_mutex_lock(&d->lock);
+    if(d->failed){pthread_mutex_unlock(&d->lock);errno=EIO;return -1;}
+    if(d->blanked){pthread_mutex_unlock(&d->lock);return 0;}
+    if(present(d)<0){int e=errno;d->failed=1;pthread_mutex_unlock(&d->lock);errno=e;return -1;}
     /* A frame the driver refused (EBUSY during a surface swap) must not
        swallow a command the host already left on the pipe. */
     int pending_shot = m6_shot == 2;
@@ -337,5 +383,6 @@ int m6_display_present(struct m6_display *d) {
         if (!pending_shot) m6_shot = 0;
         capture_write(d->shadow, BYTES);
     }
+    pthread_mutex_unlock(&d->lock);
     return 0;
 }

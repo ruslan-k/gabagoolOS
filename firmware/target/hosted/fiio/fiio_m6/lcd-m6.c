@@ -36,7 +36,21 @@ void lcd_init_device(void)
         fprintf(stderr, "M6: ION/DECON display unavailable; refusing to start\n");
         exit(EXIT_FAILURE);
     }
+#ifdef HAVE_LCD_ENABLE
+    lcd_set_active(true);
+#endif
 }
+
+#ifdef HAVE_LCD_ENABLE
+void lcd_enable(bool on)
+{
+    struct m6_display *d = display;
+    if (!d)
+        return;
+    if (m6_display_blank(d, !on) == 0)
+        lcd_set_active(on);
+}
+#endif
 
 #ifdef HAVE_LCD_SHUTDOWN
 void lcd_shutdown(void) { display_close(); }

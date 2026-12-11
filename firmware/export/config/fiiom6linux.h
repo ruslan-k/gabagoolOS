@@ -65,6 +65,11 @@
 
 /* M6 uses ES9018Q2C, not the M3K's /dev/ak4376 codec. */
 #define HAVE_FIIO_M6_CODEC
+#ifndef SIMULATOR
+/* Blank /dev/graphics/fb0 (FB_BLANK_POWERDOWN) when backlight turns off so
+ * Exynos DECON releases pm_stay_awake and MIPI-DSI stops 60 Hz scanout. */
+#define HAVE_LCD_ENABLE
+#endif
 #define BATTERY_CAPACITY_DEFAULT 1200 /* provisional; do not use as safety threshold */
 #define BATTERY_CAPACITY_MIN 1200
 #define BATTERY_CAPACITY_MAX 1200

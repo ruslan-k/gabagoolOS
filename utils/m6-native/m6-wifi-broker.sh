@@ -149,14 +149,22 @@ fw_networks() {
     rm -f "$B/.nets.$$"
 }
 
+# Adaptive polling: fast 200 ms response during startup and 5 s after any
+# request, 1 s sleep + periodic sweep when idle (avoids 10 forks/s idle load).
+burst=25
+sweep_tick=30
 while :; do
-    # Sweep abandoned request dirs and incomplete .tmp.* staging dirs older than 60 s.
-    now=$(date +%s)
-    for d in "$B"/req/* "$B"/req/.tmp.*; do
-        [ -d "$d" ] || continue
-        t=$(stat -c %Y "$d" 2>/dev/null) || continue
-        [ $((now - t)) -gt 60 ] && rm -rf "$d"
-    done
+    sweep_tick=$((sweep_tick + 1))
+    if [ "$sweep_tick" -ge 30 ]; then
+        sweep_tick=0
+        # Sweep abandoned request dirs and incomplete .tmp.* staging dirs older than 60 s.
+        now=$(date +%s)
+        for d in "$B"/req/* "$B"/req/.tmp.*; do
+            [ -d "$d" ] || continue
+            t=$(stat -c %Y "$d" 2>/dev/null) || continue
+            [ $((now - t)) -gt 60 ] && rm -rf "$d"
+        done
+    fi
     handled=0
     for p in "$B"/req/*; do
         [ -d "$p" ] || continue
@@ -168,6 +176,7 @@ while :; do
         claim="$B/.claim.$id.$$"
         mv "$p" "$claim" 2>/dev/null || continue
         handled=1
+        burst=25
         a2=$(arg "$claim/a2" 160)
         a3=$(arg "$claim/a3" 160)
         a4=$(arg "$claim/a4" 512)
@@ -219,5 +228,12 @@ while :; do
         esac
         a2=""; a3=""; a4=""
     done
-    [ "$handled" = 1 ] || sleep_short
+    if [ "$handled" = 0 ]; then
+        if [ "$burst" -gt 0 ]; then
+            burst=$((burst - 1))
+            sleep_short
+        else
+            sleep 1
+        fi
+    fi
 done

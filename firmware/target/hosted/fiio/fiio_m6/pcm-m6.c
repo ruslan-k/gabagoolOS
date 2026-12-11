@@ -493,6 +493,22 @@ static unsigned rearm_streak;
 static unsigned long rearm_frames;
 static unsigned long drain_ms;
 
+static void m6_release_audio_locked(void)
+{
+    if (dsp_fd < 0)
+        return;
+    ioctl(dsp_fd, M6_IOCTL_DROP, 0);
+    if (ring != MAP_FAILED && ring_length)
+        munmap(ring, ring_length);
+    ring = MAP_FAILED;
+    ring_length = 0;
+    ioctl(dsp_fd, M6_IOCTL_HW_FREE, 0);
+    close(dsp_fd);
+    dsp_fd = -1;
+    started = false;
+    fprintf(stderr, "M6 pcm: idle release (ES9018 shutdown)\n");
+}
+
 static void *writer_thread(void *arg)
 {
     pthread_setname_np(pthread_self(), "m6pcm");   /* /proc/<tid>/comm, for attribution */
@@ -501,7 +517,21 @@ static void *writer_thread(void *arg)
     {
         pcm_play_lock();
         while (!active && !draining)
+        {
+            if (dsp_fd >= 0)
+            {
+                struct timespec ts;
+                if (clock_gettime(CLOCK_REALTIME, &ts) == 0)
+                {
+                    ts.tv_sec += 3;
+                    int rc = pthread_cond_timedwait(&pcm_cond, &pcm_mtx, &ts);
+                    if (rc == ETIMEDOUT && !active && !draining && dsp_fd >= 0)
+                        m6_release_audio_locked();
+                    continue;
+                }
+            }
             pthread_cond_wait(&pcm_cond, &pcm_mtx);
+        }
 
         struct m6_sync_ptr s = {0};
         unsigned int queued = 0;
@@ -685,7 +715,17 @@ static void *writer_thread(void *arg)
             }
         }
 #endif
-        if (!copied || queued >= target) sleep_ms(1);
+        if (queued >= target && stream_rate)
+        {
+            /* Keep >2 periods (~185 ms at 44.1 kHz) of hardware headroom while
+             * avoiding the 1 kHz sleep_ms(1) busy-poll that pins cpufreq. */
+            unsigned int margin = queued > 2 * period_frames ? queued - 2 * period_frames : 0;
+            long ms = (long)((uint64_t)margin * 1000u / stream_rate);
+            if (ms > 20) ms = 20;
+            sleep_ms(ms >= 2 ? ms : 1);
+        }
+        else if (!copied)
+            sleep_ms(1);
     }
     return NULL;
 }

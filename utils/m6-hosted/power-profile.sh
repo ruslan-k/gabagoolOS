@@ -74,14 +74,8 @@ fi
 # comm is libc.so), and a bare pid is ambiguous after a restart.
 LAUNCHER=
 find_launcher() {
-    for f in /proc/[0-9]*/cmdline; do
-        c=$(tr '\0' ' ' < "$f" 2>/dev/null) || continue
-        case $c in
-            *m6-gaba-launch*)
-                p=${f#/proc/}; p=${p%/cmdline}
-                [ "$p" = "$$" ] || { LAUNCHER=$p; return 0; }
-                ;;
-        esac
+    for p in $(pidof m6-gaba-launch 2>/dev/null); do
+        [ "$p" = "$$" ] || { LAUNCHER=$p; return 0; }
     done
     return 1
 }
@@ -147,9 +141,13 @@ while :; do
     v "$R/proc/loadavg"; load=$V
 
     v "$R/sys/class/graphics/fb0/blank"; scr=$V
+    [ -n "$scr" ] || { v "$R/sys/class/backlight/pwm_backlight/bl_power"; scr=$V; }
     [ -n "$scr" ] && { [ "$scr" = 0 ] && scr=on || scr=off; }
-    v "$R/sys/class/backlight/backlight/brightness"; bright=$V
-    [ -n "$bright" ] || { v "$R/sys/class/backlight/pwm_backlight/brightness"; bright=$V; }
+    bright=
+    for bp in "$R/sys/class/backlight/pwm_backlight/brightness" "$R/sys/class/backlight/backlight/brightness"; do
+        [ -r "$bp" ] || continue
+        v "$bp"; bright=$V; [ -n "$bright" ] && break
+    done
     v "$R/sys/class/net/wlan0/operstate"; wifi=$V
     v "$R/sys/class/rfkill/rfkill0/state"; bt=$V
     v "$AC/online"; ac=$V
@@ -206,8 +204,8 @@ while :; do
     # zero-padded with shell string work instead of printf.
     frac=$(( (e_uj % 3600000) / 3600 ))
     case $frac in
-        8|9) frac=0$frac ;;
         [0-9]) frac=00$frac ;;
+        [0-9][0-9]) frac=0$frac ;;
     esac
     emwh=$((e_uj / 3600000)).$frac
 

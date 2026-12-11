@@ -108,7 +108,8 @@ awk -v e="$energy" 'BEGIN{exit !(e+0 == 0)}' \
     || { echo "power-profile-test: FAIL charging energy: $last" >&2; exit 1; }
 
 # 7. a positive current while the gauge says Discharging is still energy:
-#    the status owns the direction, not the sign of current_now
+#    the status owns the direction, not the sign of current_now; also check
+#    3-digit fractional zero-padding (0.010..0.099 must not drop its leading 0).
 OUT=$work/p7.csv
 echo Discharging > "$R/sys/class/power_supply/battery/status"
 echo 9000 > "$R/sys/class/power_supply/battery/current_avg"
@@ -117,6 +118,10 @@ last=$(tail -n 1 "$OUT")
 energy=$(field "$last" 31)
 awk -v e="$energy" 'BEGIN{exit !(e+0 > 0)}' \
     || { echo "power-profile-test: FAIL positive-current discharge energy: $last" >&2; exit 1; }
+case "$energy" in
+    *.[0-9][0-9][0-9]) ;;
+    *) echo "power-profile-test: FAIL energy_mwh 3-digit pad: $energy ($last)" >&2; exit 1 ;;
+esac
 
 # 8. sec-fuelgauge/current_now is fixed mA on Exynos s2mpw01 even when
 #    battery/current_avg is stuck at 0

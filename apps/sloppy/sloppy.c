@@ -11794,7 +11794,7 @@ static void sloppy_run(void)
             sl_log("probe: pass %u, g_state %d, wait %u, deep %d, anims %d, %s",
                    (unsigned)bl_loops, (int)g_state, (unsigned)wait, (int)deep,
                    (int)lv_anim_count_running(), sl_at_where);
-        if (wallpaper_screen_dark) cap = !global_settings.sloppy_tap_wake ? HZ / 10 : dark_tap_armed ? HZ / 50 : HZ / 20;  /* nothing is drawn; the panel is looked at, faster after a first tap, unless Double tap to wake is off */
+        if (wallpaper_screen_dark) cap = !global_settings.sloppy_tap_wake ? HZ / 4 : dark_tap_armed ? HZ / 50 : HZ / 20;  /* nothing is drawn; the panel is looked at, faster after a first tap, unless Double tap to wake is off */
         long ticks = wait == LV_NO_TIMER_READY ? cap :
                      busy ? (long)wait * HZ / 1000 : ((long)wait * HZ + 999) / 1000;
         if (ticks > cap) ticks = cap;
