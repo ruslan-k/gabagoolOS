@@ -5,10 +5,14 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <grp.h>
+#include <linux/audit.h>
 #include <linux/capability.h>
+#include <linux/filter.h>
+#include <linux/seccomp.h>
 #include <limits.h>
 #include <sched.h>
 #include <signal.h>
+#include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -621,15 +625,9 @@ int main(int argc,char **argv) {
      * It is the host's own directory: made root:1023 0775 here so the gid-1023 player
      * can search it, and the supplicant, which rebuilds /run/ws every boot, must
      * write it the same way (umask 002 in m6-wifi-service.sh). */
-    /* Under Android there is no /run at all, and failing there made a hosted
-     * session impossible: the bridge is optional, the player is not. */
-    int wifi=0;
-    if((mkdir("/run",0775)==0||errno==EEXIST) &&
-       (mkdir("/run/ws",0775)==0||errno==EEXIST) &&
-       chown("/run/ws",0,1023)==0 && chmod("/run/ws",0775)==0) wifi=1;
-    else fprintf(stderr,"host wifi ctrl dir unavailable: %s\n",strerror(errno));
+    /* Expose the host Wi-Fi broker's req/res IPC directories into the sandbox
+     * without handing the player the raw wpa_supplicant socket. */
     join(path,"run");directory(path);
-    join(path,"run/ws");directory(path);
     {
         /* The player must not talk to the supplicant directly: wpa_cli creates
          * its client socket at /tmp/wpa_ctrl_<pid>, the player's /tmp is not the
@@ -637,10 +635,6 @@ int main(int argc,char **argv) {
          * and the reply never comes back.  /run/ws is therefore not handed over
          * at all; the player talks to a broker outside the sandbox through two
          * directory binds: requests writable, replies read-only. */
-        /* Both ends of the IPC live on the host side; this process may run with
-         * /run read-only (Android boot), so the directories are not created
-         * here — m6-wifi-broker.sh owns them and fails loudly if it cannot. */
-        const char *ipc="/data/local/gabagool/wifi-ipc";
         snprintf(path,sizeof path,ROOT "/run/wifi");
         if(mkdir(path,0755)<0 && errno!=EEXIST)fail("mkdir wifi ipc");
 
@@ -790,6 +784,29 @@ int main(int argc,char **argv) {
     struct __user_cap_data_struct caps[2]={{0},{0}};
     if(syscall(SYS_capset,&h,caps)<0)fail("capset");
     if(prctl(PR_SET_NO_NEW_PRIVS,1,0,0,0)<0)fail("NO_NEW_PRIVS");
+#if defined(__arm__)
+    /* Exynos 7270 runs Linux 3.18 without statx (397) or *_time64 (403+).
+     * musl 1.2 probes those before falling back to 32-bit syscalls; each
+     * compat_ni_syscall miss dumps 25 lines to UART (~115 ms stall). Return
+     * ENOSYS directly in seccomp while allowing ARM private syscalls >=0xf0000. */
+    {
+        struct sock_filter filter[] = {
+            BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, arch)),
+            BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, AUDIT_ARCH_ARM, 0, 3),
+            BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, nr)),
+            BPF_JUMP(BPF_JMP | BPF_JGE | BPF_K, 0xf0000, 1, 0),
+            BPF_JUMP(BPF_JMP | BPF_JGE | BPF_K, 387, 1, 0),
+            BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW),
+            BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ERRNO | ENOSYS),
+        };
+        struct sock_fprog prog = {
+            .len = (unsigned short)(sizeof(filter) / sizeof(filter[0])),
+            .filter = filter,
+        };
+        if(prctl(PR_SET_SECCOMP, SECCOMP_MODE_FILTER, &prog) < 0 && errno != EINVAL && errno != ENOSYS)
+            fail("seccomp time64 filter");
+    }
+#endif
     /* setgid clears PDEATHSIG: restore it only after all credential changes. */
     if(prctl(PR_SET_PDEATHSIG,SIGKILL)<0)fail("PDEATHSIG after credentials");
     if(write(ready[1],"R",1)!=1)fail("parent handshake");

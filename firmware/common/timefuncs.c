@@ -126,19 +126,12 @@ static inline bool rtc_dirty(void)
 struct tm *get_time(void)
 {
 #if defined(FIIO_M6_LINUX) && !defined(SIMULATOR)
-    /* Nothing calls rtc_init() on this target, so TZ was never set. With it
-     * empty and no /etc/localtime, localtime() has to search the zone
-     * database every call. A fixed offset is read once and kept, so the
-     * search never happens; Georgia is UTC+4 all year. */
-    static bool tz_done;
-    if (!tz_done)
+    /* Keep TZ non-empty on musl/M6 even if another caller unset it; with TZ
+     * unset and no /etc/localtime, musl localtime() stalls ~115 ms per call. */
+    if (!getenv("TZ"))
     {
-        tz_done = true;
-        if (!getenv("TZ"))
-        {
-            const char *tz = getenv("M6_TZ");
-            setenv("TZ", tz && *tz ? tz : "GET-4", 1);
-        }
+        const char *tz = getenv("M6_TZ");
+        setenv("TZ", tz && *tz ? tz : "GET-4", 1);
         tzset();
     }
 #endif

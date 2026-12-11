@@ -992,7 +992,16 @@ static void tz_apply(void)
 {
     const char *z = (const char *)global_settings.sloppy_timezone;
     if (z[0]) setenv("TZ", z, 1);
+#if defined(FIIO_M6_LINUX) && !defined(SIMULATOR)
+    else {
+        /* Never leave TZ unset on musl/M6: with no /etc/localtime, musl
+         * localtime() stalls ~115 ms per call vs 4 us when TZ is set. */
+        const char *m6tz = getenv("M6_TZ");
+        setenv("TZ", m6tz && *m6tz ? m6tz : "GET-4", 1);
+    }
+#else
     else unsetenv("TZ");
+#endif
     tzset();
 }
 
