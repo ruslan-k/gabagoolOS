@@ -22,6 +22,25 @@ fi
 mkdir -p "$B/req" "$B/res" || exit 1
 umask 022
 
+# One broker, not a race.  Each instance writes its pid to resp/reply and they
+# overwrite each other's answers; a second instance also makes every request a
+# coin flip.  The lock is a directory (atomic on every filesystem here), taken
+# before the loop and released by the exit trap, and a lock whose pid is gone
+# is stolen so a killed broker never wedges the next boot.
+LOCK=$B/.broker.lock
+take_lock() {
+    if mkdir "$LOCK" 2>/dev/null; then echo $$ > "$LOCK/pid"; return 0; fi
+    old=$(cat "$LOCK/pid" 2>/dev/null)
+    if [ -n "$old" ] && kill -0 "$old" 2>/dev/null && [ "$old" != "$$" ]; then
+        return 1
+    fi
+    rm -rf "$LOCK" 2>/dev/null
+    if mkdir "$LOCK" 2>/dev/null; then echo $$ > "$LOCK/pid"; return 0; fi
+    return 1
+}
+take_lock || { echo "m6-wifi-broker: another instance is running" >&2; exit 0; }
+trap 'rm -rf "$LOCK" 2>/dev/null' EXIT INT TERM
+
 arg() { # $1=file $2=maxlen -> prints content without trailing newlines, empty on excess
     [ -f "$1" ] || return 0
     v=$(cat "$1" 2>/dev/null)
