@@ -122,6 +122,14 @@ static int wait_child(pid_t p) {
     child_pid=0; /* Zombie keeps its PID reserved until the final reap. */
     int status;
     while(waitpid(p,&status,0)<0)if(errno!=EINTR)fail("waitpid");
+    /* si_code names the killer (SI_USER=0 kill, SI_KERNEL, SI_TKILL) and
+     * si_uid names the sender; without it a SIGKILL says nothing about who. */
+    fprintf(stderr,"M6_DEATH pid=%ld raw=0x%04x exited=%d status=%d "
+            "signaled=%d sig=%d code=%d sender_uid=%d\n",
+            (long)p,status,WIFEXITED(status),
+            WIFEXITED(status)?WEXITSTATUS(status):-1,
+            WIFSIGNALED(status),WIFSIGNALED(status)?WTERMSIG(status):-1,
+            (int)si.si_code,(int)si.si_uid);
     return WIFEXITED(status)?WEXITSTATUS(status):128+WTERMSIG(status);
 }
 static void prepare_signals(sigset_t *blocked,sigset_t *previous) {
