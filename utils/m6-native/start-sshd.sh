@@ -12,6 +12,11 @@ mkdir -p "$DK" && chmod 700 "$DK"
 # failed with ENOENT while the host still looked healthy.
 mountpoint -q "$BR/proc" || mount -t proc proc "$BR/proc"
 mountpoint -q "$BR/sys"  || mount -t sysfs sysfs "$BR/sys"
+# /dev must be the real one, bind-mounted.  A /dev built with mknod inside
+# the root carries the right major/minor but a different inode, and the
+# vendor HCI driver refuses it with EACCES even as root with mode 0666,
+# which reads as a permissions problem and is not one.
+mountpoint -q "$BR/dev"  || mount --bind /dev "$BR/dev"
 mountpoint -q "$BR/data" || mount --bind /data "$BR/data"
 
 # kill a previous server by its exact pidfile, never by name matching: this
