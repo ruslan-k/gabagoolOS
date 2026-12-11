@@ -52,8 +52,18 @@ static int fence_take(int fd) {
 
 static int retire_locked(struct surface *s);
 
+/* The timers exist to answer "is the fence wait the frame time?", which it was.
+ * Keep them behind a switch so a release build does not pay two clock reads
+ * per frame for a question that is already answered. */
+static int perf_stats(void) {
+    static int on = -1;
+    if (on < 0) { const char *e = getenv("M6_PERF_STATS"); on = (e && *e == '1'); }
+    return on;
+}
+
 static int retire(struct m6_display *d, struct surface *s) {
     if (s->fence < 0) return 0;
+    if (!perf_stats()) return retire_locked(s);
     struct timespec t0, t1;
     clock_gettime(CLOCK_MONOTONIC, &t0);
     int rc = retire_locked(s);
@@ -183,7 +193,10 @@ static int present(struct m6_display *d) {
     /* Frame interval histogram, 1 ms buckets up to 64.  Sampled on *every*
      * present: measuring only on the printed frames measured 100-frame gaps,
      * which pinned the whole histogram into the last bucket.  The first
-     * interval is dropped because there is no previous present to subtract. */
+     * interval is dropped because there is no previous present to subtract.
+     * Behind M6_PERF_STATS: two clock reads per frame is not a cost a release
+     * should carry for a measurement that has already been taken. */
+    if(perf_stats())
     {
         struct timespec ts;
         if(clock_gettime(CLOCK_MONOTONIC, &ts) == 0)
@@ -203,6 +216,7 @@ static int present(struct m6_display *d) {
     }
     if(d->frames==1 || d->frames%100==0)
     {
+        if (!perf_stats()) return 0;
         fprintf(stderr,"M6_PRESENT frames=%u h<16=%lu h16=%lu h17=%lu h33=%lu h50=%lu worst_us=%llu retire_avg=%llu retire_worst=%llu retire_long=%u/%u\n",
                 d->frames,
                 d->hist[1]+d->hist[2]+d->hist[3]+d->hist[5]+d->hist[6]+d->hist[7]+d->hist[8]+
