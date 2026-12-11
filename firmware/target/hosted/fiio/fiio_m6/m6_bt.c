@@ -253,9 +253,13 @@ bool m6_bt_start(void)
             close(devnull);
         }
 
-        /* argv[1] is the peer; without one the stack discovers on its own. */
+        /* The stack defaults to /dev/ttyACM0 when told nothing, which does not
+         * exist on this unit; it then fails HCI init and looks like dead radio.
+         * -u names the real node. argv[3] is the peer; without one the stack
+         * discovers on its own. */
         char mac[18];
-        char *const argv[] = { (char *)BT_STACK_PATH, bt_read_peer(mac) ? mac : NULL, NULL };
+        char *const argv[] = { (char *)BT_STACK_PATH, (char *)"-u", (char *)BT_HCI_NODE,
+                               bt_read_peer(mac) ? mac : NULL, NULL };
         execv(BT_STACK_PATH, argv);
         _exit(127);   /* exec failed: log stays empty, state goes FAILED */
     }
