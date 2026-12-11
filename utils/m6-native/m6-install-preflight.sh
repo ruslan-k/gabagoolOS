@@ -66,8 +66,22 @@ level=$(sh_ 'dumpsys battery' | sed -n 's/^  level: //p')
 [ -n "$level" ] || level=$(su_ 'cat /sys/class/power_supply/battery/capacity')
 [ -n "$level" ] && [ "$level" -ge 50 ] 2>/dev/null && ok "battery ${level}%" || bad "battery level '$level' is below 50% or unknown"
 
+# The gate is "does the write fit", not a round number.  /cache is a 291 MiB
+# partition that already holds this very rootfs (260 MiB), so a flat 100 MiB
+# floor can never pass on a prepared unit -- it failed the only unit that runs
+# this port.  What an install needs is the compressed archive plus room to
+# stage the unpacked tree, and the archive's own size is on the card.
 free=$(su_ 'df -k /cache' | sed -n 2p | tr -s ' ' | cut -d' ' -f4)
-[ -n "$free" ] && [ "$free" -ge 102400 ] 2>/dev/null && ok "cache has $((free / 1024)) MiB free" || bad "cache free space '$free' KiB is below 100 MiB"
+need=$(su_ 'stat -c %s /cache/compasos/rootfs.cpio.gz 2>/dev/null')
+case ${need:-} in ''|*[!0-9]*) need=41943040 ;; esac
+# Staging doubles the archive (unpacked tree), and headroom covers the swap of
+# the live root: need_kib = ceil(archive KiB) * 2 + 8 MiB.
+need_kib=$(( (need / 1024 + 1023) * 2 + 8192 ))
+if [ -n "$free" ] && [ "$free" -ge "$need_kib" ] 2>/dev/null; then
+    ok "cache has $((free / 1024)) MiB free, install needs $((need_kib / 1024)) MiB"
+else
+    bad "cache free space '${free:-?}' KiB is below the $((need_kib / 1024)) MiB this install needs"
+fi
 
 if [ "$fail" = 0 ]; then
     echo "PREFLIGHT OK: $SERIAL is a prepared M6 in a writable state (nothing was written)"
