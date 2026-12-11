@@ -33,6 +33,23 @@ commit=$(git -C "$root" rev-parse HEAD)
 dirty=$(git -C "$root" status --porcelain | wc -l)
 [ "$dirty" = 0 ] || { echo "FAIL: working tree is dirty; release identity would be wrong" >&2; exit 1; }
 
+# The manifest names a commit; the artifact must be from it.  A binary older
+# than any source file it was built from carries the wrong identity, and that is
+# exactly the mistake a manifest cannot catch on its own.
+for f in firmware/target/hosted/fiio/fiio_m6/*.c apps/sloppy/sloppy*.c; do
+    [ -e "$root/$f" ] || continue
+    if [ "$root/$f" -nt "$PLAYER" ]; then
+        echo "FAIL: $(basename "$f") is newer than the player; rebuild before packaging" >&2
+        exit 1
+    fi
+done
+# And the reverse: a player newer than the commit it claims would be
+# uncommitted work, which the dirty check already refuses.
+case "$PLAYER" in
+    /*) ;;
+    *) PLAYER=$(cd "$(dirname "$PLAYER")" && pwd)/$(basename "$PLAYER") ;;
+esac
+
 stage=$OUT/$VERSION
 rm -rf "$stage"; mkdir -p "$stage"
 cp "$PLAYER" "$stage/rockbox.m6"
