@@ -1,130 +1,129 @@
 # GabagoolOS for FiiO M6
 
-GabagoolOS for FiiO M6 is an independent community-maintained port of the
-original GabagoolOS project by SmallGaps and its contributors, built on the
-Rockbox music player. It brings the GabagoolOS interface to the FiiO M6 as a
-native Linux player hosted on the player's own Android boot.
+**GabagoolOS 1.5 ("Santa's In Town")** ported to the **FiiO M6** portable audio player (Exynos 7270, 480×800 DSI display, ESS ES9018Q2C DAC, SCSC Wi-Fi/Bluetooth).
 
-> Development status: **alpha**. The interface, library and transport run on
-> the device, but the analog headphone output is **not verified yet** - see
-> [Known issues](#known-issues). Do not treat this as a daily-driver release.
+> **Target device notice:** This repository (`ruslan-k/gabagoolOS`, active branch `sync/1.5-m6`) is the **FiiO M6 port** of GabagoolOS. **Do not download or flash HiBy R1 `.upt` firmware images on a FiiO M6.** M6 builds and releases live exclusively at [ruslan-k/gabagoolOS/releases](https://github.com/ruslan-k/gabagoolOS/releases).
 
-- Original GabagoolOS: https://github.com/SmallGaps/gabagoolOS
-- Original website: https://smallgaps.github.io/gabagoolOS/
-- Rockbox: https://www.rockbox.org/ - source:
-  https://github.com/Rockbox/rockbox
+## Current Status
 
-This project is **not** an official FiiO firmware and is not affiliated with
-FiiO. Installing it changes how your player boots; read the install guide
-before you start.
+| Area | Status | Notes |
+|---|---|---|
+| Core UI & Upstream 1.5 | Verified on hardware | 480×800 LVGL UI, Album Shuffle, Cover Flow, Playroom, library/search, playlists, touchscreen + physical buttons (`FiiO M6 · Santa's In Town`) |
+| Performance & Frame Pacing | Verified on hardware | 60 Hz DSI vsync (`p50 = 16 ms`, `p95 = 17 ms`, `retire_avg = 1.69 ms`), 0 periodic UI stalls via seccomp `ENOSYS` filter for Linux 3.18 `statx`/`*_time64` probes; cold track start ~1.0–1.2 s, track switch ~210–320 ms |
+| Analog Audio (3.5 mm) | Verified on hardware | MP3 (44.1/48 kHz), FLAC, M4A/ALAC, Ogg Vorbis; seek/volume mapping, 0 PCM underruns |
+| Bluetooth Audio (A2DP) | Verified on hardware | `m6_bt` supervisor, zero-wakeup OFF state, PCM tap gated on active Bluetooth, runtime peer switching (`connect`/`disconnect`/`off`), 0 orphans/zombies. Backend binary built locally due to BTstack licence (see [Known Limitations](#known-limitations)) |
+| Wi-Fi & Network | Verified on hardware | `m6-wifi-broker.sh` + `m6-wpa-ctrl-scan` stdin IPC, non-blocking UI scan/status/on/off/reconnect, DHCP, SSH over Wi-Fi (port 2222) |
+| Battery Telemetry & Profiling | Baseline measured | Initial discharge baseline: `195 mA @ 4.07 V` (~794 mW, ~7.5 h estimated). Full unplugged per-feature matrix pending unplugged run |
+| Stock Unrooted Installer | Blocked (`M6-I1`) | Current install/update workflow targets prepared rooted M6 units with `/data/local/br`. No one-click unrooted stock installer yet |
 
-## What works on the M6
+## Real FiiO M6 Screenshots
 
-Verified on hardware, with the artifact hashes in `docs/m6/TEST_RESULTS.md`:
+Captured directly on a FiiO M6 running GabagoolOS 1.5 (`480×800`, no mock-ups):
 
-- native Linux boot hosted on the stock Android kernel, framebuffer display
-  and touchscreen input (physical buttons and gestures are still untested -
-  see `docs/m6/FUNCTIONAL_MATRIX.md`);
-- library scan into the tag database, and playback start for MP3, FLAC, WAV,
-  AAC/M4A, Ogg Vorbis, Opus and ALAC (track identity and a running PCM stream
-  confirmed for each);
-- play, pause, resume, stop, seek and status over the test channel, plus a
-  burst of five commands without a lost one;
-- the candidate sandbox: read-only root and card, session lock, SHA-256 checked
-  deployment, supervisor-owned cleanup;
-- Ogg/Vorbis metadata from the end of the file, including files with large
-  trailing tags and files whose tail looks like a page but is not one.
+<p align="center">
+  <img src="assets/m6/home.png" width="180" alt="GabagoolOS 1.5 Home screen on FiiO M6">
+  <img src="assets/m6/nowplaying.png" width="180" alt="Now Playing screen on FiiO M6">
+  <img src="assets/m6/library.png" width="180" alt="Music Library screen on FiiO M6">
+  <img src="assets/m6/bluetooth.png" width="180" alt="Bluetooth settings on FiiO M6">
+  <img src="assets/m6/settings.png" width="180" alt="Settings screen showing FiiO M6 on GabagoolOS 1.5">
+</p>
 
-Not yet verified or not working:
+## Verified Functionality
 
-- **analog audio out**: the codec is unmuted and the PCM stream runs, but no
-  tone has been measurable at the headphone jack - under investigation, see
-  below;
-- Bluetooth on the M6 radio;
-- the phone remote API inside the sandbox (`socket()` is denied by policy);
-- the M6 has no software updater; the R1 update path is deliberately absent
-  from this build.
+- **Music playback & library:** MP3 (44.1 kHz & 48 kHz), FLAC, M4A/ALAC, Ogg Vorbis, database incremental scan (~240 ms), tag/metadata parsing, seek, Album Shuffle, playlists, Cover Flow, album art caching.
+- **Hardware integration:** Direct Exynos DSI/DECON display rendering (`p50 = 16 ms`, `p95 = 17 ms`), touchscreen + physical Play/Pause, Next/Prev, Power, and Volume buttons, ALSA analog output (`card 0`).
+- **Sandboxed launcher (`m6-gaba-launch`):** Isolated mount/PID namespace, `PR_SET_NO_NEW_PRIVS`, `SECCOMP_MODE_FILTER` (`ENOSYS` for Linux 3.18 unsupported ARM32 syscalls `>=387`), non-root `media_rw` playback access, automatic candidate rollback (`--keep-card`), verified zero zombies across repeated sessions.
+- **Bluetooth A2DP:** Managed child supervisor (`m6_bt.c`), raw SCSC H4 transport (`/dev/scsc_h4_0`), persistent TLV pairing store, runtime peer selection, disconnect (`SIGUSR1`) keeping stack alive, clean teardown on BT Off and player exit, PCM tap completely inactive when Bluetooth is Off.
+- **Wi-Fi:** Single-instance host broker (`m6-wifi-broker.sh`), atomic request publication, `stdin`-only credential passing to `m6-wpa-ctrl-scan` (no PSK in `argv`/cmdline), background worker scans (zero UI stalls), disconnect/reconnect/saved networks, DHCP, persistent Wi-Fi while screen is off for SSH diagnostics.
+- **Cold boot & autostart:** Hosted autostart via Magisk `service.d` with `M6_PRESENT` readiness gate and automatic fallback to stock FiiO Android if startup fails.
 
-## Install
+## Known Limitations
 
-The current installation is for a **stock FiiO M6 with root and ADB already
-enabled**, and it provisions an internal Linux root from a prepared image. It
-is not yet a one-command stock installer.
+- **Requires a prepared (rooted) FiiO M6:** There is currently no standalone installer for an unmodified, unrooted stock FiiO M6. The stock `/cache` partition has only ~29 MiB free, so the hosted runtime lives on `/data/local/br` (~479 MiB root tree; `/data` has ~650 MiB free). Kernel, bootloader, DTB, recovery, and `p28` are **never** modified.
+- **Bluetooth backend distribution (licensing):** `m6-bt-a2dp` links BlueKitchen BTstack, whose licence includes a non-commercial restriction (BSD-3 + clause 4) incompatible with GPLv2+. Therefore, `m6-bt-a2dp` is **excluded** from GPLv2+ release archives and must be built locally from upstream BTstack source. See [`NOTICE.md`](NOTICE.md) and [`docs/m6/BLUETOOTH_LICENCE.md`](docs/m6/BLUETOOTH_LICENCE.md).
+- **SELinux rule for Wi-Fi broker:** On stock FiiO Android SELinux (`Enforcing`), `wpa_supplicant` (`u:r:wpa:s0`) needs one narrow Magisk policy rule (`allow wpa magisk unix_dgram_socket { sendto }`) installed via `/data/adb/post-fs-data.d/50-m6-wpa-reply.sh` so the broker receives replies while SELinux stays `Enforcing`.
+- **Battery matrix:** Full unplugged per-feature measurements (idle/playback × screen on/off × Wi-Fi × BT) are still being collected; only the initial discharge baseline (~195 mA / ~794 mW) and dark-vs-50%-screen delta (+54 mA / +220 mW) are recorded so far.
+- **Wi-Fi + Bluetooth coexistence:** Both share the SCSC combo radio; simultaneous streaming coexistence has not yet been profiled.
+- **Stable release policy:** Only verified stable releases are published under GitHub Releases. Candidate builds (`make-candidate.sh`) are for testing and carry `stable_gate: unverified` in `MANIFEST.txt`.
 
-- `utils/m6-native/INSTALL.md` - installation and rollback
-- `utils/m6-native/README.md` - how the boot selector works
+## Download, Installation, Update & Recovery
 
-Read `docs/m6/BLOCKED_TASKS.md` and `docs/m6/KNOWN_ISSUES.md` first. Back up
-your card and the stock boot image; the procedure keeps a rollback path, but
-only you can decide the risk.
+> Full step-by-step instructions live in [`docs/m6/INSTALL.md`](docs/m6/INSTALL.md) and [`docs/m6/RECOVERY.md`](docs/m6/RECOVERY.md).
 
-## Build
+### 1. Downloads (FiiO M6 only)
 
-The player is cross-compiled with a buildroot toolchain and the simulator is
-built in a container. Both are described in `docs/m6/SIMULATOR.md`; the short
-version:
+- Releases (stable only, once gated): [https://github.com/ruslan-k/gabagoolOS/releases](https://github.com/ruslan-k/gabagoolOS/releases)
+- Active development branch: `sync/1.5-m6`
 
-```
-# ARM player (buildroot toolchain at output/host/bin)
-make -C m6-arm-active -j8
+Verify every archive before copying to the device:
 
-# simulator, headless (no display is opened)
-podman run --rm -v "$PWD/..":/w:z -w /w/gabagoolos/sim-build \
-    localhost/m6-gabagool-ubuntu:22.04 make -j8
+```sh
+sha256sum -c SHA256SUMS
 ```
 
-Host regression tests:
+### 2. Preflight check
 
+Before installing or updating on a prepared FiiO M6 connected over ADB:
+
+```sh
+bash utils/m6-native/m6-install-preflight.sh --device <adb-serial> --updating
 ```
+
+This checks device identity, root/chroot presence, free space on `/data`, and safety invariants without modifying the player.
+
+### 3. Updating an existing prepared FiiO M6
+
+Use the guarded updater (`m6-update.sh`), which pushes a candidate binary, verifies SHA-256, runs a timed candidate soak via `m6-gaba-launch`, and automatically rolls back to the previous verified binary if the candidate fails:
+
+```sh
+bash utils/m6-native/m6-update.sh --device <adb-serial> --player /path/to/rockbox.m6
+```
+
+To deploy updated host scripts (`hosted-autostart.sh`, `m6-wifi-broker.sh`, `m6-gaba-launch`, `m6-wpa-ctrl-scan`) with backups and checksums, see [`docs/m6/INSTALL.md`](docs/m6/INSTALL.md) and `utils/m6-native/deploy/deploy.sh`.
+
+### 4. Uninstalling & Recovery
+
+GabagoolOS for FiiO M6 runs in userspace on `/data/local/` and does **not** touch the kernel, bootloader, DTB, recovery, or stock `/system` firmware.
+
+- **Temporary return to stock Android:** Create `/data/local/gabagool/disable-autostart` and reboot; the FiiO M6 boots directly into stock FiiO Music.
+- **Automatic boot recovery:** If `hosted-autostart.sh` fails to confirm `M6_PRESENT frames>=1` within the startup timeout, it automatically disables autostart and restarts Android `surfaceflinger`.
+- **Full recovery & uninstall procedures:** See [`docs/m6/INSTALL.md`](docs/m6/INSTALL.md) and [`docs/m6/RECOVERY.md`](docs/m6/RECOVERY.md).
+
+### Troubleshooting
+
+- **Player fails to start or falls back to Android:** Check `/data/local/gabagool/logs/` and `/data/m6-session-log`. Ensure `/data/local/br/opt/gabagool/rockbox.m6` and `/data/local/br/m6-gaba-launch` are owned by `0:0` and mode `0755`.
+- **Wi-Fi scan/connect unresponsive:** Verify a single `m6-wifi-broker.sh` instance is running (`/data/local/gabagool/wifi-ipc/.broker.lock/pid`), confirm `/data/adb/post-fs-data.d/50-m6-wpa-reply.sh` is active, and inspect `/data/local/gabagool/logs/broker.log`.
+- **Bluetooth toggle does not stream:** Confirm `/data/local/br/usr/data/m6-bt-a2dp` (locally built) exists and `/dev/scsc_h4_0` is present.
+
+## Building from Source
+
+```sh
+# Simulator (host x86_64)
+mkdir -p sim-build && cd sim-build
+../tools/configure --target=fiio_m6 --type=S
+make -j$(nproc)
+
+# Run full host & simulator test suite
+cd ..
 bash tests/run-all-host-tests.sh
 ```
 
-They include the Ogg metadata regression, the OTA guard (the M6 build must not
-contain the R1 updater), the power-profile format test and the sandbox and
-transport tests that do not need a device.
+For ARM cross-compilation with the FiiO M6 musl Buildroot toolchain (`arm-buildroot-linux-musleabihf-gcc`), see [`docs/m6/INSTALL.md`](docs/m6/INSTALL.md) and [`docs/m6/BUILD.md`](docs/m6/BUILD.md).
 
-## Known issues
+## Credits & Upstream Projects
 
-- **No confirmed sound from the headphone jack.** The DAC registers read
-  unmuted with volume at maximum, the I2S clocks run at 256fs/64fs, PCM is
-  `S16_LE/44100` and the jack is detected, yet no tone is measurable at the
-  output. The next diagnostic is comparing the codec register file against the
-  stock Android side while it plays.
-- `sloppy_ota_m6.c` disables updates entirely: there is no M6 update package
-  format yet, and the R1 one is not accepted.
-- The phone remote cannot open a socket inside the candidate sandbox.
+GabagoolOS for FiiO M6 is built on the work of the upstream projects and contributors below:
 
-## Documentation
+- **GabagoolOS (original project):** [https://github.com/SmallGaps/gabagoolOS](https://github.com/SmallGaps/gabagoolOS) · [https://smallgaps.github.io/gabagoolOS/](https://smallgaps.github.io/gabagoolOS/) — created by **SmallGaps** / **sloppyjoo** and upstream contributors.
+- **Rockbox:** [https://www.rockbox.org/](https://www.rockbox.org/) — audio engine, codecs, database, and playback core.
+- **LVGL:** [https://lvgl.io](https://lvgl.io) — embedded UI framework.
+- **Upstream contributors:** Thanks to SmallGaps, sloppyjoo, Rockbox developers, WillNHT, bahusoid, and all upstream contributors.
 
-- `docs/m6/` - M6 status: `PROGRESS.md`, `BACKLOG.md`, `BLOCKED_TASKS.md`,
-  `FUNCTIONAL_MATRIX.md`, `TEST_RESULTS.md`, `KNOWN_ISSUES.md`,
-  `SIMULATOR.md`, `POWER_PROFILE.md`, `UPSTREAM_SYNC.md`
-- `docs/m6/BUILD.md`, `COMPATIBILITY.md`, `TROUBLESHOOTING.md` - building,
-  what is verified on the M6, and the questions that come up first
-- `CHANGELOG.md` - what changed in this fork
-- `docs/m6/INSTALL.md` - why there is no installer for a stock M6 yet
-- `docs/m6/FAQ.md` - short answers, including the audio question
-- `docs/m6/UPDATE.md` - updating the player and data compatibility
-- `docs/m6/RECOVERY.md` - getting back to Android, physical rollback
-- `docs/m6/SECURITY.md`, `docs/m6/CONTRIBUTING.md` - reporting and the rules
-  for device work
-- `docs/upstream/README-1.2.9.md` - the original upstream README, kept for
-  reference; R1 instructions there do not apply to the M6
+## Licence & Copyright
 
-## Credits and acknowledgements
+GabagoolOS is free software distributed under the **GNU General Public License v2 or later (GPLv2+)** — see [`LICENSE`](LICENSE) for the full licence text and original copyright notices, and [`NOTICE.md`](NOTICE.md) for third-party component notices and the separate Bluetooth backend build policy.
 
-GabagoolOS for FiiO M6 is an independent community-maintained port of the
-original GabagoolOS project by SmallGaps and its contributors, built on the
-Rockbox music player. Huge thanks to the original GabagoolOS developers, the
-Rockbox community, sloppyjoo, WillNHT, bahusoid, and everyone whose work made
-this port possible. This project would not exist without their excellent work.
-
-The port also builds on the FiiO M6 stock kernel, the Rockbox hosted
-infrastructure and LVGL 9. Full component credits and licences are in
-[NOTICE.md](NOTICE.md).
-
-## Licence
-
-GNU General Public License, version 2 or (at your option) any later version.
-The full text is in `docs/COPYING`. Source for every binary we publish is this
-repository at the tag named in the release notes.
+<p align="center">
+  <sub>Community port for FiiO M6. Not affiliated with FiiO, HiBy, HBO, or <i>The Sopranos</i>.<br>
+  Installing custom software is at your own risk.</sub>
+</p>
