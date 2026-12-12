@@ -7,14 +7,33 @@
 # link carries nothing, and a scan can answer OK while transmitting nothing.
 LOG=/run/m6-dhcp.log
 echo "$(date) watcher started, carrier=$(cat /sys/class/net/wlan0/carrier 2>/dev/null || echo absent)" >> "$LOG"
+sync_resolv() {
+    [ -r /etc/resolv.conf ] || return 0
+    [ -d /data/local/br/etc ] || return 0
+    [ -L /data/local/br/etc/resolv.conf ] && rm -f /data/local/br/etc/resolv.conf
+    {
+        printf 'options timeout:1 attempts:1\n'
+        sed -n 's/^nameserver[[:space:]]*\([0-9.]*\).*/nameserver \1/p' /etc/resolv.conf 2>/dev/null || true
+    } > /data/local/br/etc/resolv.conf.tmp && \
+        mv -f /data/local/br/etc/resolv.conf.tmp /data/local/br/etc/resolv.conf
+}
+
 while :; do
     ip=$(ip -4 addr show wlan0 2>/dev/null | sed -n 's/.*inet \([0-9.]*\).*/\1/p')
+    if [ -n "$ip" ]; then
+        if [ ! -f /run/m6-dhcp.had ] || [ "$(cat /run/m6-dhcp.had 2>/dev/null)" != "$ip" ]; then
+            echo "$(date) address $ip" >> "$LOG"
+            echo "$ip" > /run/m6-dhcp.had
+            sync_resolv
+        elif [ ! -s /data/local/br/etc/resolv.conf ]; then
+            sync_resolv
+        fi
+        sleep 15
+        continue
+    fi
     run=no
     for p in $(pgrep -f 'udhcpc -i wlan0' 2>/dev/null); do run=yes; break; done
-    if [ -n "$ip" ]; then
-        [ -f /run/m6-dhcp.had ] && [ "$(cat /run/m6-dhcp.had 2>/dev/null)" = "$ip" ] || \
-            { echo "$(date) address $ip" >> "$LOG"; echo "$ip" > /run/m6-dhcp.had; }
-    elif [ $run = no ] && /usr/sbin/m6-link-up wlan0; then
+    if [ "$run" = no ] && /usr/sbin/m6-link-up wlan0; then
         echo "$(date) carrier, no address: udhcpc" >> "$LOG"
         udhcpc -i wlan0 -b -t 4 -T 3 -A 8 -s /usr/share/udhcpc/default.script >> "$LOG" 2>&1 &
     fi

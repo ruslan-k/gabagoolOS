@@ -1,13 +1,12 @@
-# Native GabagoolOS one-shot: internal ext4 root, no Android framework.
+# Native GabagoolOS: internal ext4 root (p43), no Android framework.
 ::sysinit:/bin/sh /etc/m6-early-boot.sh
 ::respawn:/usr/sbin/m6-adbd
 ::respawn:/usr/sbin/m6-dropbear
-::respawn:/bin/sh /etc/m6-hw-probe.sh
 ::respawn:/bin/sh /etc/m6-wifi-service.sh
-# The only wpa_cli caller: the player is sandboxed and cannot reach the
-# supplicant's control socket, so Wi-Fi goes through this broker.
+# The only wpa_cli/m6-wpa-ctrl-scan caller: the player is sandboxed and
+# talks to this broker over /data/local/gabagool/wifi-ipc/{req,res}.
 ::respawn:/bin/sh /etc/m6-wifi-broker.sh
 ::respawn:/bin/sh /etc/m6-dhcp-service.sh
-::respawn:/bin/sh /etc/m6-bt-service.sh
+::shutdown:/bin/sh -c 'sync; umount /run/m6-sd 2>/dev/null; sync'
 ::ctrlaltdel:/sbin/reboot
 ::respawn:/etc/m6-brain.sh
