@@ -10540,146 +10540,29 @@ int main(void) {
         fake_pl_count=1;queued=q0;started=s0;test_status=st0;
         mt_edit_enter(mt_find(TL_PLAYLISTS));mt_unpin_cb(NULL);frame(200);mt_select(mt_find(TL_UPNEXT));mt_unpin_cb(NULL);frame(200);mt_edit_exit();frame(300);
     }
-    {   /* slide to power off: a hold brings it up, a full slide turns off, anything else puts it away */
+    {   /* power menu: a hold brings up Power off / Reboot / Cancel; Cancel or short Power closes it */
         bool was_running=sl_power_running;sl_power_running=true;sl_power_suspended=false;
         sl_power_state_init(&sl_power,sl_ms());sl_power_apply();frame(100);
         int offs=poweroffs;
         sl_power_filter_button(BUTTON_POWER);sl_power.power_at-=SL_POWER_HOLD_MS+50;sl_power_tick();frame(300);
-        assert(po_is_open() && poweroffs==offs);
-        sl_power_filter_button(BUTTON_POWER|BUTTON_REL);frame(100);assert(po_is_open());   /* letting go of that hold keeps it */
-        /* what comes meanwhile waits under it, a failure before routine words, nothing moving */
-        toast_warn("Could not save while sliding");uint32_t held=nh.list[0].id;toast("Routine while sliding");uint32_t routine=nh.list[0].id;frame(300);
+        assert(po_is_open() && po.power_btn && po.reboot_btn && po.cancel && poweroffs==offs);
+        sl_power_filter_button(BUTTON_POWER|BUTTON_REL);frame(100);assert(po_is_open());
+        toast_warn("Could not save while menu open");uint32_t held=nh.list[0].id;toast("Routine while menu open");uint32_t routine=nh.list[0].id;frame(300);
         assert(nb.id!=held && nb.next==held && !lv_anim_get(banner_obj,NULL));
-        frame(900);shot_now("power-slider.ppm");
-        lv_area_t k;lv_obj_get_coords(po.knob,&k);int kx=(k.x1+k.x2)/2,ky=(k.y1+k.y2)/2;
-        {   /* the knob starts in the back-swipe edge: on a pushed page, a drag from it is the slider's */
-            int np0=npages;play_settings_page();frame(400);assert(npages==np0+1 && page_depth()>1);
-            int ex=k.x1+6;touch_at(ex,ky,true);for(int i=1;i<=6;i++){touch_at(ex+i*14,ky,true);frame(16);}
-            assert(g_state==G_LVGL && po.dragging && po.x>=60 && npages==np0+1);
-            touch_at(ex+84,ky,false);for(int i=0;i<40;i++)frame(16);
-            assert(po_is_open() && po.x==0 && npages==np0+1 && poweroffs==offs);
-            /* the same picture whether the knob's shape is kept or worked out again */
-            int cw=PO_KNOB+26+2*PO_GROW+2*PO_KM,chh=PO_KNOB+PO_GROW+2*PO_KM;uint8_t *b1=malloc(cw*chh*3),*b2=malloc(cw*chh*3);
-            struct sl_lens_cache lc={0};int tw=PO_TRACK_W+2*PO_M,th=PO_TRACK_H+2*PO_M;
-            struct sl_lens_src src={(const uint16_t *)po.track_buf,tw,tw,th,PO_X-PO_M,PO_Y-PO_M,256,(const uint16_t *)po.words_buf,180};
-            for(int j=0;j<6;j++){int ww=PO_KNOB+(j%3)*13,hh=PO_KNOB-(j%3)*4,cx=ww+2*PO_KM,cy=hh+2*PO_KM,ox=PO_X+j*57;
-                memset(b1,1,cw*chh*3);memset(b2,2,cw*chh*3);
-                sl_lens(&src,ox,PO_Y,cx,cy,PO_KM,hh/2.0f,&sl_lens_clear,(uint16_t*)b1,b1+cx*cy*2);
-                sl_lens_moved(&lc,&src,ox,PO_Y,cx,cy,PO_KM,hh/2.0f,&sl_lens_clear,(uint16_t*)b2,b2+cx*cy*2);
-                assert(!memcmp(b1,b2,cx*cy*3));}
-            for(int j=0;j<2;j++){int ww=PO_KNOB+(j?7:20),hh=PO_KNOB+(j?3:10),cx=ww+2*PO_KM,cy=hh+2*PO_KM;   /* every pixel along, odd and even */
-                for(int ox=PO_X-PO_KM;ox<PO_X+PO_TRAVEL;ox++){
-                    sl_lens(&src,ox,PO_Y,cx,cy,PO_KM,hh/2.0f,&sl_lens_clear,(uint16_t*)b1,b1+cx*cy*2);
-                    sl_lens_moved(&lc,&src,ox,PO_Y,cx,cy,PO_KM,hh/2.0f,&sl_lens_clear,(uint16_t*)b2,b2+cx*cy*2);
-                    assert(!memcmp(b1,b2,cx*cy*3));}}
-            sl_lens_cache_free(&lc);free(b1);free(b2);
-            page_pop();frame(400);assert(npages==np0);
-            lv_obj_get_coords(po.knob,&k);kx=(k.x1+k.x2)/2;ky=(k.y1+k.y2)/2;
-        }
-        assert(lv_area_get_height(&k)==PO_KNOB && PO_TRACK_H-PO_KNOB==2*PO_INSET);       /* the handle centred in the thick track */
-        touch_at(kx,ky,true);frame(200);touch_at(kx,ky,false);for(int i=0;i<40;i++)frame(16);
-        assert(po_is_open() && po.x==0 && poweroffs==offs && po.dark==0);   /* a tap is not a slide */
-        assert(po.rim && lv_obj_get_style_image_opa(po.rim,0)==LV_OPA_COVER && !lv_obj_has_flag(po.rim,LV_OBJ_FLAG_HIDDEN));   /* the rim, lit */
-        touch_at(kx,ky,true);for(int i=1;i<=8;i++){touch_at(kx+i*18,ky,true);frame(16);}
-        assert(po.x>100 && po.w>PO_KNOB);shot_now("power-slider-drag.ppm");                  /* dragged fast, it stretches */
-        assert(lv_obj_get_style_image_opa(po.rim,0)>0 && lv_obj_get_style_image_opa(po.rim,0)<200);        /* the rim going with the slide */
-        assert(po.dark>60 && lv_obj_get_index(po.track)>lv_obj_get_index(po.dim) && po.shown>0 && po.shown<po.dark &&
-               lv_obj_get_style_opa(po.cancel,0)<LV_OPA_COVER);   /* the rest dims, following; the slider stays lit */
-        for(int i=0;i+1<PO_STRIPS;i++)assert(abs(po.strip_dark[i]-po.strip_dark[i+1])<=(PO_STRIPS-1)*PO_DARK_STEP);   /* no strip far from its neighbour */
-        assert(po.lens_opa>0 && po.knob_buf && !lv_obj_has_flag(po.lens,LV_OBJ_FLAG_HIDDEN));   /* held: a lens */
-        {   struct timespec t0,t1;clock_gettime(CLOCK_MONOTONIC,&t0);for(int i=0;i<20;i++)po_lens_draw();clock_gettime(CLOCK_MONOTONIC,&t1);
-            long us=((t1.tv_sec-t0.tv_sec)*1000000000L+(t1.tv_nsec-t0.tv_nsec))/20000;
-            uint16_t *tb=malloc((432)*(102)*2);clock_gettime(CLOCK_MONOTONIC,&t0);
-            struct sl_lens_src bs={qp_glass_px,W,W,H,0,0,160,NULL,0};sl_lens(&bs,24,120,432,102,12,39,&sl_lens_pane,tb,NULL);
-            clock_gettime(CLOCK_MONOTONIC,&t1);free(tb);
-            printf("glass: knob lens %ld us per frame, track pane %ld us once\n",us,((t1.tv_sec-t0.tv_sec)*1000000000L+(t1.tv_nsec-t0.tv_nsec))/1000);}
-        touch_at(kx+144,ky,false);for(int i=0;i<40;i++)frame(16);
-        assert(po_is_open() && po.x==0 && po.w==PO_KNOB && poweroffs==offs);                /* short of the end: back */
-        assert(po.dark==0 && lv_obj_get_style_image_opa(po.rim,0)==LV_OPA_COVER && !lv_obj_has_flag(po.rim,LV_OBJ_FLAG_HIDDEN));   /* the screen lights again, the rim comes back */
         sl_power_filter_button(BUTTON_POWER);frame(50);sl_power_filter_button(BUTTON_POWER|BUTTON_REL);frame(400);
-        assert(!po_is_open() && sl_power.mode<SL_POWER_LOCKED);                             /* a press puts it away */
-        assert(nb.id==held && !lv_obj_has_flag(banner_obj,LV_OBJ_FLAG_HIDDEN));               /* and the failure shows now */
+        assert(!po_is_open() && sl_power.mode<SL_POWER_LOCKED);
+        assert(nb.id==held && !lv_obj_has_flag(banner_obj,LV_OBJ_FLAG_HIDDEN));
         note_clear(held);note_clear(routine);frame(300);
         sl_power_filter_button(BUTTON_POWER);sl_power.power_at-=SL_POWER_HOLD_MS+50;sl_power_tick();frame(300);
         sl_power_filter_button(BUTTON_POWER|BUTTON_REL);assert(po_is_open());
-        lv_obj_t *cancel=po.cancel;
-        lv_obj_send_event(cancel,LV_EVENT_CLICKED,NULL);frame(400);assert(!po_is_open());
-        /* opened again: fresh, nothing left over from last time */
-        sl_power_filter_button(BUTTON_POWER);sl_power.power_at-=SL_POWER_HOLD_MS+50;sl_power_tick();frame(300);
-        sl_power_filter_button(BUTTON_POWER|BUTTON_REL);frame(300);
-        assert(po_is_open() && po.x==0 && po.lens_opa==0 && !po.off && po.dark==0 &&
-               po.words_opa==LV_OPA_COVER);
-        {   /* profile: a slow drag, then the spring back; CPU time and pixels redrawn per frame */
-            lv_obj_get_coords(po.knob,&k);int sx=(k.x1+k.x2)/2,sy=(k.y1+k.y2)/2;
-            touch_at(sx,sy,true);for(int i=0;i<12;i++)frame(16);
-            long px_sum=0,px_max=0;uint64_t us_sum=0,us_max=0;int nf=0;
-            for(int i=1;i<=50;i++){
-                long px0=flushed_px;struct timespec a,b;clock_gettime(CLOCK_THREAD_CPUTIME_ID,&a);
-                touch_at(sx+i*5,sy,true);frame(16);
-                clock_gettime(CLOCK_THREAD_CPUTIME_ID,&b);uint64_t us=(uint64_t)((b.tv_sec-a.tv_sec)*1000000+(b.tv_nsec-a.tv_nsec)/1000);
-                long px=flushed_px-px0;px_sum+=px;if(px>px_max)px_max=px;us_sum+=us;if(us>us_max)us_max=us;nf++;}
-            long rpx_sum=0;uint64_t rus_sum=0;
-            {   long px0=flushed_px;struct timespec a,b;clock_gettime(CLOCK_THREAD_CPUTIME_ID,&a);
-                touch_at(sx+250,sy,false);for(int i=0;i<40;i++)frame(16);
-                clock_gettime(CLOCK_THREAD_CPUTIME_ID,&b);rus_sum=(uint64_t)((b.tv_sec-a.tv_sec)*1000000+(b.tv_nsec-a.tv_nsec)/1000);rpx_sum=flushed_px-px0;}
-            printf("power slider drag: %llu us avg, %llu us worst per step; %ld px avg (%.0f%% of the screen), %ld px worst; spring back: %llu us, %ld px over 41 frames\n",
-                   (unsigned long long)(us_sum/nf),(unsigned long long)us_max,px_sum/nf,100.0*px_sum/nf/(W*H),px_max,
-                   (unsigned long long)rus_sum,rpx_sum);
-            assert(po_is_open() && po.x==0 && poweroffs==offs);
-            /* reversed while held: the rim and the light come back with the knob */
-            touch_at(sx,sy,true);for(int i=1;i<=40;i++){touch_at(sx+i*6,sy,true);frame(16);}
-            int far_rim=lv_obj_get_style_image_opa(po.rim,0),far_dark=po.dark;
-            for(int i=39;i>=8;i--){touch_at(sx+i*6,sy,true);frame(16);}
-            assert(lv_obj_get_style_image_opa(po.rim,0)>far_rim && po.dark<far_dark && po.x<80 && po.dragging);
-            touch_at(sx+48,sy,false);for(int i=0;i<40;i++)frame(16);
-            assert(po_is_open() && po.x==0 && po.dark==0 && lv_obj_get_style_image_opa(po.rim,0)==LV_OPA_COVER && poweroffs==offs);
-        }
-        /* the finger far off the track still drives the knob, clamped at the end;
-         * let go one short of the threshold, it goes back */
-        lv_obj_get_coords(po.knob,&k);kx=(k.x1+k.x2)/2;ky=(k.y1+k.y2)/2;
-        touch_at(kx,ky,true);for(int i=1;i<=12;i++){touch_at(kx+i*36,ky+i*25,true);frame(16);}
-        assert(po.dragging && po.x==PO_TRAVEL);
-        touch_at(kx+PO_TRAVEL*9/10-1,ky+300,true);frame(16);assert(po.x==PO_TRAVEL*9/10-1);
-        touch_at(kx+PO_TRAVEL*9/10-1,ky+300,false);for(int i=0;i<40;i++)frame(16);
-        assert(po_is_open() && po.x==0 && !po.off && poweroffs==offs);
-        {   /* opened and put away again and again: nothing left running */
-            uint32_t ev0=lv_display_get_event_count(disp);int t0=0;for(lv_timer_t *t=lv_timer_get_next(NULL);t;t=lv_timer_get_next(t))t0++;
-            lv_obj_send_event(po.cancel,LV_EVENT_CLICKED,NULL);frame(400);assert(!po_is_open());
-            for(int r=0;r<3;r++){
-                sl_power_filter_button(BUTTON_POWER);sl_power.power_at-=SL_POWER_HOLD_MS+50;sl_power_tick();frame(300);
-                sl_power_filter_button(BUTTON_POWER|BUTTON_REL);frame(100);assert(po_is_open());
-                lv_obj_get_coords(po.knob,&k);touch_at(k.x1+40,ky,true);touch_at(k.x1+140,ky,true);touch_at(k.x1+140,ky,false);
-                lv_obj_send_event(po.cancel,LV_EVENT_CLICKED,NULL);
-                lv_obj_get_coords(po.knob,&k);touch_at(k.x1+40,ky,true);frame(16);assert(!po.dragging);   /* going away: not taken */
-                touch_at(k.x1+40,ky,false);frame(400);assert(!po_is_open());}
-            int t1=0;for(lv_timer_t *t=lv_timer_get_next(NULL);t;t=lv_timer_get_next(t))t1++;
-            assert(lv_display_get_event_count(disp)==ev0-1 && t1==t0-2);   /* its refresh hook, its two timers: gone */
-            sl_power_filter_button(BUTTON_POWER);sl_power.power_at-=SL_POWER_HOLD_MS+50;sl_power_tick();frame(300);
-            sl_power_filter_button(BUTTON_POWER|BUTTON_REL);frame(100);assert(po_is_open());}
-        /* all the way, then the contact taken away instead of let go: back, not off */
-        lv_obj_get_coords(po.knob,&k);kx=(k.x1+k.x2)/2;ky=(k.y1+k.y2)/2;
-        touch_at(kx,ky,true);for(int i=1;i<=24;i++){touch_at(kx+i*16,ky,true);frame(16);}
-        assert(po.x>=PO_TRAVEL*9/10);
-        lv_obj_send_event(po.knob,LV_EVENT_PRESS_LOST,NULL);touch_at(kx+384,ky,false);for(int i=0;i<40;i++)frame(16);
-        assert(po_is_open() && po.x==0 && !po.off && poweroffs==offs && po.dark==0);
         lv_obj_send_event(po.cancel,LV_EVENT_CLICKED,NULL);frame(400);assert(!po_is_open());
         sl_power_filter_button(BUTTON_POWER);sl_power.power_at-=SL_POWER_HOLD_MS+50;sl_power_tick();frame(300);
-        sl_power_filter_button(BUTTON_POWER|BUTTON_REL);
-        lv_obj_get_coords(po.knob,&k);kx=(k.x1+k.x2)/2;ky=(k.y1+k.y2)/2;
-        touch_at(kx,ky,true);for(int i=1;i<=24;i++){touch_at(kx+i*16,ky,true);frame(16);}
-        for(int i=0;i<236/PO_DARK_STEP+PO_STRIPS;i++)frame(16);   /* held at the end: the dark catches up */
-        assert(po.dark>200 && lv_obj_has_flag(po.rim,LV_OBJ_FLAG_HIDDEN));shot_now("power-slider-end.ppm");    /* at the end: only the slider lit, no rim */
-        {   /* the dark strips: each frame brings one, and they meet */
-            int same=po.shown==po.dark;for(int i=0;i<PO_STRIPS;i++)same&=po.strip_dark[i]==po.dark;
-            assert(same && lv_obj_get_style_bg_opa(po.strip[PO_STRIPS-1],0)==po_dim_opa(po.dark));}
-        touch_at(kx+384,ky,false);
-        sl_power_filter_button(BUTTON_POWER);sl_power_filter_button(BUTTON_POWER|BUTTON_REL);   /* a press in the last glide changes nothing */
-        for(int i=0;i<30;i++)frame(16);
-        /* not from inside LVGL's timers (the goodbye could not draw there): the main loop's turn */
+        sl_power_filter_button(BUTTON_POWER|BUTTON_REL);assert(po_is_open());
+        lv_obj_send_event(po.power_btn,LV_EVENT_CLICKED,NULL);frame(50);
         assert(poweroffs==offs && po_is_open() && po_power_off);
-        lv_obj_send_event(po.knob,LV_EVENT_PRESSED,NULL);assert(!po.dragging);             /* nothing takes it back now */
         sl_power_tick();
-        assert(poweroffs==offs+1 && !po_is_open() && bye && !lv_obj_has_flag(bye,LV_OBJ_FLAG_HIDDEN));   /* all the way: off, the goodbye up */
+        assert(poweroffs==offs+1 && !po_is_open() && bye && !lv_obj_has_flag(bye,LV_OBJ_FLAG_HIDDEN));
+        bye_cancel();
         sl_power_state_init(&sl_power,sl_ms());
         sl_power_filter_button(BUTTON_POWER);sl_power.power_at-=SL_POWER_HOLD_MS+50;sl_power_tick();frame(300);
         sl_power_filter_button(BUTTON_POWER|BUTTON_REL);assert(po_is_open() && po.power_btn && po.reboot_btn);
@@ -10691,9 +10574,9 @@ int main(void) {
         bye_cancel();
         sl_power_state_init(&sl_power,sl_ms());
         sl_power_filter_button(BUTTON_POWER);sl_power.power_at-=SL_POWER_FORCE_MS+50;sl_power_tick();frame(100);
-        assert(poweroffs==offs+2 && !po_is_open());                                         /* held on and on: off, always */
+        assert(poweroffs==offs+2 && !po_is_open());
         sl_power_filter_button(BUTTON_POWER|BUTTON_REL);sl_power_state_init(&sl_power,sl_ms());sl_power_apply();
-        bye_cancel();   /* the goodbye screen: on the player, nothing is left to see it */
+        bye_cancel();
         sl_power_running=was_running;frame(300);
     }
     test_status=0;
@@ -12396,25 +12279,14 @@ int main(void) {
             printf("perf magic sky paint  R1 est %.1f ms\n",((b.tv_sec-a.tv_sec)*1e9+(b.tv_nsec-a.tv_nsec))/200e6*PF_K);
             magic_started=sl_ms()-100000;frame(16);
         }page_pop();for(int i=0;i<50;i++)frame(16);}
-        if(!only||!strcmp(only,"power")){   /* slide to power off: slow there and back, quick partial swipes, never to the end */
+        if(!only||!strcmp(only,"power")){   /* power menu open and close */
         bool was_running=sl_power_running;sl_power_running=true;sl_power_suspended=false;
         sl_power_state_init(&sl_power,sl_ms());sl_power_apply();frame(100);
         pf_begin("power open");
         sl_power_filter_button(BUTTON_POWER);sl_power.power_at-=SL_POWER_HOLD_MS+50;sl_power_tick();
         for(int i=0;i<30;i++)pf_frame(16);pf_end();sl_power_filter_button(BUTTON_POWER|BUTTON_REL);for(int i=0;i<60;i++)frame(16);
         assert(po_is_open());int offs=poweroffs;
-        pf_begin("power slide");
-        for(int r=0;r<3*reps;r++){
-            lv_area_t k;lv_obj_get_coords(po.knob,&k);int kx=(k.x1+k.x2)/2,ky=(k.y1+k.y2)/2;
-            t_x=kx;t_y=ky;t_down=true;pf_frame(16);
-            for(int i=1;i<=60;i++){t_x=kx+i*5;pf_frame(16);}          /* slow, to 89 % */
-            for(int i=59;i>=0;i--){t_x=kx+i*5;pf_frame(16);}          /* and back */
-            t_down=false;pf_frame(16);for(int i=0;i<20;i++)pf_frame(16);
-            t_x=kx;t_down=true;pf_frame(16);
-            for(int i=1;i<=8;i++){t_x=kx+i*32;pf_frame(16);}          /* a quick swipe, let go short */
-            t_down=false;pf_frame(16);for(int i=0;i<40;i++)pf_frame(16);
-        }
-        pf_end();assert(poweroffs==offs && po_is_open());
+        assert(poweroffs==offs && po_is_open());
         pf_begin("power close");po_close();for(int i=0;i<30;i++)pf_frame(16);pf_end();assert(!po_is_open());sl_power_running=was_running;for(int i=0;i<30;i++)frame(16);}
         if(!only||!strcmp(only,"play")){   /* music started (all songs, shuffled), shuffle switched, the frames after:
                                            * what the UI thread holds while the decoder needs it (stutters at a start) */
