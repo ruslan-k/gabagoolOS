@@ -212,6 +212,9 @@ static size_t dump_len;
 static int bt_tap_fd = -1;
 static int bt_tap_tried;
 static long bt_tap_retry_at;
+static uint64_t bt_resamp_phase;
+static int16_t bt_resamp_prev[2];
+static unsigned int bt_resamp_rate;
 /* Observability: there is no gdb on this device, so the only way to see what
  * this function does is to let it leave a trace behind. Updated on the audio
  * thread, read by anyone through /usr/data/m6-tap-state. */
@@ -240,6 +243,8 @@ static void m6_pcm_bt_tap(const void *p, size_t len)
         }
         bt_tap_tried = 0;
         bt_tap_retry_at = 0;
+        bt_resamp_phase = 0;
+        bt_resamp_rate = 0;
         return;
     }
 
@@ -260,6 +265,45 @@ static void m6_pcm_bt_tap(const void *p, size_t len)
     }
     if (bt_tap_fd < 0) return;
 
+    /* A2DP SBC negotiates 44100 Hz; if Rockbox is playing a 48 kHz (or other
+     * non-44.1 kHz) track natively to the ES9018, linearly resample to 44100 Hz
+     * for the Bluetooth tap so pitch stays accurate and the FIFO never overflows. */
+    int16_t resamp_buf[4096 * 2];
+    const uint8_t *src = (const uint8_t *)p;
+    size_t rem = len - (len % M6_FRAME_BYTES);
+    if (stream_rate && stream_rate != 44100u && rem >= M6_FRAME_BYTES)
+    {
+        if (bt_resamp_rate != stream_rate)
+        {
+            bt_resamp_rate = stream_rate;
+            bt_resamp_phase = 0;
+            bt_resamp_prev[0] = bt_resamp_prev[1] = 0;
+        }
+        const int16_t *in = (const int16_t *)src;
+        unsigned int in_frames = (unsigned int)(rem / M6_FRAME_BYTES);
+        uint64_t step = ((uint64_t)stream_rate << 16) / 44100u;
+        unsigned int out_frames = 0;
+        uint64_t limit = (uint64_t)in_frames << 16;
+        while (bt_resamp_phase < limit && out_frames < 4096u)
+        {
+            unsigned int idx = (unsigned int)(bt_resamp_phase >> 16);
+            int32_t frac = (int32_t)(bt_resamp_phase & 0xffffu);
+            int32_t l0 = idx == 0 ? bt_resamp_prev[0] : in[(idx - 1u) * 2u];
+            int32_t r0 = idx == 0 ? bt_resamp_prev[1] : in[(idx - 1u) * 2u + 1u];
+            int32_t l1 = in[idx * 2u];
+            int32_t r1 = in[idx * 2u + 1u];
+            resamp_buf[out_frames * 2u]     = (int16_t)(l0 + (((l1 - l0) * frac) >> 16));
+            resamp_buf[out_frames * 2u + 1] = (int16_t)(r0 + (((r1 - r0) * frac) >> 16));
+            out_frames++;
+            bt_resamp_phase += step;
+        }
+        bt_resamp_phase -= limit;
+        bt_resamp_prev[0] = in[(in_frames - 1u) * 2u];
+        bt_resamp_prev[1] = in[(in_frames - 1u) * 2u + 1u];
+        src = (const uint8_t *)resamp_buf;
+        rem = (size_t)out_frames * M6_FRAME_BYTES;
+    }
+
     sigset_t pipe_set, old_set;
     sigemptyset(&pipe_set);
     sigaddset(&pipe_set, SIGPIPE);
@@ -269,8 +313,6 @@ static void m6_pcm_bt_tap(const void *p, size_t len)
      * multiple of M6_FRAME_BYTES=4) so a partial write can never split an
      * S16 stereo frame across the FIFO.  On EAGAIN (pipe full), drop the rest
      * of this period immediately so the audio thread never stalls. */
-    const uint8_t *src = (const uint8_t *)p;
-    size_t rem = len - (len % M6_FRAME_BYTES);
     int lost = 0;
     int w_errno = 0;
     ssize_t last_w = 0;
@@ -721,7 +763,8 @@ static void *writer_thread(void *arg)
              * avoiding the 1 kHz sleep_ms(1) busy-poll that pins cpufreq. */
             unsigned int margin = queued > 2 * period_frames ? queued - 2 * period_frames : 0;
             long ms = (long)((uint64_t)margin * 1000u / stream_rate);
-            if (ms > 20) ms = 20;
+            long max_sleep = (m6_bt_get() == M6_BT_STREAMING) ? 10 : 20;
+            if (ms > max_sleep) ms = max_sleep;
             sleep_ms(ms >= 2 ? ms : 1);
         }
         else if (!copied)

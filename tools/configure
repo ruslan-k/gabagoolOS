@@ -658,9 +658,10 @@ arm1176jzlinuxcc () {
 }
 
 armm6linuxcc () {
- GCCOPTS=`echo $CCOPTS | sed -e s/-ffreestanding// -e s/-nostdlib//`
+ GCCOPTS=`echo $CCOPTS | sed -e s/-ffreestanding// -e s/-nostdlib// -e s/-Os/-O2/`
  # arch is preset for M6, so the auto-detected GCC>=8 UAL flag is skipped.
- GCCOPTS="$GCCOPTS -mcpu=cortex-a53 -mfloat-abi=hard -marm -mno-unaligned-access -masm-syntax-unified -D_GNU_SOURCE=1 -D_REENTRANT"
+ # Exynos 7270 Cortex-A53 has full ARMv8 NEON SIMD and hardware unaligned access.
+ GCCOPTS="$GCCOPTS -mcpu=cortex-a53 -mfpu=neon-fp-armv8 -mfloat-abi=hard -marm -masm-syntax-unified -D_GNU_SOURCE=1 -D_REENTRANT"
  GCCOPTIMIZE=''
  # No libasound: the musl loader on this firmware dies mapping it (SEGV_ACCERR)
  # before main(). PCM goes straight to the device node instead.

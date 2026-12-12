@@ -993,6 +993,10 @@ static void spoon_trail_feed(void);       /* Freaky Spoon's presses, from the sa
 static void spoon_trail_skip(void);
 unsigned button_touch_trail_end(void);    /* button-devinput.c */
 int button_touch_trail(unsigned *at, int *pos);
+#if defined(FIIO_M6_LINUX) && !defined(SIMULATOR)
+int m6_touch_poll_now(int *pos);
+void m6_touch_wait_ms(unsigned int ms);
+#endif
 static void uq_sheet_drag(int dy);
 static void uq_sheet_release(int dy, int vy);
 static void acts_sheet_drag(int dy);
@@ -1031,7 +1035,11 @@ static uint32_t touch_down_since;     /* when the finger went down, 0: up (sl_ho
 static void touch_read(lv_indev_t *indev, lv_indev_data_t *data)
 {
     int pos = 0;
+#if defined(FIIO_M6_LINUX) && !defined(SIMULATOR)
+    int btn = m6_touch_poll_now(&pos);
+#else
     int btn = button_status_wdata(&pos);
+#endif
     bool down = (btn & BUTTON_TOUCHSCREEN) != 0;
     int x = pos >> 16, y = pos & 0xffff;
     if (x < 0) x = 0;
@@ -9674,7 +9682,7 @@ static void lv_core_init(void)
     lv_init();
     lv_tick_set_cb(sl_ms);
     disp = lv_display_create(W, H);
-#if defined(HIBY_R1) && !defined(SIMULATOR)
+#if (defined(HIBY_R1) || defined(FIIO_M6_LINUX)) && !defined(SIMULATOR)
     {   /* the framebuffer is one upright 480 x 800 RGB565 panel, 4-aligned */
         const uint16_t *fb = SL_SCREEN_PIXELS();
         sl_direct_ok = LCD_FBWIDTH == W && fb && ((uintptr_t)fb & 3) == 0 &&
@@ -11811,6 +11819,22 @@ static void sloppy_run(void)
             if (ticks < need) ticks = need;
         }
         if (sl_idle_rest && ticks < 20) ticks = 20;
+#if defined(FIIO_M6_LINUX) && !defined(SIMULATOR)
+        /* During active gestures or animations on M6, avoid coarse 10 ms tick
+         * quantization (and 100% CPU yield() spinning when wait < 10 ms) by
+         * polling the touchscreen fd for the exact millisecond wait. */
+        if (busy && !wallpaper_screen_dark && !sl_idle_rest &&
+            !heard_waiting() && !(is_playing() && pcmbuf_is_lowdata()) &&
+            wait != LV_NO_TIMER_READY && wait > 0 && wait < 25)
+        {
+            uint64_t wait_from = sl_perf_now_us();
+            m6_touch_wait_ms(wait);
+            uint64_t waited = sl_perf_now_us() - wait_from;
+            heard_pass(drew_ms, (uint32_t)(waited / 1000));
+            sl_cmd_tap_release();
+        }
+        else
+#endif
         if (ticks < 1)
         {
             yield();

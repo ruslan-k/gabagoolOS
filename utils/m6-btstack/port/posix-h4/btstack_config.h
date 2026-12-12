@@ -25,7 +25,6 @@
 #define ENABLE_LOG_ERROR
 #define ENABLE_LOG_INFO
 #define ENABLE_PRINTF_HEXDUMP
-#define ENABLE_PRINTF_TO_LOG
 #define ENABLE_SCO_OVER_HCI
 #define ENABLE_SDP_DES_DUMP
 #define ENABLE_SOFTWARE_AES128
@@ -46,8 +45,10 @@
 // allow for one NetKey update
 #define MAX_NR_MESH_NETWORK_KEYS      (MAX_NR_MESH_SUBNETS+1)
 
-// Cap outstanding ACL packets: the SCSC combo firmware starves Wi-Fi when the
-// A2DP stream fills the controller queue (measured: loss grows 4% -> 31%).
-#define MAX_NR_CONTROLLER_ACL_BUFFERS 1
+// Cap outstanding ACL packets to 2: keeps one packet on-air and one queued in
+// SCSC RAM for smooth A2DP pacing without filling the controller queue and
+// starving Wi-Fi (unbounded queue caused 31% Wi-Fi loss; cap=1 had zero
+// pipelining and stuttered on 2.4 GHz coexistence).
+#define MAX_NR_CONTROLLER_ACL_BUFFERS 2
 
 #endif

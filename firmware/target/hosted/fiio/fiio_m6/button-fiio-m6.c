@@ -16,6 +16,8 @@
 #include <unistd.h>
 #include <stdio.h>
 #include <stdbool.h>
+#include <pthread.h>
+#include <time.h>
 #include <sys/ioctl.h>
 
 #include "button.h"
@@ -36,6 +38,7 @@ struct m6_input_event {
 };
 _Static_assert(sizeof(struct m6_input_event) == 16, "M6 evdev ABI");
 
+static pthread_mutex_t input_mtx = PTHREAD_MUTEX_INITIALIZER;
 static struct pollfd poll_fds[NR_POLL_DESC];
 static int button_bitmap;
 static bool touch_down;
@@ -67,19 +70,28 @@ static void trail_push(bool down)
 
 unsigned button_touch_trail_end(void)
 {
-    return trail_n;
+    pthread_mutex_lock(&input_mtx);
+    unsigned n = trail_n;
+    pthread_mutex_unlock(&input_mtx);
+    return n;
 }
 
 int button_touch_trail(unsigned *at, int *pos)
 {
+    pthread_mutex_lock(&input_mtx);
     unsigned n = trail_n;
     if (n - *at > TOUCH_TRAIL)
         *at = n - TOUCH_TRAIL;
     if (*at == n)
+    {
+        pthread_mutex_unlock(&input_mtx);
         return -1;
+    }
     unsigned i = (*at)++ % TOUCH_TRAIL;
     *pos = trail_pos[i];
-    return trail_down[i];
+    int down = trail_down[i];
+    pthread_mutex_unlock(&input_mtx);
+    return down;
 }
 
 static int phys_map(int code)
@@ -105,6 +117,7 @@ int button_map_with_id(int keycode, int id)
 
 void touchscreen_enable_device(bool en)
 {
+    pthread_mutex_lock(&input_mtx);
     if (!en && touch_down)
         trail_push(false);
     touch_enabled = en;
@@ -113,10 +126,12 @@ void touchscreen_enable_device(bool en)
         touch_down = false;
         button_bitmap &= ~BUTTON_TOUCHSCREEN;
     }
+    pthread_mutex_unlock(&input_mtx);
 }
 
 void button_init_device(void)
 {
+    pthread_mutex_lock(&input_mtx);
     for (int i = 0; i < NR_POLL_DESC; i++)
     {
         char path[32];
@@ -131,10 +146,12 @@ void button_init_device(void)
         ioctl(poll_fds[1].fd, EVIOCGABS(ABS_MT_POSITION_X), &abs_x);
         ioctl(poll_fds[1].fd, EVIOCGABS(ABS_MT_POSITION_Y), &abs_y);
     }
+    pthread_mutex_unlock(&input_mtx);
 }
 
 void button_close_device(void)
 {
+    pthread_mutex_lock(&input_mtx);
     for (int i = 0; i < NR_POLL_DESC; i++)
     {
         if (poll_fds[i].fd >= 0)
@@ -143,20 +160,17 @@ void button_close_device(void)
     }
     button_bitmap = 0;
     touch_down = false;
+    pthread_mutex_unlock(&input_mtx);
 }
 
-#ifdef HAVE_BUTTON_DATA
-int button_read_device(int *data)
+static void drain_evdev_locked(int first, int last)
 {
-#else
-int button_read_device(void)
-{
-#endif
     struct m6_input_event event;
+    int count = last - first + 1;
 
-    while (poll(poll_fds, NR_POLL_DESC, 0) > 0)
+    while (poll(&poll_fds[first], (nfds_t)count, 0) > 0)
     {
-        for (int i = 0; i < NR_POLL_DESC; i++)
+        for (int i = first; i <= last; i++)
         {
             if (poll_fds[i].fd < 0)
                 continue;
@@ -211,10 +225,56 @@ int button_read_device(void)
             }
         }
     }
+}
+
+#ifdef HAVE_BUTTON_DATA
+int button_read_device(int *data)
+{
+#else
+int button_read_device(void)
+{
+#endif
+    pthread_mutex_lock(&input_mtx);
+    drain_evdev_locked(0, NR_POLL_DESC - 1);
 #ifdef HAVE_BUTTON_DATA
     if (data) *data = (last_x << 16) | last_y;
 #endif
-    return button_bitmap;
+    int bm = button_bitmap;
+    pthread_mutex_unlock(&input_mtx);
+    return bm;
+}
+
+/* Immediate touchscreen poll for the UI thread: drains /dev/input/event1 right
+ * before LVGL reads pointer state so drags never lag behind the 100 Hz tick. */
+int m6_touch_poll_now(int *pos)
+{
+    pthread_mutex_lock(&input_mtx);
+    drain_evdev_locked(1, 1);
+    if (pos) *pos = (last_x << 16) | last_y;
+    int bm = button_bitmap;
+    pthread_mutex_unlock(&input_mtx);
+    return bm;
+}
+
+/* Sub-tick precise wait during active scrolling/animations: sleeps up to ms
+ * milliseconds while waking immediately on any touchscreen event. */
+void m6_touch_wait_ms(unsigned int ms)
+{
+    if (ms == 0)
+        return;
+    pthread_mutex_lock(&input_mtx);
+    int fd = poll_fds[1].fd;
+    pthread_mutex_unlock(&input_mtx);
+    if (fd >= 0)
+    {
+        struct pollfd p = { .fd = fd, .events = POLLIN, .revents = 0 };
+        poll(&p, 1, (int)ms);
+    }
+    else
+    {
+        struct timespec ts = { (time_t)(ms / 1000u), (long)((ms % 1000u) * 1000000u) };
+        nanosleep(&ts, NULL);
+    }
 }
 
 /* Test channel ("tap x y" in the cmd file): put a contact where a finger
@@ -225,6 +285,7 @@ int button_read_device(void)
  * LVGL reader sees the same pair it sees from a finger. */
 void touchscreen_inject(int x, int y, bool down)
 {
+    pthread_mutex_lock(&input_mtx);
     if (x < 0) x = 0;
     if (y < 0) y = 0;
     if (x >= LCD_WIDTH) x = LCD_WIDTH - 1;
@@ -239,6 +300,7 @@ void touchscreen_inject(int x, int y, bool down)
         button_bitmap &= ~BUTTON_TOUCHSCREEN;
         trail_push(false);
     }
+    pthread_mutex_unlock(&input_mtx);
 }
 
 bool headphones_inserted(void)

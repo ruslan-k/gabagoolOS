@@ -21,6 +21,32 @@
 #include <sys/syscall.h>
 #include <time.h>
 #include <unistd.h>
+#ifdef __ARM_NEON
+#include <arm_neon.h>
+#endif
+
+static inline void m6_rgb565_to_rgba_row(uint8_t *dst, const uint16_t *src, unsigned count) {
+    unsigned col = 0;
+#ifdef __ARM_NEON
+    const uint16x8_t mask6 = vdupq_n_u16(63);
+    const uint16x8_t mask5 = vdupq_n_u16(31);
+    const uint8x8_t alpha = vdup_n_u8(255);
+    for (; col + 8 <= count; col += 8) {
+        uint16x8_t px = vld1q_u16(src + col);
+        uint8x8_t r5 = vmovn_u16(vshrq_n_u16(px, 11));
+        uint8x8_t g6 = vmovn_u16(vandq_u16(vshrq_n_u16(px, 5), mask6));
+        uint8x8_t b5 = vmovn_u16(vandq_u16(px, mask5));
+        uint8x8x4_t rgba;
+        rgba.val[0] = vorr_u8(vshl_n_u8(r5, 3), vshr_n_u8(r5, 2));
+        rgba.val[1] = vorr_u8(vshl_n_u8(g6, 2), vshr_n_u8(g6, 4));
+        rgba.val[2] = vorr_u8(vshl_n_u8(b5, 3), vshr_n_u8(b5, 2));
+        rgba.val[3] = alpha;
+        vst4_u8(dst + col * 4, rgba);
+    }
+#endif
+    for (; col < count; col++)
+        m6_rgb565_rgba(src[col], dst + col * 4);
+}
 
 #define W 480
 #define H 800
@@ -28,7 +54,7 @@
 struct surface { int fd, handle, fence; uint8_t *pixels; struct m6_dirty dirty; };
 struct m6_display {
     pthread_mutex_t lock;
-    int ion, fb, active, failed, blanked;
+    int ion, fb, active, failed, blanked, shadow_valid;
     unsigned frames, retired;
     uint8_t *shadow;
     struct surface s[2];
@@ -135,7 +161,7 @@ int m6_display_close(struct m6_display *d) {
     free(d->shadow);free(d);
     return result;
 }
-static int present(struct m6_display *d) {
+static int present_surface(struct m6_display *d, const uint16_t *fb_base, size_t fb_stride) {
     int index=d->active<0?0:1-d->active;
     struct surface *s=&d->s[index];
     /* Wait for the buffer we are about to write into, not for the one we
@@ -147,9 +173,20 @@ static int present(struct m6_display *d) {
      * buffer never deserved. */
     if(s->fence>=0) {if(retire(d,s)<0) return -1;}
     struct m6_dirty *r=&s->dirty;
-    if(r->x2>=0) for(int y=r->y1;y<=r->y2;y++) {
-        size_t offset=(y*W+r->x1)*4;
-        memcpy(s->pixels+offset,d->shadow+offset,(r->x2-r->x1+1)*4);
+    if(r->x2>=0) {
+        unsigned rw = (unsigned)(r->x2 - r->x1 + 1);
+        if (fb_base) {
+            for (int y = r->y1; y <= r->y2; y++) {
+                m6_rgb565_to_rgba_row(s->pixels + ((size_t)y * W + (size_t)r->x1) * 4,
+                                      fb_base + (size_t)y * fb_stride + (size_t)r->x1,
+                                      rw);
+            }
+        } else {
+            for (int y = r->y1; y <= r->y2; y++) {
+                size_t offset = ((size_t)y * W + (size_t)r->x1) * 4;
+                memcpy(s->pixels + offset, d->shadow + offset, rw * 4);
+            }
+        }
     }
     r->x2=-1;
     struct m6_ion_fd sync={.handle=s->handle,.fd=s->fd};
@@ -234,6 +271,9 @@ static int present(struct m6_display *d) {
                 d->retire_worst, d->retire_long, d->retire_n);
     }
     return 0;
+}
+static int present(struct m6_display *d) {
+    return present_surface(d, NULL, 0);
 }
 #define M6_CAPTURE "/run/m6-lcd"
 static char capture_path[256];
@@ -325,9 +365,9 @@ int m6_display_update(struct m6_display *d, unsigned x, unsigned y,
     pthread_mutex_lock(&d->lock);
     if(d->failed){pthread_mutex_unlock(&d->lock);errno=EIO;return -1;}
     for(unsigned row=0;row<height;row++)
-        for(unsigned col=0;col<width;col++)
-            m6_rgb565_rgba(pixels[row*stride_pixels+col],
-                           d->shadow+((y+row)*W+x+col)*4);
+        m6_rgb565_to_rgba_row(d->shadow+((size_t)(y+row)*W+x)*4,
+                              pixels+(size_t)row*stride_pixels, width);
+    d->shadow_valid = 1;
     for(int i=0;i<2;i++)
         m6_dirty_add(&d->s[i].dirty,x,y,x+width-1,y+height-1);
     pthread_mutex_unlock(&d->lock);
@@ -363,7 +403,7 @@ int m6_display_blank(struct m6_display *d, int blank) {
     d->blanked = 0;
     for (int i = 0; i < 2; i++)
         m6_dirty_add(&d->s[i].dirty, 0, 0, W - 1, H - 1);
-    if (d->frames && present(d) < 0) { d->failed = 1; saved_errno = errno; rc = -1; }
+    if (d->frames && d->shadow_valid && present(d) < 0) { d->failed = 1; saved_errno = errno; rc = -1; }
 out:
     pthread_mutex_unlock(&d->lock);
     if (rc < 0) errno = saved_errno;
@@ -382,6 +422,44 @@ int m6_display_present(struct m6_display *d) {
     if (capture_path[0] || pending_shot || !cmd_read(&m6_pending)) {
         if (!pending_shot) m6_shot = 0;
         capture_write(d->shadow, BYTES);
+    }
+    pthread_mutex_unlock(&d->lock);
+    return 0;
+}
+
+int m6_display_present_rgb565(struct m6_display *d, unsigned x, unsigned y,
+                              unsigned width, unsigned height,
+                              const uint16_t *fb_base, size_t stride_pixels) {
+    if (!d || !fb_base || !width || !height || x >= W || y >= H ||
+        width > W - x || height > H - y || stride_pixels < W) {
+        errno = EINVAL;
+        return -1;
+    }
+    pthread_mutex_lock(&d->lock);
+    if (d->failed) { pthread_mutex_unlock(&d->lock); errno = EIO; return -1; }
+    for (int i = 0; i < 2; i++)
+        m6_dirty_add(&d->s[i].dirty, (int)x, (int)y, (int)(x + width - 1), (int)(y + height - 1));
+    if (d->blanked) {
+        pthread_mutex_unlock(&d->lock);
+        return 0;
+    }
+    if (present_surface(d, fb_base, stride_pixels) < 0) {
+        int e = errno;
+        d->failed = 1;
+        pthread_mutex_unlock(&d->lock);
+        errno = e;
+        return -1;
+    }
+    int pending_shot = m6_shot == 2;
+    if (capture_path[0] || pending_shot || !cmd_read(&m6_pending)) {
+        if (!pending_shot) m6_shot = 0;
+        if (capture_path[0]) {
+            for (unsigned row = 0; row < H; row++)
+                m6_rgb565_to_rgba_row(d->shadow + (size_t)row * W * 4,
+                                      fb_base + (size_t)row * stride_pixels, W);
+            d->shadow_valid = 1;
+            capture_write(d->shadow, BYTES);
+        }
     }
     pthread_mutex_unlock(&d->lock);
     return 0;

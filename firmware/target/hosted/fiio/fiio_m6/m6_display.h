@@ -14,6 +14,11 @@ int m6_display_update(struct m6_display *, unsigned x, unsigned y,
                       size_t stride_pixels);
 /* Submit the accumulated dirty region via the existing fenced DECON ABI. */
 int m6_display_present(struct m6_display *);
+/* Zero-copy fast path: convert dirty rect directly from full-screen RGB565
+ * framebuffer into the ION backbuffer and present to DECON. */
+int m6_display_present_rgb565(struct m6_display *, unsigned x, unsigned y,
+                              unsigned width, unsigned height,
+                              const uint16_t *fb_base, size_t stride_pixels);
 /* Power-gate DECON/MIPI-DSI via FBIOBLANK (1=POWERDOWN, 0=UNBLANK). */
 int m6_display_blank(struct m6_display *, int blank);
 struct m6_cmd { uint8_t kind, value; int16_t x, y; int32_t code; };

@@ -22,6 +22,7 @@ echo "b - Create A2DP Source connection to addr 50:5E:5C:2D:4C:02, cid 0x01."
 echo "A2DP Source: Stream started."
 trap 'echo "M6_HANGUP"' USR1
 trap 'printf "11:22:33:44:55:66\tTest Speaker\nAA:BB:CC:DD:EE:FF\tHeadphones\n" > "$TMP/m6-bt-scan.results"; echo "M6_SCAN_DONE count=2"' USR2
+trap 'echo "M6_BT_DISCONNECTED reason=0x08 handle=0x0001"' HUP
 trap 'exit 0' TERM INT
 while :; do
     sleep 1 &
@@ -84,6 +85,28 @@ int main(void)
     assert(m6_bt_connect("AA:BB:CC:DD:EE:FF") == true);
     assert(m6_bt_peer(peer) == true);
     assert(strcmp(peer, "AA:BB:CC:DD:EE:FF") == 0);
+    wait_state(M6_BT_STREAMING);
+
+    /* 3b. Remote HCI disconnect log line returns supervisor to IDLE immediately */
+    FILE *logf = fopen(BT_LOG_PATH, "a");
+    assert(logf != NULL);
+    fputs("M6_BT_DISCONNECTED reason=0x08 handle=0x0001\n", logf);
+    fclose(logf);
+    wait_state(M6_BT_IDLE);
+    logf = fopen(BT_LOG_PATH, "a");
+    assert(logf != NULL);
+    fputs("A2DP Source: Stream started, a2dp_cid 0x01, local_seid 0x01\n", logf);
+    fclose(logf);
+    wait_state(M6_BT_STREAMING);
+    logf = fopen(BT_LOG_PATH, "a");
+    assert(logf != NULL);
+    fputs("A2DP Source: Signaling released.\n", logf);
+    fclose(logf);
+    wait_state(M6_BT_IDLE);
+    logf = fopen(BT_LOG_PATH, "a");
+    assert(logf != NULL);
+    fputs("A2DP Source: Stream started, a2dp_cid 0x01, local_seid 0x01\n", logf);
+    fclose(logf);
     wait_state(M6_BT_STREAMING);
 
     /* Verify argv in log contains the peer MAC */

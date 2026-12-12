@@ -29,7 +29,8 @@ sed -i "s/^#define REMOTE_ADDR_STRING .*/#define REMOTE_ADDR_STRING \"$PEER\"/" 
 
 make -C "$BTSTACK_DIR/port/posix-h4" clean
 make -C "$BTSTACK_DIR/port/posix-h4" -j4 \
-    CC="${PREFIX}gcc" AR="${PREFIX}ar" a2dp_source_demo
+    CC="${PREFIX}gcc -O2 -mcpu=cortex-a53 -mfpu=neon-fp-armv8 -mfloat-abi=hard" \
+    AR="${PREFIX}ar" a2dp_source_demo
 
 echo "built: $BTSTACK_DIR/port/posix-h4/a2dp_source_demo"
 file "$BTSTACK_DIR/port/posix-h4/a2dp_source_demo"

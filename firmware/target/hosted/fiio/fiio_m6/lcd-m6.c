@@ -81,8 +81,19 @@ static void display_rect(int x, int y, int w, int h,
 
 void lcd_update(void)
 {
-    display_rect(0, 0, LCD_WIDTH, LCD_HEIGHT, lcd_framebuffer_default.fb_ptr,
-                 LCD_NATIVE_STRIDE(lcd_framebuffer_default.stride));
+    if (!display) return;
+    if (m6_display_present_rgb565(display, 0, 0, LCD_WIDTH, LCD_HEIGHT,
+                                  lcd_framebuffer_default.fb_ptr,
+                                  LCD_NATIVE_STRIDE(lcd_framebuffer_default.stride)) < 0)
+    {
+        perror("M6 display present");
+        exit(EXIT_FAILURE);
+    }
+    if (!first_present)
+    {
+        first_present = true;
+        fprintf(stderr, "M6_GABAGOOL_DECON_PRESENT_ACCEPTED %dx%d\n", LCD_WIDTH, LCD_HEIGHT);
+    }
 }
 
 void lcd_update_rect(int x, int y, int width, int height)
@@ -93,6 +104,24 @@ void lcd_update_rect(int x, int y, int width, int height)
     if (width > LCD_WIDTH - x) width = LCD_WIDTH - x;
     if (height > LCD_HEIGHT - y) height = LCD_HEIGHT - y;
     if (width <= 0 || height <= 0) return;
-    display_rect(x, y, width, height, FBADDR(x, y),
-                 LCD_NATIVE_STRIDE(lcd_current_viewport->buffer->stride));
+    size_t stride = LCD_NATIVE_STRIDE(lcd_current_viewport->buffer->stride);
+    if (display &&
+        lcd_current_viewport->buffer->fb_ptr == lcd_framebuffer_default.fb_ptr &&
+        stride >= LCD_WIDTH)
+    {
+        if (m6_display_present_rgb565(display, (unsigned)x, (unsigned)y,
+                                      (unsigned)width, (unsigned)height,
+                                      lcd_framebuffer_default.fb_ptr, stride) < 0)
+        {
+            perror("M6 display present");
+            exit(EXIT_FAILURE);
+        }
+        if (!first_present)
+        {
+            first_present = true;
+            fprintf(stderr, "M6_GABAGOOL_DECON_PRESENT_ACCEPTED %dx%d\n", LCD_WIDTH, LCD_HEIGHT);
+        }
+        return;
+    }
+    display_rect(x, y, width, height, FBADDR(x, y), stride);
 }

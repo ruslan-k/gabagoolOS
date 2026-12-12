@@ -376,6 +376,11 @@ static const hci_dump_t dump_stderr = {
 };
 
 int main(int argc, const char * argv[]){
+    /* Always line-buffer stdout/stderr even when redirected to m6-bt.log so
+     * m6_bt.c sees Stream started / Signaling released / disconnect lines
+     * immediately rather than waiting for a 4 KiB stdio block to fill. */
+    setvbuf(stdout, NULL, _IOLBF, 0);
+    setvbuf(stderr, NULL, _IOLBF, 0);
 
     int status = btstack_main_config( argc, argv, &config, custom_address, &tlv_reset, &airoc_download_mode );
     if (status != 0){

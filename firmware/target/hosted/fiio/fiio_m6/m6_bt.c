@@ -207,7 +207,9 @@ static void bt_fold_line_locked(const char *line)
         st = M6_BT_STREAMING;
     else if (strstr(line, "A2DP Source: Stream paused") ||
              strstr(line, "A2DP Source: Stream released") ||
+             strstr(line, "A2DP Source: Signaling released") ||
              strstr(line, "Signaling connection released") ||
+             strstr(line, "M6_BT_DISCONNECTED") ||
              strstr(line, "M6_HANGUP") ||
              strstr(line, "A2DP Source: Connection failed"))
         st = M6_BT_IDLE;

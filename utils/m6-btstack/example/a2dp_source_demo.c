@@ -374,6 +374,74 @@ static int pcm_tap_fd = -1;
 static int pcm_tap_tried;
 static int pcm_tap_preroll;
 
+/* Userspace jitter/drift ring buffer between the player's ALSA-paced FIFO
+ * bursts and BTstack's 10 ms SBC encoder timer.
+ *   - ALSA period on M6 is 4096 frames = 92.88 ms (16384 B) per burst, and
+ *     track-start prefill is 3 periods = 278.6 ms (49152 B).
+ *   - 131072 B (128 KiB) = ~743 ms at 44.1 kHz S16 stereo (power-of-two).
+ *   - 24576 B (~139 ms) preroll > 1.5x ALSA period so sawtooth troughs never
+ *     underrun during steady playback or heavy UI navigation.
+ *   - 65536 B (~371 ms) high-water > 279 ms track-start prefill, trimming to
+ *     32768 B (~186 ms) only on real long-term clock drift. */
+#define PCM_RING_SIZE       131072u
+#define PCM_RING_MASK       (PCM_RING_SIZE - 1u)
+#define PCM_PREROLL_BYTES   24576u
+#define PCM_TARGET_BYTES    32768u
+#define PCM_HIGH_WATER      65536u
+
+static uint8_t  pcm_ring[PCM_RING_SIZE];
+static uint32_t pcm_ring_r;
+static uint32_t pcm_ring_w;
+static uint8_t  pcm_partial[4];
+static uint8_t  pcm_partial_len;
+static uint32_t pcm_empty_streak;
+static unsigned long bt_stat_pkts;
+static unsigned long bt_stat_underruns;
+static unsigned long bt_stat_overruns;
+static unsigned long bt_stat_stalled;
+static uint32_t bt_stat_last_ms;
+
+static inline uint32_t pcm_ring_avail(void){
+    return pcm_ring_w - pcm_ring_r;
+}
+
+static void pcm_ring_reset(void){
+    pcm_ring_r = 0;
+    pcm_ring_w = 0;
+    pcm_partial_len = 0;
+    pcm_empty_streak = 0;
+    pcm_tap_preroll = 0;
+}
+
+static void pcm_ring_push(const uint8_t *src, uint32_t n){
+    if (n == 0) return;
+    if (n > PCM_RING_SIZE) {
+        src += n - PCM_RING_SIZE;
+        n = PCM_RING_SIZE;
+    }
+    uint32_t free_b = PCM_RING_SIZE - pcm_ring_avail();
+    if (n > free_b) {
+        uint32_t drop = (n - free_b + 3u) & ~3u;
+        pcm_ring_r += drop;
+        bt_stat_overruns++;
+    }
+    uint32_t pos = pcm_ring_w & PCM_RING_MASK;
+    uint32_t first = PCM_RING_SIZE - pos;
+    if (first > n) first = n;
+    memcpy(pcm_ring + pos, src, first);
+    if (n > first) memcpy(pcm_ring, src + first, n - first);
+    pcm_ring_w += n;
+}
+
+static void pcm_ring_pop(uint8_t *dst, uint32_t n){
+    uint32_t pos = pcm_ring_r & PCM_RING_MASK;
+    uint32_t first = PCM_RING_SIZE - pos;
+    if (first > n) first = n;
+    memcpy(dst, pcm_ring + pos, first);
+    if (n > first) memcpy(dst + first, pcm_ring, n - first);
+    pcm_ring_r += n;
+}
+
 /* Open the player's FIFO as soon as the stack runs kindles the tap: the player
  * only opens a FIFO that already has a reader, and a speaker is usually
  * connected after Bluetooth is switched on, not before.  A reader that holds
@@ -390,39 +458,78 @@ static int pcm_tap_arm(void){
     return pcm_tap_fd >= 0;
 }
 
-static bool pcm_tap_read(int16_t * pcm_buffer, int bytes){
+static void pcm_tap_fill(void){
     if (!pcm_tap_tried) {
         pcm_tap_tried = 1;
         pcm_tap_fd = open("/usr/data/m6-bt-pcm", O_RDWR | O_NONBLOCK | O_CLOEXEC);
         if (pcm_tap_fd >= 0) printf("A2DP Source: PCM tap attached (/usr/data/m6-bt-pcm)\n");
     }
+    if (pcm_tap_fd < 0) return;
+    uint8_t tmp[4096];
+    for (int i = 0; i < 16; i++) {
+        ssize_t got = read(pcm_tap_fd, tmp + pcm_partial_len, sizeof(tmp) - pcm_partial_len);
+        if (got <= 0) {
+            if (got < 0 && errno != EAGAIN && errno != EINTR) {
+                close(pcm_tap_fd);
+                pcm_tap_fd = -1;
+                pcm_tap_tried = 0;
+                pcm_ring_reset();
+            }
+            break;
+        }
+        if (pcm_partial_len) {
+            memcpy(tmp, pcm_partial, pcm_partial_len);
+            got += pcm_partial_len;
+            pcm_partial_len = 0;
+        }
+        uint32_t aligned = (uint32_t)got & ~3u;
+        uint32_t rem = (uint32_t)got - aligned;
+        if (aligned) pcm_ring_push(tmp, aligned);
+        if (rem) {
+            memcpy(pcm_partial, tmp + aligned, rem);
+            pcm_partial_len = (uint8_t)rem;
+        }
+    }
+    if (pcm_ring_avail() > PCM_HIGH_WATER) {
+        uint32_t drop = (pcm_ring_avail() - PCM_TARGET_BYTES) & ~3u;
+        pcm_ring_r += drop;
+        bt_stat_overruns++;
+    }
+}
+
+static bool pcm_tap_read(int16_t * pcm_buffer, int bytes){
+    pcm_tap_fill();
     if (pcm_tap_fd < 0) return false;
-    // Pre-roll: one full chunk first, so we never start mid-sample.
+    uint32_t need = (uint32_t)bytes;
     if (!pcm_tap_preroll) {
-        ssize_t got = read(pcm_tap_fd, pcm_buffer, bytes);
-        if (got != bytes) return false;
+        if (pcm_ring_avail() < PCM_PREROLL_BYTES) return false;
         pcm_tap_preroll = 1;
+        pcm_empty_streak = 0;
+    }
+    if (pcm_ring_avail() >= need) {
+        pcm_ring_pop((uint8_t *)pcm_buffer, need);
+        pcm_empty_streak = 0;
         return true;
     }
-    ssize_t got = read(pcm_tap_fd, pcm_buffer, bytes);
-    if (got == bytes) return true;
-    if (got > 0) {
-        // Short read: keep whole S16 stereo frames (4 bytes) and zero the tail.
-        ssize_t aligned = got & ~((ssize_t)3);
-        memset((uint8_t *)pcm_buffer + aligned, 0, (size_t)(bytes - aligned));
-        return true;
+    /* Not enough samples for a complete SBC frame: never zero-fill a partial
+     * frame mid-stream (causes clicks); keep any remaining bytes intact for
+     * the next tick or cleanly reset preroll if the player paused/stopped. */
+    pcm_empty_streak++;
+    if (pcm_empty_streak == 1) bt_stat_underruns++;
+    if (pcm_empty_streak >= 16) {
+        pcm_ring_reset();
     }
-    if (got < 0 && errno != EAGAIN) { close(pcm_tap_fd); pcm_tap_fd = -1; pcm_tap_tried = 0; pcm_tap_preroll = 0; }
     return false;
 }
 
 static void pcm_tap_drain(void){
-    if (pcm_tap_fd < 0) return;
-    uint8_t discard[4096];
-    for (int i = 0; i < 64; i++) {
-        if (read(pcm_tap_fd, discard, sizeof discard) <= 0) break;
+    if (pcm_tap_fd >= 0) {
+        uint8_t discard[4096];
+        for (int i = 0; i < 64; i++) {
+            if (read(pcm_tap_fd, discard, sizeof discard) <= 0) break;
+        }
     }
-    pcm_tap_preroll = 0;
+    pcm_ring_reset();
 }
 
 static void produce_audio(int16_t * pcm_buffer, int num_samples){
@@ -490,6 +597,18 @@ static void a2dp_demo_send_media_packet(void){
 
     media_tracker.sbc_storage_count = 0;
     media_tracker.sbc_ready_to_send = 0;
+    bt_stat_pkts++;
+}
+
+static int a2dp_demo_fill_sbc_audio_buffer(a2dp_media_sending_context_t * context);
+
+static void a2dp_demo_try_schedule_send(a2dp_media_sending_context_t * context){
+    if (context->sbc_ready_to_send) return;
+    a2dp_demo_fill_sbc_audio_buffer(context);
+    if ((context->sbc_storage_count + sbc_encoder_instance->sbc_buffer_length(&sbc_encoder_state)) > context->max_media_payload_size){
+        context->sbc_ready_to_send = 1;
+        a2dp_source_stream_endpoint_request_can_send_now(context->a2dp_cid, context->local_seid);
+    }
 }
 
 static int a2dp_demo_fill_sbc_audio_buffer(a2dp_media_sending_context_t * context){
@@ -571,16 +690,27 @@ static void a2dp_demo_audio_timeout_handler(btstack_timer_source_t * timer){
     }
     context->time_audio_data_sent = now;
     context->samples_ready += num_samples;
-
-    if (context->sbc_ready_to_send) return;
-
-    a2dp_demo_fill_sbc_audio_buffer(context);
-
-    if ((context->sbc_storage_count + sbc_encoder_instance->sbc_buffer_length(&sbc_encoder_state)) > context->max_media_payload_size){
-        // schedule sending
-        context->sbc_ready_to_send = 1;
-        a2dp_source_stream_endpoint_request_can_send_now(context->a2dp_cid, context->local_seid);
+    /* Cap backlog to ~60 ms (3 packets) so a brief 2.4 GHz coexistence stall
+     * never causes unbounded accumulation or a burst storm on recovery. */
+    uint32_t max_backlog = (uint32_t)(current_sample_rate / 16);
+    if (context->samples_ready > max_backlog) {
+        context->samples_ready = max_backlog;
+        if (context->sbc_ready_to_send) bt_stat_stalled++;
     }
+
+    /* Keep draining the FIFO into the userspace ring even if radio TX is busy,
+     * so the player's non-blocking writer never hits EAGAIN on the kernel pipe. */
+    pcm_tap_fill();
+
+    if (bt_stat_last_ms == 0) bt_stat_last_ms = now;
+    if ((uint32_t)(now - bt_stat_last_ms) >= 30000u) {
+        bt_stat_last_ms = now;
+        unsigned ring_ms = (unsigned)(pcm_ring_avail() * 1000u / (unsigned)(current_sample_rate * 4));
+        printf("M6_BT_STATS pkts=%lu ring_ms=%u under=%lu over=%lu stalled=%lu\n",
+               bt_stat_pkts, ring_ms, bt_stat_underruns, bt_stat_overruns, bt_stat_stalled);
+    }
+
+    a2dp_demo_try_schedule_send(context);
 }
 
 static void a2dp_demo_timer_start(a2dp_media_sending_context_t * context){
@@ -588,6 +718,11 @@ static void a2dp_demo_timer_start(a2dp_media_sending_context_t * context){
     context->sbc_storage_count = 0;
     context->sbc_ready_to_send = 0;
     context->streaming = 1;
+    bt_stat_pkts = 0;
+    bt_stat_underruns = 0;
+    bt_stat_overruns = 0;
+    bt_stat_stalled = 0;
+    bt_stat_last_ms = btstack_run_loop_get_time_ms();
     btstack_run_loop_remove_timer(&context->audio_timer);
     btstack_run_loop_set_timer_handler(&context->audio_timer, a2dp_demo_audio_timeout_handler);
     btstack_run_loop_set_timer_context(&context->audio_timer, context);
@@ -599,7 +734,7 @@ static void a2dp_demo_timer_stop(a2dp_media_sending_context_t * context){
     context->time_audio_data_sent = 0;
     context->acc_num_missed_samples = 0;
     context->samples_ready = 0;
-    context->streaming = 1;
+    context->streaming = 0;
     context->sbc_storage_count = 0;
     context->sbc_ready_to_send = 0;
     btstack_run_loop_remove_timer(&context->audio_timer);
@@ -797,6 +932,11 @@ static void hci_packet_handler(uint8_t packet_type, uint16_t channel, uint8_t *p
                 printf("No Bluetooth speakers found, scanning again...\n");
                 gap_inquiry_start(A2DP_SOURCE_DEMO_INQUIRY_DURATION_1280MS);
             }
+            break;
+        case HCI_EVENT_DISCONNECTION_COMPLETE:
+            printf("M6_BT_DISCONNECTED reason=0x%02x handle=0x%04x\n",
+                   hci_event_disconnection_complete_get_reason(packet),
+                   hci_event_disconnection_complete_get_connection_handle(packet));
             break;
         case HCI_EVENT_REMOTE_NAME_REQUEST_COMPLETE:
             reverse_bd_addr(&packet[3], address);
@@ -1024,6 +1164,9 @@ static void a2dp_source_packet_handler(uint8_t packet_type, uint16_t channel, ui
             local_seid = a2dp_subevent_streaming_can_send_media_packet_now_get_local_seid(packet);
             cid = a2dp_subevent_signaling_media_codec_sbc_configuration_get_a2dp_cid(packet);
             a2dp_demo_send_media_packet();
+            if (media_tracker.streaming) {
+                a2dp_demo_try_schedule_send(&media_tracker);
+            }
             break;        
 
         case A2DP_SUBEVENT_STREAM_SUSPENDED:
