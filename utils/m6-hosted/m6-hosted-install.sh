@@ -556,6 +556,9 @@ if [ "$WITH_SSH" = "1" ] && [ -f "$STAGE_DIR/rootfs/usr/sbin/dropbear" ]; then
     install_symlink busybox "$BR_DIR/bin/sh"
     install_symlink busybox "$BR_DIR/bin/ash"
     install_symlink ../bin/busybox "$BR_DIR/usr/bin/sha256sum"
+    for ap in cat chmod chown chroot cp cut date df dirname env find grep head id kill ln ls mkdir mv ps pwd readlink rm rmdir sed sh sleep sort sync tail tar tee top touch tr uname uniq wc which xargs; do
+        [ -e "$BR_DIR/bin/\$ap" ] || install_symlink busybox "$BR_DIR/bin/\$ap"
+    done
 fi
 
 for sc in autostart.sh start-player.sh m6-wifi-broker.sh power-profile.sh soak-monitor.sh start-sshd.sh; do
@@ -727,14 +730,14 @@ if [ -f "$BASE_DIR/wifi-ipc/.broker.lock/pid" ]; then
     [ -n "\$bpid" ] && kill "\$bpid" 2>/dev/null || true
 fi
 rm -f /data/adb/service.d/90-gabagool.sh /data/adb/service.d/40-m6-sshd.sh /data/adb/post-fs-data.d/50-m6-wpa-reply.sh
-rm -rf "$BASE_DIR" /data/m6-candidate-data /data/m6-session-log /data/m6-session.lock /data/m6-candidate-session.log "$STAGE_TAR"
 
 if [ "$PURGE_ROOTFS" = "1" ]; then
     mounts_file="\${M6_MOUNTS_FILE:-/proc/mounts}"
-    # Unmount every descendant mountpoint under $BR_DIR deepest-first
+    # Unmount every descendant mountpoint under $BR_DIR deepest-first BEFORE removing
+    # $BASE_DIR (otherwise a bind-mount of $BASE_DIR becomes "... (deleted)" in /proc/mounts).
     if [ -r "\$mounts_file" ]; then
-        for mp in \$(sed -n 's|^[^ ]* \([^ ]*\) .*|\1|p' "\$mounts_file" | grep -E "^$BR_DIR(/|\$)" | sort -r); do
-            umount "\$mp" 2>/dev/null || true
+        for mp in \$(sed -n 's|^[^ ]* \([^ ]*\) .*|\1|p' "\$mounts_file" | sed 's/\\\\040(deleted)\$//' | grep -E "^$BR_DIR(/|\$)" | sort -r); do
+            umount "\$mp" 2>/dev/null || umount -l "\$mp" 2>/dev/null || true
         done
         # HARD SAFETY GATE: refuse recursive deletion if ANY mount remains under $BR_DIR
         rem=\$(sed -n 's|^[^ ]* \([^ ]*\) .*|\1|p' "\$mounts_file" | grep -E "^$BR_DIR(/|\$)" || true)
@@ -745,6 +748,8 @@ if [ "$PURGE_ROOTFS" = "1" ]; then
     fi
     rm -rf "$BR_DIR"
 fi
+
+rm -rf "$BASE_DIR" /data/m6-candidate-data /data/m6-session-log /data/m6-session.lock /data/m6-candidate-session.log "$STAGE_TAR"
 sync
 EOF
     info "UNINSTALL_OK purge_rootfs=$PURGE_ROOTFS (stock FiiO firmware and SD music untouched)"
