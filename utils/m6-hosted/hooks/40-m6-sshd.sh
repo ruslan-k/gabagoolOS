@@ -5,6 +5,30 @@
 # The server must survive this script: Magisk reaps the process group when the
 # service script exits, so a plain `(...) &` was killed a few seconds later and
 # the unit silently lost ssh while still answering ping. setsid detaches it.
+# Guarded with an atomic per-boot lock because 90-gabagool-boot.sh in
+# post-fs-data.d also invokes this script as a fallback against Magisk's
+# late_start FDE race.
+export PATH=/system/bin:/system/xbin:/sbin:/bin:/usr/bin
+
+STATE=/data/local/gabagool/state
+mkdir -p "$STATE" /data/local/gabagool/logs
+BOOT=$(cat /proc/sys/kernel/random/boot_id 2>/dev/null)
+[ -n "$BOOT" ] || BOOT=noboot
+LOCK="$STATE/sshd-$BOOT.lock"
+if ! mkdir "$LOCK" 2>/dev/null; then
+    sleep 1
+    OLD=$(cat "$LOCK/pid" 2>/dev/null)
+    if [ -n "$OLD" ] && kill -0 "$OLD" 2>/dev/null; then
+        exit 0
+    fi
+    if [ -f /data/local/gabagool/dropbear.pid ]; then
+        DP=$(cat /data/local/gabagool/dropbear.pid 2>/dev/null)
+        if [ -n "$DP" ] && kill -0 "$DP" 2>/dev/null; then
+            exit 0
+        fi
+    fi
+fi
+echo "$$" > "$LOCK/pid"
 
 i=0
 while [ "$i" -lt 120 ]; do

@@ -106,7 +106,8 @@ sh utils/m6-hosted/m6-hosted-install.sh \
 | Player starter | `/data/local/gabagool/start-player.sh` | `0:0` `0755` | Stops bootanim flicker and runs `m6-gaba-launch --keep-card` |
 | Wi-Fi broker | `/data/local/gabagool/m6-wifi-broker.sh` | `0:0` `0755` | Single-instance host IPC broker (`/data/local/gabagool/wifi-ipc/`) |
 | Wi-Fi SELinux hook | `/data/adb/post-fs-data.d/50-m6-wpa-reply.sh` | `0:0` `0755` | Narrow `allow wpa magisk unix_dgram_socket { sendto }` (`Enforcing` preserved) |
-| Cold-boot hook | `/data/adb/service.d/90-gabagool.sh` | `0:0` `0755` | Calls `/data/local/gabagool/autostart.sh` at boot |
+| Cold-boot fallback hook | `/data/adb/post-fs-data.d/90-gabagool-boot.sh` | `0:0` `0755` | Detached `setsid` fallback launcher for `autostart.sh` (and SSH if installed) when Magisk v20.4 FDE `late_start` races ahead of `post-fs-data` and skips `service.d` |
+| Cold-boot hook | `/data/adb/service.d/90-gabagool.sh` | `0:0` `0755` | Calls `/data/local/gabagool/autostart.sh` at boot (deduplicated via atomic per-boot lock) |
 | SSH boot hook *(optional)* | `/data/adb/service.d/40-m6-sshd.sh` | `0:0` `0755` | Starts key-only Dropbear on port 2222 inside `/data/local/br` |
 | Bluetooth backend *(local only)* | `/data/local/br/usr/data/m6-bt-a2dp` | `0:0` `0755` | Optional locally compiled BTstack A2DP source (**excluded** from GPLv2+ bundles) |
 

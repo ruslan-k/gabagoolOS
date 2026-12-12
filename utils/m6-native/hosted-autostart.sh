@@ -12,9 +12,43 @@ PLAYER=/data/local/br/opt/gabagool/rockbox.m6
 LAUNCH=/data/local/br/m6-gaba-launch
 umask 077
 mkdir -p "$STATE" "$BASE/logs"
-echo "$(date) autostart start boot=$(cat /proc/sys/kernel/random/boot_id 2>/dev/null)" >> "$LOG"
+BOOT=$(cat /proc/sys/kernel/random/boot_id 2>/dev/null)
+echo "$(date) autostart start boot=${BOOT:-none} pid=$$" >> "$LOG"
 
 [ -f "$BASE/disabled" ] && { echo "disabled flag present" >> "$LOG"; exit 0; }
+[ -n "$BOOT" ] || { echo "no boot id" >> "$LOG"; exit 0; }
+
+# Atomic per-boot claim: autostart.sh may be invoked from both post-fs-data.d
+# (detached fallback against Magisk v20.4 FDE late_start race) and service.d.
+BOOT_CLAIM="$STATE/autostart-$BOOT.lock"
+if ! mkdir "$BOOT_CLAIM" 2>/dev/null; then
+    sleep 1
+    OLD_AUTO=$(cat "$BOOT_CLAIM/pid" 2>/dev/null)
+    if [ -n "$OLD_AUTO" ] && kill -0 "$OLD_AUTO" 2>/dev/null; then
+        echo "autostart already running pid=$OLD_AUTO for boot=$BOOT" >> "$LOG"
+        exit 0
+    fi
+    if [ "$(cat "$STATE/ready" 2>/dev/null)" = "$BOOT" ]; then
+        echo "boot=$BOOT already ready; skipping duplicate autostart" >> "$LOG"
+        exit 0
+    fi
+    OLD_L=$(cat "$STATE/launch-$BOOT/pid" 2>/dev/null)
+    if [ -n "$OLD_L" ] && kill -0 "$OLD_L" 2>/dev/null; then
+        echo "session $OLD_L still running" >> "$LOG"
+        exit 0
+    fi
+    echo "previous autostart ${OLD_AUTO:-none} gone, taking over" >> "$LOG"
+fi
+echo "$$" > "$BOOT_CLAIM/pid"
+
+# Prune lock/state directories from previous boots.
+for old_dir in "$STATE"/autostart-*.lock "$STATE"/launch-* "$STATE"/sshd-*.lock; do
+    [ -d "$old_dir" ] || continue
+    case "$old_dir" in
+        *"-$BOOT"|*"-$BOOT.lock") ;;
+        *) rm -rf "$old_dir" 2>/dev/null || true ;;
+    esac
+done
 
 i=0
 while [ "$(getprop sys.boot_completed)" != 1 ]; do
@@ -28,8 +62,6 @@ while ! grep -q ' /mnt/media_rw/external_sd ' /proc/mounts 2>/dev/null && [ "$i"
 done
 sleep 2
 
-BOOT=$(cat /proc/sys/kernel/random/boot_id 2>/dev/null)
-[ -n "$BOOT" ] || { echo "no boot id" >> "$LOG"; exit 0; }
 mkdir -p "$STATE/launch-$BOOT" 2>/dev/null
 echo "$BOOT" > "$STATE/starting"
 

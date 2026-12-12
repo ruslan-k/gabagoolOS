@@ -81,14 +81,18 @@ hosted_handle_exit() {
             echo "poweroff requested (rc=80): syncing and powering off" >> "$LOG"
             sync
             setprop sys.powerctl shutdown 2>/dev/null || true
-            sleep 2
+            # Give Android init/vold enough time to cleanly unmount SD card & /data
+            # before falling back to raw reboot -p.
+            sleep 10
+            sync
             /system/bin/reboot -p 2>/dev/null || reboot -p 2>/dev/null || true
             ;;
         81)
             echo "reboot requested (rc=81): syncing and rebooting" >> "$LOG"
             sync
             setprop sys.powerctl reboot 2>/dev/null || true
-            sleep 2
+            sleep 10
+            sync
             /system/bin/reboot 2>/dev/null || reboot 2>/dev/null || true
             ;;
         *)

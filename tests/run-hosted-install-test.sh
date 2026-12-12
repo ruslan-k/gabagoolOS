@@ -40,6 +40,7 @@ make_bundle() {
         printf '#!/bin/sh\n# %s\n' "$sc" > "$bdir/gabagool/$sc"
     done
     printf '#!/bin/sh\nexit 0\n' > "$bdir/adb/post-fs-data.d/50-m6-wpa-reply.sh"
+    printf '#!/bin/sh\nexit 0\n' > "$bdir/adb/post-fs-data.d/90-gabagool-boot.sh"
     printf '#!/bin/sh\nexit 0\n' > "$bdir/adb/service.d/90-gabagool.sh"
     printf '#!/bin/sh\nexit 0\n' > "$bdir/adb/service.d/40-m6-sshd.sh"
     chmod 0755 "$bdir/rootfs/opt/gabagool/rockbox.m6" "$bdir/rootfs/m6-gaba-launch" \
@@ -273,6 +274,7 @@ reset_devfs
 run_inst --serial M6TEST --mode install --bundle "$WORK/v1.5.1-m6-candidate.tar.gz" >/dev/null
 [ ! -e "$WORK/devfs/data/local/br/opt/gabagool/rockbox.m6" ] || { echo "FAIL: dry-run mutated device"; exit 1; }
 [ ! -e "$WORK/devfs/data/adb/service.d/90-gabagool.sh" ] || { echo "FAIL: dry-run wrote hook"; exit 1; }
+[ ! -e "$WORK/devfs/data/adb/post-fs-data.d/90-gabagool-boot.sh" ] || { echo "FAIL: dry-run wrote post-fs-data boot hook"; exit 1; }
 
 # 7. Clean rooted stock M6 install (--mode install --apply)
 reset_devfs
@@ -282,6 +284,7 @@ run_inst --serial M6TEST --mode install --bundle "$WORK/v1.5.1-m6-candidate.tar.
 [ -f "$WORK/devfs/data/local/br/lib/libc.so" ] || { echo "FAIL: clean install missing libc.so"; exit 1; }
 [ -L "$WORK/devfs/data/local/br/.gabagoolos-m6" ] || { echo "FAIL: clean install missing .gabagoolos-m6 symlink"; exit 1; }
 [ -f "$WORK/devfs/data/adb/service.d/90-gabagool.sh" ] || { echo "FAIL: clean install missing 90-gabagool.sh"; exit 1; }
+[ -f "$WORK/devfs/data/adb/post-fs-data.d/90-gabagool-boot.sh" ] || { echo "FAIL: clean install missing 90-gabagool-boot.sh"; exit 1; }
 [ -f "$WORK/devfs/data/adb/post-fs-data.d/50-m6-wpa-reply.sh" ] || { echo "FAIL: clean install missing 50-m6-wpa-reply.sh"; exit 1; }
 grep -qx "state=COMMITTED" "$WORK/devfs/data/local/gabagool/.install-tx" || { echo "FAIL: tx not committed"; exit 1; }
 [ ! -e "$WORK/devfs/data/local/tmp/m6-hosted-stage.tar" ] || { echo "FAIL: staging tar left behind"; exit 1; }
@@ -364,6 +367,7 @@ grep -qx "USER_SONG" "$WORK/devfs/mnt/media_rw/external_sd/Music/keep.mp3" || { 
 # 15b. Uninstall removes hooks & /data/local/gabagool (and --purge-rootfs removes /data/local/br when unmounted), preserving SD music
 run_inst --serial M6TEST --mode uninstall --purge-rootfs --apply >/dev/null
 [ ! -e "$WORK/devfs/data/adb/service.d/90-gabagool.sh" ] || { echo "FAIL: uninstall left hook"; exit 1; }
+[ ! -e "$WORK/devfs/data/adb/post-fs-data.d/90-gabagool-boot.sh" ] || { echo "FAIL: uninstall left post-fs-data boot hook"; exit 1; }
 [ ! -e "$WORK/devfs/data/local/gabagool" ] || { echo "FAIL: uninstall left gabagool dir"; exit 1; }
 [ ! -e "$WORK/devfs/data/local/br" ] || { echo "FAIL: purge-rootfs left br dir"; exit 1; }
 grep -qx "USER_SONG" "$WORK/devfs/mnt/media_rw/external_sd/Music/keep.mp3" || { echo "FAIL: uninstall touched SD music!"; exit 1; }
@@ -392,4 +396,16 @@ printf 'dist*\n' > "$WORK/provrepo/.gitignore"
     fi
 )
 
-echo "hosted-install-test: ok (16 scenarios: identity, battery, /data vs /cache, license, dry-run, clean install, update, rollback, 4 fault injections, interrupted recovery, uninstall, provenance)"
+# 17. Hosted boot hooks & shutdown script syntax, detachment, and per-boot lock checks
+sh -n "$REPO/utils/m6-hosted/hooks/90-gabagool-boot.sh"
+sh -n "$REPO/utils/m6-hosted/hooks/90-gabagool.sh"
+sh -n "$REPO/utils/m6-hosted/hooks/40-m6-sshd.sh"
+sh -n "$REPO/utils/m6-native/40-m6-sshd.service.sh"
+sh -n "$REPO/utils/m6-native/hosted-autostart.sh"
+sh -n "$REPO/utils/m6-hosted/start-player.sh"
+grep -q 'setsid .*autostart\.sh' "$REPO/utils/m6-hosted/hooks/90-gabagool-boot.sh" || { echo "FAIL: 90-gabagool-boot.sh missing setsid detach"; exit 1; }
+grep -q 'BOOT_CLAIM=' "$REPO/utils/m6-native/hosted-autostart.sh" || { echo "FAIL: hosted-autostart.sh missing atomic per-boot lock"; exit 1; }
+grep -q 'sshd-\$BOOT\.lock' "$REPO/utils/m6-hosted/hooks/40-m6-sshd.sh" || { echo "FAIL: 40-m6-sshd.sh missing per-boot lock"; exit 1; }
+grep -q 'sleep 10' "$REPO/utils/m6-hosted/start-player.sh" || { echo "FAIL: start-player.sh missing 10s shutdown/reboot grace delay"; exit 1; }
+
+echo "hosted-install-test: ok (17 scenarios: identity, battery, /data vs /cache, license, dry-run, clean install, update, rollback, 4 fault injections, interrupted recovery, uninstall, provenance, boot hooks)"

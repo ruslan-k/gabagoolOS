@@ -232,7 +232,8 @@ prepare_and_verify_bundle() {
     for req in PROVENANCE.json MANIFEST.txt SHA256SUMS \
         rootfs/opt/gabagool/rockbox.m6 rootfs/m6-gaba-launch rootfs/lib/libc.so \
         gabagool/autostart.sh gabagool/start-player.sh gabagool/m6-wifi-broker.sh \
-        adb/service.d/90-gabagool.sh adb/post-fs-data.d/50-m6-wpa-reply.sh; do
+        adb/service.d/90-gabagool.sh adb/post-fs-data.d/50-m6-wpa-reply.sh \
+        adb/post-fs-data.d/90-gabagool-boot.sh; do
         [ -f "$BUNDLE_DIR/$req" ] || die "bundle missing required file: $req"
     done
 
@@ -306,7 +307,8 @@ echo "=== LOCK ==="
 [ -d "$LOCK_DIR" ] && echo "LOCKED ($LOCK_DIR)" || echo "unlocked"
 echo "=== ROOTFS & HOOKS ==="
 ls -la "$BR_DIR/opt/gabagool/rockbox.m6" "$BR_DIR/m6-gaba-launch" \
-    /data/adb/service.d/90-gabagool.sh /data/adb/post-fs-data.d/50-m6-wpa-reply.sh \
+    /data/adb/service.d/90-gabagool.sh /data/adb/post-fs-data.d/90-gabagool-boot.sh \
+    /data/adb/post-fs-data.d/50-m6-wpa-reply.sh \
     /data/adb/service.d/40-m6-sshd.sh 2>&1 || true
 echo "=== RUNNING ==="
 echo "pids=\$(pidof m6-gaba-launch rockbox.m6 dropbear 2>/dev/null || true)"
@@ -368,7 +370,8 @@ fi
 had=\$(cat "$bdir/had_existing" 2>/dev/null || echo yes)
 had_dis=\$(cat "$bdir/had_disabled" 2>/dev/null || echo no)
 if [ "\$had" = "no" ]; then
-    rm -f /data/adb/service.d/90-gabagool.sh /data/adb/service.d/40-m6-sshd.sh /data/adb/post-fs-data.d/50-m6-wpa-reply.sh
+    rm -f /data/adb/service.d/90-gabagool.sh /data/adb/service.d/40-m6-sshd.sh \
+        /data/adb/post-fs-data.d/50-m6-wpa-reply.sh /data/adb/post-fs-data.d/90-gabagool-boot.sh
     mkdir -p "$BASE_DIR"
     touch "$BASE_DIR/disabled"
 elif [ "\$had_dis" = "no" ]; then
@@ -569,6 +572,7 @@ chmod 0775 "$BASE_DIR/wifi-ipc" "$BASE_DIR/wifi-ipc/req" "$BASE_DIR/wifi-ipc/res
 
 mkdir -p /data/adb/post-fs-data.d /data/adb/service.d
 install_bin "$STAGE_DIR/adb/post-fs-data.d/50-m6-wpa-reply.sh" /data/adb/post-fs-data.d/50-m6-wpa-reply.sh 0755
+install_bin "$STAGE_DIR/adb/post-fs-data.d/90-gabagool-boot.sh" /data/adb/post-fs-data.d/90-gabagool-boot.sh 0755
 install_bin "$STAGE_DIR/adb/service.d/90-gabagool.sh" /data/adb/service.d/90-gabagool.sh 0755
 if [ "$WITH_SSH" = "1" ]; then
     install_bin "$STAGE_DIR/adb/service.d/40-m6-sshd.sh" /data/adb/service.d/40-m6-sshd.sh 0755
@@ -729,7 +733,8 @@ if [ -f "$BASE_DIR/wifi-ipc/.broker.lock/pid" ]; then
     bpid=\$(cat "$BASE_DIR/wifi-ipc/.broker.lock/pid" 2>/dev/null || true)
     [ -n "\$bpid" ] && kill "\$bpid" 2>/dev/null || true
 fi
-rm -f /data/adb/service.d/90-gabagool.sh /data/adb/service.d/40-m6-sshd.sh /data/adb/post-fs-data.d/50-m6-wpa-reply.sh
+rm -f /data/adb/service.d/90-gabagool.sh /data/adb/service.d/40-m6-sshd.sh \
+    /data/adb/post-fs-data.d/50-m6-wpa-reply.sh /data/adb/post-fs-data.d/90-gabagool-boot.sh
 
 if [ "$PURGE_ROOTFS" = "1" ]; then
     mounts_file="\${M6_MOUNTS_FILE:-/proc/mounts}"

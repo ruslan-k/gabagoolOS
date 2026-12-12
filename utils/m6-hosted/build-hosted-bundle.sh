@@ -205,9 +205,10 @@ cp "$ROOT/utils/m6-hosted/soak-monitor.sh"     "$STAGE/gabagool/soak-monitor.sh"
 cp "$ROOT/utils/m6-native/start-sshd.sh"       "$STAGE/gabagool/start-sshd.sh"
 chmod 0755 "$STAGE/gabagool/"*.sh
 
-cp "$ROOT/utils/m6-hosted/hooks/50-m6-wpa-reply.sh" "$STAGE/adb/post-fs-data.d/50-m6-wpa-reply.sh"
-cp "$ROOT/utils/m6-hosted/hooks/90-gabagool.sh"     "$STAGE/adb/service.d/90-gabagool.sh"
-cp "$ROOT/utils/m6-hosted/hooks/40-m6-sshd.sh"      "$STAGE/adb/service.d/40-m6-sshd.sh"
+cp "$ROOT/utils/m6-hosted/hooks/50-m6-wpa-reply.sh"  "$STAGE/adb/post-fs-data.d/50-m6-wpa-reply.sh"
+cp "$ROOT/utils/m6-hosted/hooks/90-gabagool-boot.sh" "$STAGE/adb/post-fs-data.d/90-gabagool-boot.sh"
+cp "$ROOT/utils/m6-hosted/hooks/90-gabagool.sh"      "$STAGE/adb/service.d/90-gabagool.sh"
+cp "$ROOT/utils/m6-hosted/hooks/40-m6-sshd.sh"       "$STAGE/adb/service.d/40-m6-sshd.sh"
 chmod 0755 "$STAGE/adb/post-fs-data.d/"*.sh "$STAGE/adb/service.d/"*.sh
 
 # 7. Hard license audit: BTstack binary must NEVER enter public bundles (by name OR symbols)
@@ -233,6 +234,7 @@ AUTOSTART_SHA=$(sha_of "$STAGE/gabagool/autostart.sh")
 START_PLAYER_SHA=$(sha_of "$STAGE/gabagool/start-player.sh")
 BROKER_SHA=$(sha_of "$STAGE/gabagool/m6-wifi-broker.sh")
 HOOK_GABA_SHA=$(sha_of "$STAGE/adb/service.d/90-gabagool.sh")
+HOOK_GABA_BOOT_SHA=$(sha_of "$STAGE/adb/post-fs-data.d/90-gabagool-boot.sh")
 HOOK_WPA_SHA=$(sha_of "$STAGE/adb/post-fs-data.d/50-m6-wpa-reply.sh")
 HOOK_SSHD_SHA=$(sha_of "$STAGE/adb/service.d/40-m6-sshd.sh")
 UNPACKED_KIB=$(du -sk "$STAGE/rootfs" "$STAGE/gabagool" "$STAGE/adb" | awk '{s+=$1} END {print s}')
@@ -282,6 +284,7 @@ cat > "$STAGE/PROVENANCE.json" <<EOF
     "gabagool/start-player.sh": "$START_PLAYER_SHA",
     "gabagool/m6-wifi-broker.sh": "$BROKER_SHA",
     "adb/service.d/90-gabagool.sh": "$HOOK_GABA_SHA",
+    "adb/post-fs-data.d/90-gabagool-boot.sh": "$HOOK_GABA_BOOT_SHA",
     "adb/post-fs-data.d/50-m6-wpa-reply.sh": "$HOOK_WPA_SHA",
     "adb/service.d/40-m6-sshd.sh": "$HOOK_SSHD_SHA"
   }
@@ -314,6 +317,7 @@ autostart_sha256: $AUTOSTART_SHA
 start_player_sha256: $START_PLAYER_SHA
 wifi_broker_sha256: $BROKER_SHA
 hook_gabagool_sha256: $HOOK_GABA_SHA
+hook_gabagool_boot_sha256: $HOOK_GABA_BOOT_SHA
 hook_wpa_reply_sha256: $HOOK_WPA_SHA
 hook_sshd_sha256: $HOOK_SSHD_SHA
 EOF
