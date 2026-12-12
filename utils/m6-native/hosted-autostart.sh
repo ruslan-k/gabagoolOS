@@ -51,6 +51,25 @@ for f in "$LAUNCH" "$PLAYER"; do
     [ -e "$f" ] || { touch "$BASE/disabled"; echo "missing $f" >> "$LOG"; rmdir "$STATE/launch-$BOOT" 2>/dev/null; exit 0; }
 done
 
+# Keep Android's own screen timer from powering the panel down under the player.
+# MUST run BEFORE `stop surfaceflinger` (stopping surfaceflinger can trigger
+# system_server DeadObjectException and hang `settings` for ~90 s!) and only
+# once since Android persists the setting in SQLite across reboots.
+if [ ! -f "$STATE/screen_off_timeout.done" ]; then
+    (
+        OLD_TIMEOUT=$(settings get system screen_off_timeout 2>/dev/null)
+        [ -n "$OLD_TIMEOUT" ] && echo "$OLD_TIMEOUT" > "$STATE/screen_off_timeout.before"
+        settings put system screen_off_timeout 2147483647 >> "$LOG" 2>&1 && \
+            touch "$STATE/screen_off_timeout.done"
+    ) &
+    spid=$!
+    si=0
+    while kill -0 "$spid" 2>/dev/null && [ "$si" -lt 6 ]; do
+        sleep 1; si=$((si + 1))
+    done
+    kill -9 "$spid" 2>/dev/null || true
+fi
+
 # Display ownership. Android and the player both submit full window
 # configurations to the same DECON controller, so the last writer wins and the
 # two trade the panel frame by frame (seen as a fast flicker between the Home
@@ -75,10 +94,6 @@ sl_restore_display() {
     start surfaceflinger >> "$LOG" 2>&1
     echo "surfaceflinger restarted on exit" >> "$LOG"
 }
-# Keep Android's own screen timer from powering the panel down under the player.
-OLD_TIMEOUT=$(settings get system screen_off_timeout 2>/dev/null)
-echo "$OLD_TIMEOUT" > "$STATE/screen_off_timeout.before"
-settings put system screen_off_timeout 2147483647 >> "$LOG" 2>&1
 
 # The only wpa_cli caller: the player is sandboxed and cannot reach the
 # supplicant, so Wi-Fi goes through this broker. It must outlive autostart,
