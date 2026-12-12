@@ -1,7 +1,7 @@
 # FiiO M6 functional matrix
 
 Status vocabulary: **VERIFIED** (`DEVICE_VERIFIED` on physical FiiO M6), **HOST_VERIFIED**, **FAILED**, **BLOCKED_EXTERNAL**, **NOT_TESTED**, **UNSUPPORTED**.
-Evidence lives in [BACKLOG.md](BACKLOG.md), [TEST_RESULTS.md](TEST_RESULTS.md), and [POWER_PROFILE.md](POWER_PROFILE.md). The top Hardware & User Journeys section below is reconciled to `main` (`9ca2248a` / `f1ee14bb`, 2026-12-12); the lower static page inventory remains a retained `sync/1.2.9-m6` (`6cc9aab`) traversal checklist rather than proof of per-page device testing.
+Evidence lives in [BACKLOG.md](BACKLOG.md), [TEST_RESULTS.md](TEST_RESULTS.md), and [POWER_PROFILE.md](POWER_PROFILE.md). The top Hardware & User Journeys section below is reconciled to `main` (`bd5859d` / `c133fdd4`, 2026-12-12); the lower static page inventory remains a retained `sync/1.2.9-m6` (`6cc9aab`) traversal checklist rather than proof of per-page device testing.
 
 ## Hardware and user journeys
 
@@ -24,16 +24,16 @@ Evidence lives in [BACKLOG.md](BACKLOG.md), [TEST_RESULTS.md](TEST_RESULTS.md), 
 
 - **DEVICE_VERIFIED** - Wi-Fi broker (`m6-wifi-broker.sh` + `m6-wpa-ctrl-scan` stdin IPC + narrow Magisk SELinux reply rule), non-blocking scan, saved network connect/disconnect/reconnect, DHCP, and persistent key-only SSH on port 2222 (`M6-W1`, `M6-W2`, `M6-W4`, `M6-IR1`).
 - **BLOCKED_EXTERNAL** - Wi-Fi first-time join of an unknown AP with UI password entry (`M6-W3`, requires owner AP passphrase).
-- **DEVICE_VERIFIED (stack, supervisor & UI scan/forget)** - Bluetooth H4 (`/dev/scsc_h4_0` bind-mounted with `bluetooth` gid `1002`), `m6_bt` supervisor lifecycle (`on`/`connect`/`disconnect`/`off`, zero-wakeup OFF, PCM tap gating, 0 orphans/zombies, `M6-B1`, `M6-BT-CHROOT`, `M6-BT-TAP`), and live Classic GAP inquiry scan with remote names + UI Forget (`3e7f5301`, `USER_VERIFIED` 2026-12-12). Public GPLv2+ bundles intentionally exclude `m6-bt-a2dp` due to BTstack BSD-3 clause 4 (`M6-L1`, `M6-BT-LIC`). Live audible speaker playback + Wi-Fi/BT coexistence requires a powered-on BT speaker.
+- **DEVICE_VERIFIED (stack, supervisor, UI scan/forget & prolonged A2DP streaming)** - Bluetooth H4 (`/dev/scsc_h4_0` bind-mounted with `bluetooth` gid `1002`), `m6_bt` supervisor lifecycle (`on`/`connect`/`disconnect`/`off`, zero-wakeup OFF, PCM tap gating, 0 orphans/zombies, `M6-B1`, `M6-BT-CHROOT`, `M6-BT-TAP`), live Classic GAP inquiry scan with remote names + UI Forget (`3e7f5301`, `USER_VERIFIED` 2026-12-12), and prolonged A2DP SBC streaming with 128 KiB ALSA-matched ring buffer, `-O2` NEON SBC encoding, 48 kHz tap resampling, and Wi-Fi coexistence (`bd5859d` / `9290db8e`: 4-min soak + 2-min 78-transition lit-screen menu navigation on `50:5E:5C:2D:4C:02`, `under=0 over=0 stalled=0`, 0% Wi-Fi ping loss, 0 disconnects). Public GPLv2+ bundles intentionally exclude `m6-bt-a2dp` due to BTstack BSD-3 clause 4 (`M6-L1`, `M6-BT-LIC`).
 - **DEVICE_VERIFIED (prepared M6) / BLOCKED_EXTERNAL (clean stock)** - hosted installer/updater/rollback/recover/uninstall (`utils/m6-hosted/m6-hosted-install.sh`, `tests/run-hosted-install-test.sh` 16+ host scenarios, plus live USB ADB `status`, dry-run, `update --apply`, `rollback --apply`, and re-`update --apply` on prepared FiiO M6 `0000048df47627d4`) and single-binary `m6-update.sh` (`tests/run-m6-update-test.sh`). Clean-stock rooted install HW run and unrooted stock onboarding remain `BLOCKED_EXTERNAL` (`M6-I1`, `M6-C2`).
 - **NOT_TESTED** - USB storage mode, remote AirPlay/scrobble.
 
 ### System / UX
 
-- **DEVICE_VERIFIED** - 480x800 DECON display rendering (`p50=16 ms`, `p95=17 ms`, `retire_avg=1.69 ms`, 0 periodic UI stalls via seccomp `ENOSYS` filter, `M6-PERF`), DECON `FB_BLANK_POWERDOWN` (`bl_power=4`, `dsim_delta=0` while dark, `M6-B3`), hosted cold-boot autostart (`autostart.sh` + `M6_PRESENT frames=1` fallback to Android), battery telemetry & unplugged mid-SOC power matrix (`M6-PB`, `M6-B3`).
+- **DEVICE_VERIFIED** - 480x800 DECON display rendering (`bd5859d` / `c133fdd4`: ARM32 NEON LVGL blenders + direct-mode `display: drawing in place` + zero-copy NEON `m6_display_present_rgb565` + sub-tick `m6_touch_wait_ms` + responsive `interactive` governor: `M6_PRESENT frames=1300 h<16=161 h16=427 h17=127 h33=4 h50=0 retire_avg=3.47 ms`, 99.4% locked 60 FPS across 78 live menu transitions, 0 navigation lags, home boot `557 ms`), DECON `FB_BLANK_POWERDOWN` (`bl_power=4`, `dsim_delta=0` while dark, `M6-B3`), hosted cold-boot autostart (`autostart.sh` + `M6_PRESENT frames=1` fallback to Android), battery telemetry & unplugged mid-SOC power matrix (`M6-PB`, `M6-B3`).
 - **DEVICE_VERIFIED** - 51.3-minute autonomous battery endurance playback soak on frozen `8263f254` (`M6-SOAK`, `endurance-20261212.csv`: Wi-Fi ON ~8.0%/h, Wi-Fi OFF ~6.1%/h, `dsim=0`, `xruns=0`, `RSS=43672 kB` flat).
 - **DEVICE_VERIFIED** - hosted full power-off (`rc=80`), reboot (`rc=81`), and cold-boot autostart (`daed9fe9`, `9ca2248a`, `utils/m6-native/tests/test_shutdown.py` 13/13, live `adb reboot` `GABAGOOL_READY_AT=80s`, `USER_VERIFIED` full power-off + cold boot + UI menus on FiiO M6 2026-12-12); saved-volume boot (`tests/run-saved-volume-test.sh`).
-- **NOT_TESTED (optional)** - 24-hour USB-powered stability soak; final 3.5 mm / BT speaker audible spot-check on `f1ee14bb`.
+- **NOT_TESTED (optional)** - 24-hour USB-powered stability soak; final 3.5 mm jack audible spot-check on `c133fdd4`.
 
 ## Static Settings hub and nested hubs
 
