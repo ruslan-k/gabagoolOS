@@ -441,6 +441,7 @@ static void sl_power_resume(void)
  * system goes down; the goodbye screen plays over it (sloppy.c). */
 static void bye_play(bool chime);
 static void notes_flush(void);
+static void sl_log_flush(void);
 static void sl_poweroff(void)
 {
     radio_flush();
@@ -452,12 +453,26 @@ static void sl_poweroff(void)
     sys_poweroff();
 }
 
+static void sl_reboot(void)
+{
+    radio_flush();
+    hist_flush();
+    notes_flush();
+    clicker_flush();
+    rd_flush();
+    settings_save();
+    sl_log_flush();
+    bye_play(sfx_play(SFX_SYS_SHUTDOWN));
+    system_reboot();
+}
+
 /* Slide to power off (sloppy_poweroff.inc). */
 static void po_offer(void);
 static bool po_is_open(void);
 static void po_close(void);
 static void po_close_now(void);
-static bool po_power_off;               /* slid all the way: off, from the main loop */
+static bool po_power_off;               /* slid all the way or tapped Power off */
+static bool po_reboot;                  /* tapped Reboot in the power menu */
 
 static uint32_t sl_power_sleep_ms(void)
 {
@@ -475,6 +490,13 @@ static void sl_power_tick(void)
         po_power_off = false;
         po_close_now();                  /* the goodbye screen plays without it */
         sl_poweroff();
+        return;
+    }
+    if (po_reboot)
+    {
+        po_reboot = false;
+        po_close_now();
+        sl_reboot();
         return;
     }
     if (!sl_power_running || sl_power_suspended) return;

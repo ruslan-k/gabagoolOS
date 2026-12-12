@@ -10681,6 +10681,15 @@ int main(void) {
         sl_power_tick();
         assert(poweroffs==offs+1 && !po_is_open() && bye && !lv_obj_has_flag(bye,LV_OBJ_FLAG_HIDDEN));   /* all the way: off, the goodbye up */
         sl_power_state_init(&sl_power,sl_ms());
+        sl_power_filter_button(BUTTON_POWER);sl_power.power_at-=SL_POWER_HOLD_MS+50;sl_power_tick();frame(300);
+        sl_power_filter_button(BUTTON_POWER|BUTTON_REL);assert(po_is_open() && po.power_btn && po.reboot_btn);
+        int reb0=test_reboots;
+        lv_obj_send_event(po.reboot_btn,LV_EVENT_CLICKED,NULL);frame(50);
+        assert(po_reboot && po_is_open());
+        sl_power_tick();
+        assert(test_reboots==reb0+1 && !po_is_open() && !po_reboot);
+        bye_cancel();
+        sl_power_state_init(&sl_power,sl_ms());
         sl_power_filter_button(BUTTON_POWER);sl_power.power_at-=SL_POWER_FORCE_MS+50;sl_power_tick();frame(100);
         assert(poweroffs==offs+2 && !po_is_open());                                         /* held on and on: off, always */
         sl_power_filter_button(BUTTON_POWER|BUTTON_REL);sl_power_state_init(&sl_power,sl_ms());sl_power_apply();

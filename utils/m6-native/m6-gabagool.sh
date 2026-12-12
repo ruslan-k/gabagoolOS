@@ -140,7 +140,7 @@ while [ "$i" -le 60 ]; do
         mv -f "$READY.new" "$READY"
         sync
         echo "GABA_NATIVE_FIRST_FRAME launcher=$pid"
-        m6_wait_player "$pid"; rc=$?
+        if m6_wait_player "$pid"; then rc=0; else rc=$?; fi
         if [ -e "$DEPLOY_STOP" ]; then
             rm -f /run/m6-boot-accepted /etc/m6-boot-accepted "$READY"
             sync
@@ -166,7 +166,7 @@ if kill -0 "$pid" 2>/dev/null; then
     done
     if kill -0 "$pid" 2>/dev/null; then kill -KILL "$pid" 2>/dev/null || true; fi
 fi
-m6_wait_player "$pid"; rc=$?
+if m6_wait_player "$pid"; then rc=0; else rc=$?; fi
 # A requested deployment stop is not a playback exit and must not reach power.
 if [ -e "$DEPLOY_STOP" ]; then
     rm -f /run/m6-boot-accepted /etc/m6-boot-accepted "$READY"

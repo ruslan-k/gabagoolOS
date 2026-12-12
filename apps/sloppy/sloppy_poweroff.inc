@@ -30,12 +30,17 @@
 #define PO_CANCEL   78
 #define PO_CX       ((W - PO_CANCEL) / 2)
 #define PO_CY       (H - 150 - PO_CANCEL)
+#define PO_ACT      84
+#define PO_AY       346
+#define PO_APX      (W / 2 - 96 - PO_ACT / 2)
+#define PO_ARX      (W / 2 + 96 - PO_ACT / 2)
 #define PO_STRIPS   8                    /* the dark, in strips across */
 #define PO_DARK_STEP 2                   /* the dark shown moves at most this a frame */
 
 static struct
 {
     lv_obj_t *root, *track, *knob, *words, *shine, *shine_words, *lens, *glint, *dim, *cancel, *cancel_label, *rim;
+    lv_obj_t *power_btn, *power_label, *reboot_btn, *reboot_label;
     lv_obj_t *sharp, *frost;             /* the screen as it was, and frosted */
     lv_timer_t *timer;
     int x, grab, w;                      /* knob: travelled, where it was taken, width */
@@ -48,6 +53,7 @@ static struct
     lv_timer_t *sweep;
     struct sl_lens_cache lens_cache;     /* the knob's shape, while it keeps it */
     uint8_t *track_buf, *words_buf, *cancel_buf, *knob_buf;   /* the glass, drawn */
+    uint8_t *power_buf, *reboot_buf;
     uint8_t *track_show;                 /* the track as shown: with alpha, over the real backdrop */
     uint8_t *rim_buf;                    /* its rim alone, faded out along the slide */
     int32_t last_x, vx;                  /* pointer x last frame, its speed (px/s) */
@@ -70,12 +76,13 @@ static void po_close_now(void)
     if (po.timer) lv_timer_delete(po.timer);
     if (po.sweep) lv_timer_delete(po.sweep);
     lv_display_remove_event_cb_with_user_data(disp, po_refr_start, NULL);
-    bool off = po.off || po_power_off;
+    bool off = po.off || po_power_off || po_reboot;
     lv_anim_delete(po.root, NULL);
     lv_anim_delete(po.knob, NULL);
     lv_anim_delete(po.shine, NULL);
     lv_obj_delete(po.root);
     free(po.track_buf); free(po.words_buf); free(po.cancel_buf); free(po.knob_buf); free(po.track_show); free(po.rim_buf);
+    free(po.power_buf); free(po.reboot_buf);
     sl_lens_cache_free(&po.lens_cache);
     memset(&po, 0, sizeof po);
     qp_glass_at = 0;                     /* Control Center takes its own next time */
@@ -106,6 +113,10 @@ static void po_cancel_fade(void)
     if (lv_obj_get_style_opa(po.cancel, 0) == v) return;
     lv_obj_set_style_opa(po.cancel, (lv_opa_t)v, 0);
     lv_obj_set_style_opa(po.cancel_label, (lv_opa_t)v, 0);
+    if (po.power_btn) lv_obj_set_style_opa(po.power_btn, (lv_opa_t)v, 0);
+    if (po.power_label) lv_obj_set_style_opa(po.power_label, (lv_opa_t)v, 0);
+    if (po.reboot_btn) lv_obj_set_style_opa(po.reboot_btn, (lv_opa_t)v, 0);
+    if (po.reboot_label) lv_obj_set_style_opa(po.reboot_label, (lv_opa_t)v, 0);
 }
 /* Coming and going, each part fades by itself: one layer the size of the
  * screen made every frame of it twice as slow as the R1 can draw. Coming,
@@ -328,6 +339,27 @@ static void po_off_async(void *u)
     po_power_off = true;
 }
 static void po_off(lv_anim_t *a) { (void)a; lv_async_call(po_off_async, NULL); }
+static void po_reboot_async(void *u)
+{
+    (void)u;
+    po_reboot = true;
+}
+static void po_power_btn_cb(lv_event_t *e)
+{
+    (void)e;
+    if (po.off || po.going) return;
+    po.off = true;
+    sfx_play(SFX_UI_LOCK);
+    lv_async_call(po_off_async, NULL);
+}
+static void po_reboot_btn_cb(lv_event_t *e)
+{
+    (void)e;
+    if (po.off || po.going) return;
+    po.off = true;
+    sfx_play(SFX_UI_LOCK);
+    lv_async_call(po_reboot_async, NULL);
+}
 
 static void po_knob_event(lv_event_t *e)
 {
@@ -420,6 +452,7 @@ static void po_cover_cb(lv_event_t *e)
 static void po_offer(void)
 {
     if (po.root) return;
+    sl_log("power: menu opened");
     cf_close();                          /* the sheet is portrait: Cover Flow and Spectrum close */
     qp_glass_capture();                  /* what is on screen now, frosted */
     if (qp_glass_ok) qp_glass_grow(H);
@@ -625,6 +658,74 @@ static void po_offer(void)
     lv_obj_t *cl = po.cancel_label = text(po.root, "Cancel", &ss_regular_18, 0xf2f2f2);
     lv_obj_set_style_text_color(cl, lv_color_white(), 0);
     lv_obj_align_to(cl, cancel, LV_ALIGN_OUT_BOTTOM_MID, 0, 10);
+
+    /* Power off and Reboot direct action buttons between slider and Cancel */
+    int am = PO_ACT + 2 * PO_M;
+    lv_obj_t *pbtn;
+    if (po.track_buf && (po.power_buf = malloc((size_t)am * am * 3)) != NULL)
+    {
+        pbtn = box(po.root);
+        lv_obj_set_size(pbtn, PO_ACT, PO_ACT);
+        lv_obj_set_style_radius(pbtn, SL_R_FULL, 0);
+        lv_obj_set_style_bg_color(pbtn, lv_color_white(), 0);
+        sl_overflow(pbtn, PO_M);
+        struct sl_lens_look k = sl_lens_pane;
+        k.lift = -0.24f;
+        lv_obj_set_pos(sl_lens_canvas(pbtn, &back, PO_APX, PO_AY, PO_ACT, PO_ACT, PO_M,
+                                      PO_ACT / 2.0f, &k, po.power_buf, true), -PO_M, -PO_M);
+    }
+    else pbtn = sl_glass_pane(po.root, PO_ACT, PO_ACT, 46);
+    lv_obj_set_pos(pbtn, PO_APX, PO_AY);
+    lv_obj_add_flag(pbtn, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_remove_flag(pbtn, LV_OBJ_FLAG_EVENT_BUBBLE);
+    lv_obj_set_style_bg_opa(pbtn, 90, LV_STATE_PRESSED);
+    lv_obj_set_style_transform_scale(pbtn, 236, LV_STATE_PRESSED);
+    lv_obj_set_style_transform_pivot_x(pbtn, PO_ACT / 2, 0);
+    lv_obj_set_style_transform_pivot_y(pbtn, PO_ACT / 2, 0);
+    press_motion(pbtn);
+    lv_obj_add_event_cb(pbtn, po_power_btn_cb, LV_EVENT_CLICKED, NULL);
+    po.power_btn = pbtn;
+    lv_obj_t *pi = lv_label_create(pbtn);
+    lv_label_set_text(pi, LV_SYMBOL_POWER);
+    lv_obj_set_style_text_font(pi, &sl_sym_32, 0);
+    lv_obj_set_style_text_color(pi, lv_color_hex(0xff3b30), 0);
+    lv_obj_center(pi);
+    lv_obj_t *pl = po.power_label = text(po.root, "Power off", &ss_regular_18, 0xf2f2f2);
+    lv_obj_set_style_text_color(pl, lv_color_white(), 0);
+    lv_obj_align_to(pl, pbtn, LV_ALIGN_OUT_BOTTOM_MID, 0, 10);
+
+    lv_obj_t *rbtn;
+    if (po.track_buf && (po.reboot_buf = malloc((size_t)am * am * 3)) != NULL)
+    {
+        rbtn = box(po.root);
+        lv_obj_set_size(rbtn, PO_ACT, PO_ACT);
+        lv_obj_set_style_radius(rbtn, SL_R_FULL, 0);
+        lv_obj_set_style_bg_color(rbtn, lv_color_white(), 0);
+        sl_overflow(rbtn, PO_M);
+        struct sl_lens_look k = sl_lens_pane;
+        k.lift = -0.24f;
+        lv_obj_set_pos(sl_lens_canvas(rbtn, &back, PO_ARX, PO_AY, PO_ACT, PO_ACT, PO_M,
+                                      PO_ACT / 2.0f, &k, po.reboot_buf, true), -PO_M, -PO_M);
+    }
+    else rbtn = sl_glass_pane(po.root, PO_ACT, PO_ACT, 46);
+    lv_obj_set_pos(rbtn, PO_ARX, PO_AY);
+    lv_obj_add_flag(rbtn, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_remove_flag(rbtn, LV_OBJ_FLAG_EVENT_BUBBLE);
+    lv_obj_set_style_bg_opa(rbtn, 90, LV_STATE_PRESSED);
+    lv_obj_set_style_transform_scale(rbtn, 236, LV_STATE_PRESSED);
+    lv_obj_set_style_transform_pivot_x(rbtn, PO_ACT / 2, 0);
+    lv_obj_set_style_transform_pivot_y(rbtn, PO_ACT / 2, 0);
+    press_motion(rbtn);
+    lv_obj_add_event_cb(rbtn, po_reboot_btn_cb, LV_EVENT_CLICKED, NULL);
+    po.reboot_btn = rbtn;
+    lv_obj_t *ri = lv_label_create(rbtn);
+    lv_label_set_text(ri, LV_SYMBOL_REFRESH);
+    lv_obj_set_style_text_font(ri, &sl_sym_28, 0);
+    lv_obj_set_style_text_color(ri, lv_color_hex(0x34c759), 0);
+    lv_obj_center(ri);
+    lv_obj_t *rl = po.reboot_label = text(po.root, "Reboot", &ss_regular_18, 0xf2f2f2);
+    lv_obj_set_style_text_color(rl, lv_color_white(), 0);
+    lv_obj_align_to(rl, rbtn, LV_ALIGN_OUT_BOTTOM_MID, 0, 10);
 
     lv_anim_init(&a);
     lv_anim_set_var(&a, po.root);
