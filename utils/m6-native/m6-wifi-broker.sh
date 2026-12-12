@@ -58,27 +58,39 @@ arg() { # $1=file $2=maxlen -> prints content without trailing newlines, empty o
 # prints "CMD=... RC=<n> LEN=<n>" then the reply body, so its second line is
 # what wpa_cli would have printed.
 WPA=""
+HAVE_TIMEOUT=0
+if timeout 1 true >/dev/null 2>&1; then
+    HAVE_TIMEOUT=1
+fi
+run_t() {
+    t="$1"; shift
+    if [ "$HAVE_TIMEOUT" = 1 ]; then
+        timeout "$t" "$@"
+    else
+        "$@"
+    fi
+}
 wpa_cmd() {
     case "$WPA" in
         wpa_cli)
             # Send via stdin so credentials (set_network psk) never appear in /proc/PID/cmdline
-            printf '%s\n' "$*" | timeout 5 wpa_cli -p "$CTRL" -i wlan0 2>/dev/null | sed -n '/^Selected interface/d; /^> /s/^> //p; /^[^<>]/p'
+            printf '%s\n' "$*" | run_t 5 wpa_cli -p "$CTRL" -i wlan0 2>/dev/null | sed -n '/^Selected interface/d; /^> /s/^> //p; /^[^<>]/p'
             ;;
         *)
-            printf '%s\n' "$*" | timeout 5 m6-wpa-ctrl-scan - 2>/dev/null | sed '1d'
+            printf '%s\n' "$*" | run_t 5 m6-wpa-ctrl-scan - 2>/dev/null | sed '1d'
             ;;
     esac
 }
 supp_ok() {
     [ -n "$WPA" ] && return 0
-    if command -v wpa_cli >/dev/null 2>&1; then
-        case "$(printf 'PING\n' | timeout 2 wpa_cli -p "$CTRL" -i wlan0 2>/dev/null)" in
-            *PONG*) WPA=wpa_cli; return 0 ;;
+    if command -v m6-wpa-ctrl-scan >/dev/null 2>&1; then
+        case "$(printf 'PING\n' | run_t 2 m6-wpa-ctrl-scan - 2>/dev/null)" in
+            *PONG*) WPA=m6-wpa-ctrl-scan; return 0 ;;
         esac
     fi
-    if command -v m6-wpa-ctrl-scan >/dev/null 2>&1; then
-        case "$(printf 'PING\n' | timeout 2 m6-wpa-ctrl-scan - 2>/dev/null)" in
-            *PONG*) WPA=m6-wpa-ctrl-scan; return 0 ;;
+    if command -v wpa_cli >/dev/null 2>&1; then
+        case "$(printf 'PING\n' | run_t 2 wpa_cli -p "$CTRL" -i wlan0 2>/dev/null)" in
+            *PONG*) WPA=wpa_cli; return 0 ;;
         esac
     fi
     return 1
@@ -93,7 +105,7 @@ dhcp_kick() {
     fi
     if command -v udhcpc >/dev/null 2>&1; then
         ( killall -USR2 udhcpc 2>/dev/null && killall -USR1 udhcpc 2>/dev/null ) || \
-            ( timeout 10 udhcpc -i wlan0 -n -q >/dev/null 2>&1 & )
+            ( run_t 10 udhcpc -i wlan0 -n -q >/dev/null 2>&1 & )
     fi
     printf 'OK\n'
 }
